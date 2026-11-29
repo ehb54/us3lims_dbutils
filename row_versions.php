@@ -19,6 +19,7 @@ function row_version_steps() {
         'new-tables'          => 'autoflowReportRunState, experimentRunReservation, operationRecord and the version sequence',
         'run-reservations'    => 'a run ID reservation for each investigator\'s existing run IDs',
         'history-stages'      => 'a stages row, reporting COMPLETED, for each run in history',
+        'enum-defaults'       => 'each NOT NULL enum without a default on a manifest table defaults to its first value',
         'columns'             => 'rowVersion, rowUpdatedAt, rowUpdatedBy and rowUpdatedVia on every manifest table',
         'counters'            => 'the version sequence and live AUTO_INCREMENT counters above existing values',
     ];
@@ -67,6 +68,31 @@ function row_version_columns() {
              'rowUpdatedAt'  => 'TIMESTAMP NULL DEFAULT NULL',
              'rowUpdatedBy'  => 'INT NULL',
              'rowUpdatedVia' => 'VARCHAR(64) NULL' ];
+}
+
+## NOT NULL enums without a default on manifest tables: [ table => [ column => first value as an SQL literal ] ].
+## Once a BEFORE INSERT trigger exists, MariaDB 10.5 and later refuse an insert that leaves one out
+## in strict mode, where before it took the first value. Null when the columns can't be read.
+function row_version_enums_without_default( $conn, $db, array $manifest ) {
+    $tables = row_version_tables( $manifest );
+    if ( !$tables ) {
+        return [];
+    }
+    $rows = rv_rows( $conn, "SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = "
+                          . rv_quote( $conn, $db ) . " AND DATA_TYPE = 'enum' AND IS_NULLABLE = 'NO' AND COLUMN_DEFAULT IS NULL"
+                          . " AND TABLE_NAME IN ( " . implode( ', ', array_map( function ( $t ) use ( $conn ) { return rv_quote( $conn, $t ); }, $tables ) ) . " )"
+                          . " ORDER BY TABLE_NAME, ORDINAL_POSITION" );
+    if ( $rows === null ) {
+        return null;
+    }
+    $enums = [];
+    foreach ( $rows as $r ) {
+        ## COLUMN_TYPE lists the values as SQL literals, a quote inside one doubled
+        if ( preg_match( "/^enum\\(('(?:[^']|'')*')/i", $r[ 2 ], $m ) ) {
+            $enums[ $r[ 0 ] ][ $r[ 1 ] ] = $m[ 1 ];
+        }
+    }
+    return $enums;
 }
 
 ## The manifest's rows, or null when it can't be read.
@@ -505,6 +531,20 @@ function row_version_run_step( $conn, $db, $step, array $manifest, $sql_dir, cal
             }
             return [ true, $copy ? 'altered with a copy: ' . implode( ', ', $copy ) : '' ];
 
+        case 'enum-defaults':
+            $enums = row_version_enums_without_default( $conn, $db, $manifest );
+            if ( $enums === null ) {
+                throw new RuntimeException( mysqli_error( $conn ) );
+            }
+            foreach ( $enums as $t => $cols ) {
+                $set = [];
+                foreach ( $cols as $c => $first ) {
+                    $set[] = "ALTER COLUMN `$c` SET DEFAULT $first";
+                }
+                $run( "ALTER TABLE `$db`.`$t` " . implode( ', ', $set ) ); // NOSONAR names and literals come from information_schema
+            }
+            return [ true, '' ];
+
         case 'counters':
             list( $ok, $why ) = $run_file( 'us3_counter_reset.sql' );
             return [ $ok, $ok ? '' : $why ];
@@ -561,6 +601,19 @@ function row_version_problems( $conn, $db, array $manifest, $with_triggers ) {
         if ( rv_columns( $conn, $db, $live ) !== rv_columns( $conn, $db, $history ) ) {
             $problems[] = "$db.$live and $db.$history do not have the same columns in the same order";
         }
+    }
+    $enums = row_version_enums_without_default( $conn, $db, $manifest );
+    if ( $enums === null ) {
+        $problems[] = "could not read the enum columns of $db";
+    } elseif ( $enums ) {
+        $cols = [];
+        foreach ( $enums as $t => $c ) {
+            foreach ( array_keys( $c ) as $name ) {
+                $cols[] = "$t.$name";
+            }
+        }
+        $problems[] = "$db has NOT NULL enums without a default: " . implode( ', ', array_slice( $cols, 0, 10 ) )
+                    . ( count( $cols ) > 10 ? ' and ' . ( count( $cols ) - 10 ) . ' more' : '' );
     }
     foreach ( [ 'operationRecord', 'autoflowReportRunState', 'experimentRunReservation' ] as $t ) {
         if ( !rv_columns( $conn, $db, $t ) ) {

@@ -56,7 +56,7 @@ return [
             ## A later release's manifest names tables this one did not: they get their columns,
             ## and the counters are raised again, after the whole preflight, backup included.
             ## Anything else still missing is reported below.
-            $pending = array_intersect_key( row_version_steps(), [ 'columns' => true, 'counters' => true ] );
+            $pending = array_intersect_key( row_version_steps(), [ 'enum-defaults' => true, 'columns' => true, 'counters' => true ] );
             $later_tables = true;
         }
 

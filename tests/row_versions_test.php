@@ -292,6 +292,11 @@ check( value( $root, "SELECT DEFINER FROM information_schema.TRIGGERS WHERE TRIG
 must( $conn, "INSERT INTO autoflow ( protName, runName, status, corrRadii, expAborted, gmpRun, devRecord, expType )
               VALUES ( 'p', 'r', 'LIVE_UPDATE', 'NO', 'NO', 'YES', 'NO', 'VELOCITY' )" );
 check( mysqli_insert_id( $conn ) > 41, "a new run's ID is above the history runs" );
+## An enum left out takes its first value under the trigger, in strict mode too
+must( $conn, "SET SESSION sql_mode = 'STRICT_TRANS_TABLES'" );
+must( $conn, "INSERT INTO autoflowGMPReportEsign ( autoflowID ) VALUES ( 42 )" );
+check( value( $conn, "SELECT eSignStatusAll FROM autoflowGMPReportEsign WHERE ID = " . mysqli_insert_id( $conn ) ) === 'NO',
+       "an enum left out of an insert takes its first value" );
 mysqli_close( $conn );
 
 ## A dbutils tool's writes record no person, even after a procedure call set @US3_ID
