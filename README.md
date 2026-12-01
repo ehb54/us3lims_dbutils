@@ -302,6 +302,8 @@ the new release. Run it the way "Upgrading a host" says, from the same root logi
        - old_domain_name is required for metadata & httpd config changes.
    - optionally sets up redirects
  - uslims_upgrade.php
+   - Use this program for the 4.2.0 to 4.3.0 conversion, including retries to finish a partially converted host. For routine changes, edit the deployed cluster entry in `global_config.php`. Runtime consumers read that file directly. The conversion folds its cluster assignments into the editable entries and preserves the separate settings block for other host settings.
+   - For a cluster to become selectable, enable its submission entry and instance authorization, enable the matching probe in `~us3/lims/bin/cluster_config.php`, then run or wait for `cluster_status.php` and verify a fresh row in `gfac.cluster_status`. An active flag alone does not refresh status.
    - moves an existing host to the Slurm submission contract; run as root at step 8 of "Upgrading a host" above, once the jobs are finished, every repo has moved and stage2 has rebuilt the instances
    - host configuration only: the stack code and the database schema are upgraded separately, and the code must be in place first
      0. checks that every stack checkout (us3_sql included) is at 4.3.0 or newer, read from each repository's VERSION, and refuses to go further while one is older (each instance docroot is its own dbinst clone, so each is checked on its own)

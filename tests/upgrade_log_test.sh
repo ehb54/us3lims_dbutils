@@ -4,7 +4,35 @@
 # Checks that --check writes nothing, and that --apply keeps report-<time>-pid<pid>.log with the software versions,
 # each checkout's commit, the step lines and how the run ended.
 set -u
-UP=/repo/uslims_upgrade.php
+# The repo mount is read-only. Inventory now runs before the version check.
+fixture_utils=$(mktemp -d)
+cp -R /repo/. "$fixture_utils" || exit 1
+UP="$fixture_utils/uslims_upgrade.php"
+dbdir=$(mktemp -d)
+chown mysql: "$dbdir"
+init=$(command -v mariadb-install-db || command -v mysql_install_db)
+"$init" --user=mysql --datadir="$dbdir" >/var/tmp/inventory-init.log 2>&1 || exit 1
+server=$(ls /usr/libexec/mariadbd /usr/libexec/mysqld 2>/dev/null | head -1)
+"$server" --no-defaults --user=mysql --datadir="$dbdir" --socket="$dbdir/server.sock" \
+    --pid-file="$dbdir/server.pid" --bind-address=127.0.0.1 --port=3306 --log-error="$dbdir/server.log" &
+inventory_pid=$!
+trap 'kill "$inventory_pid" 2>/dev/null || true' EXIT
+for attempt in $(seq 1 60); do
+    mysql --no-defaults --socket="$dbdir/server.sock" -uroot -e 'SELECT 1' >/dev/null 2>&1 && break
+    sleep 1
+done
+mysql --no-defaults --socket="$dbdir/server.sock" -uroot <<'SQL' || exit 1
+CREATE DATABASE uslims3_T;
+CREATE DATABASE uslims3_P;
+CREATE USER 'inventory'@'127.0.0.1' IDENTIFIED BY 'fixture';
+GRANT SHOW DATABASES ON *.* TO 'inventory'@'127.0.0.1';
+SQL
+cat > "$fixture_utils/db_config.php" <<'PHP'
+<?php
+$dbhost = '127.0.0.1';
+$user = 'inventory';
+$passwd = 'fixture';
+PHP
 fail=0
 ok()  { echo "ok   $1"; }
 bad() { echo "FAIL $1"; fail=1; }
@@ -27,6 +55,15 @@ echo 4.3.0-dev > /srv/www/htdocs/uslims3/uslims3_T/VERSION
 # A plain copy inside webinfo's checkout, so git would otherwise find webinfo's repository.
 repo /srv/www/htdocs/uslims3/uslims3_P plain
 # Checkouts belong to us3, as on a host, while the script runs as root.
+for tenant in uslims3_T uslims3_P; do
+    cat > "/srv/www/htdocs/uslims3/$tenant/config.php" <<PHP
+<?php
+\$dbname = '$tenant';
+\$dbhost = '127.0.0.1';
+\$dbusername = 'inventory';
+\$dbpasswd = 'fixture';
+PHP
+done
 chown -R us3: /home/us3/lims /srv/www/htdocs
 SQL_COMMIT=$(git -C /home/us3/lims/database/sql rev-parse --short HEAD 2>/dev/null || git -c safe.directory='*' -C /home/us3/lims/database/sql rev-parse --short HEAD)
 INDEX_BEFORE=$(stat -c '%U %Y' /srv/www/htdocs/uslims3/uslims3_T/.git/index)

@@ -1,6 +1,6 @@
 <?php
 
-# Upgrade an existing LIMS host to the Slurm submission contract.
+# Convert an existing 4.2.0 LIMS host to the 4.3.0 Slurm submission contract.
 #
 # Host configuration only. The stack code and the database schema are upgraded
 # separately; the code must already be in place, since step 2 reads gridctl's
@@ -30,7 +30,8 @@ $required_version = "4.3.0";
 $notes = <<<__EOD
 usage: $self {options}
 
-Upgrade this host to the Slurm submission contract.
+Convert this host from 4.2.0 to the 4.3.0 Slurm submission contract. For routine cluster
+changes after conversion, edit the deployed global_config.php and the corresponding probe entry.
 Without --apply nothing is changed; each step reports what it would do. Run with --check
 for that dry run; with no options at all this help is printed instead.
 
@@ -1356,18 +1357,19 @@ function self_ssh_cluster_entries( array $here ) {
     } ) );
 }
 
-## Groups of local entries with the same partition, eligibility and resource settings.
+## Group by partition, eligibility and Slurm resource requests. A stale local
+## copy may have different sizing limits or a missing single_node flag.
 ## An unset queue uses the local default partition. Pure.
 function duplicate_cluster_entries( array $here, $default_partition ) {
     $groups = [];
     $resource_keys = array_flip( [ 'sbatch_directives', 'mempercore', 'account', 'qos', 'constraint',
-                                  'reservation', 'exclusive', 'sharing', 'ppn', 'ppbj', 'maxproc',
-                                  'fixed_capacity', 'single_node', 'maxtime', 'usemaxtime', 'pmg' ] );
+                                  'reservation', 'exclusive', 'sharing' ] );
     foreach ( $here as $name => $c ) {
         $queue = $c[ 'queue' ] ?? $default_partition;
         $resources = array_intersect_key( $c, $resource_keys );
         ksort( $resources );
-        $key = json_encode( [ $queue, cluster_entry_is_local( $c[ 'pmgonly' ] ?? false ), $resources ] );
+        $key = json_encode( [ $queue, cluster_entry_is_local( $c[ 'pmgonly' ] ?? false ),
+                              cluster_entry_is_local( $c[ 'pmg' ] ?? false ), $resources ] );
         $groups[ $key ][] = (string) $name;
     }
     return array_values( array_filter( $groups, function ( $g ) { return count( $g ) > 1; } ) );
@@ -1768,9 +1770,98 @@ function cluster_entry_changes( $have, array $want ) {
     return $changed;
 }
 
+## Apply one generated cluster assignment to the deployed PHP literal. Keep unrelated
+## expressions and comments as source: a host may compute its login or work directory.
+function edit_cluster_setting( $source, array $keys, $value ) {
+    $tokens = [];
+    $offset = 0;
+    foreach ( token_get_all( $source ) as $token ) {
+        $word = is_array( $token ) ? $token[ 1 ] : $token;
+        if ( !is_array( $token ) || !in_array( $token[ 0 ], [ T_WHITESPACE, T_COMMENT, T_DOC_COMMENT ], true ) ) {
+            $tokens[] = [ $word, $offset ];
+        }
+        $offset += strlen( $word );
+    }
+    $words = array_column( $tokens, 0 );
+    ## Skip a whole nested expression when scanning for an array separator.
+    $end_of = function ( $i ) use ( $words ) {
+        $level = 0;
+        for ( ; isset( $words[ $i ] ); ++$i ) {
+            $word = $words[ $i ];
+            if ( !$level && in_array( $word, [ ',', ']', ')', ';' ], true ) ) { break; }
+            if ( in_array( $word, [ '[', '(', '{', '${' ], true ) ) { ++$level; }
+            if ( in_array( $word, [ ']', ')', '}' ], true ) ) { --$level; }
+        }
+        return $i;
+    };
+    $matches_key = function ( $word, $key ) {
+        return $word === var_export( $key, true ) || $word === '"' . addcslashes( $key, '"\\$' ) . '"';
+    };
+    $candidate = null;
+    $scope = 0;
+    foreach ( $words as $i => $word ) {
+        if ( $word === '{' || $word === '${' ) { ++$scope; continue; }
+        if ( $word === '}' ) { --$scope; continue; }
+        if ( $scope !== 0 || $word !== '$cluster_details' ) { continue; }
+        $previous = trim( $words[ $i - 1 ] ?? '' );
+        if ( !in_array( $previous, [ '<?php', ';', '}' ], true ) ) { continue; }
+        $pos = $i + 1;
+        $depth = 0;
+        while ( isset( $keys[ $depth ] ) && ( $words[ $pos ] ?? '' ) === '['
+                && $matches_key( $words[ $pos + 1 ] ?? '', $keys[ $depth ] )
+                && ( $words[ $pos + 2 ] ?? '' ) === ']' ) {
+            $pos += 3;
+            ++$depth;
+        }
+        if ( ( $words[ $pos ] ?? '' ) !== '=' ) { continue; }
+        $candidate = [ $pos + 1, $depth ];
+    }
+    if ( $candidate === null && count( $keys ) === 1 ) {
+        ## Sites can build their array entirely with individual assignments.
+        $base = preg_replace( '/\?>\s*$/', '', rtrim( $source ) );
+        return $base . "\n" . '$cluster_details[ ' . var_export( $keys[ 0 ], true ) . ' ] = ' . $value . ";\n";
+    }
+    if ( $candidate === null ) {
+        throw new RuntimeException( 'no editable $cluster_details definition found' );
+    }
+    list( $pos, $depth ) = $candidate;
+    while ( isset( $keys[ $depth ] ) ) {
+        if ( strtolower( $words[ $pos ] ) === 'array' ) { ++$pos; }
+        if ( !in_array( $words[ $pos ], [ '(', '[' ], true ) ) {
+            throw new RuntimeException( 'computed cluster entry: apply the reported change in its source' );
+        }
+        $close = $words[ $pos ] === '(' ? ')' : ']';
+        ++$pos;
+        $key = $keys[ $depth++ ];
+        $separator = '';
+        while ( $words[ $pos ] !== $close ) {
+            if ( $matches_key( $words[ $pos ], $key ) && ( $words[ $pos + 1 ] ?? '' ) === '=>' ) {
+                $pos += 2;
+                continue 2;
+            }
+            $pos = $end_of( $pos );
+            if ( ( $words[ $pos ] ?? '' ) === ',' ) {
+                ++$pos;
+            } elseif ( ( $words[ $pos ] ?? '' ) === $close ) {
+                $separator = ',';
+            } else {
+                throw new RuntimeException( 'could not locate the end of a cluster setting' );
+            }
+        }
+        foreach ( array_reverse( array_slice( $keys, $depth ) ) as $child ) {
+            $value = '[ ' . var_export( $child, true ) . ' => ' . $value . ' ]';
+        }
+        $addition = $separator . "\n    " . var_export( $key, true ) . ' => ' . $value . "\n";
+        return substr_replace( $source, $addition, $tokens[ $pos ][ 1 ], 0 );
+    }
+    $last = $end_of( $pos ) - 1;
+    $length = $tokens[ $last ][ 1 ] + strlen( $words[ $last ] ) - $tokens[ $pos ][ 1 ];
+    return substr_replace( $source, $value, $tokens[ $pos ][ 1 ], $length );
+}
+
 ## $text with $managed merged into its managed block, which goes at the end: a new value replaces
 ## the earlier line for the same setting. Pure.
-function managed_block_text( $text, array $managed ) {
+function managed_block_text( $text, array $managed, $file = null ) {
     $begin    = "## BEGIN uslims_upgrade.php settings (rerun the script rather than editing by hand)";
     $end      = "## END uslims_upgrade.php settings";
     $settings = [];
@@ -1779,21 +1870,56 @@ function managed_block_text( $text, array $managed ) {
         $text     = str_replace( $m[ 0 ], '', $text );
     }
     $settings = array_merge( $settings, block_settings( implode( "\n", $managed ) ) );
+    ## The previous implementation appended these assignments. For a live config,
+    ## check that moving them earlier does not change a derived site variable.
+    $base = preg_replace( '/\?>\s*$/', '', rtrim( $text ) );
+    $expected_text = $base . "\n" . implode( "\n", $settings );
+    ## Fold the old upgrade block into the editable cluster entries as well.
+    foreach ( $settings as $target => $line ) {
+        if ( strpos( $target, '$cluster_details[' ) !== 0 ) { continue; }
+        $literal = "'(?:[^'\\\\]|\\\\.)*'";
+        if ( !preg_match( '/^' . preg_quote( '$cluster_details', '/' ) . "\\[($literal)\\](?:\\[($literal)\\])?$/D", $target, $m ) ) {
+            throw new RuntimeException( 'unrecognized cluster assignment in upgrade settings' );
+        }
+        $keys = [];
+        foreach ( array_slice( $m, 1 ) as $key ) {
+            $keys[] = strtr( substr( $key, 1, -1 ), [ "\\\\" => "\\", "\\'" => "'" ] );
+        }
+        ## Generated cluster names can contain an equals sign. Find the assignment token.
+        $rhs = '';
+        $assigned = false;
+        foreach ( token_get_all( "<?php " . $line ) as $token ) {
+            if ( $assigned ) { $rhs .= is_array( $token ) ? $token[1] : $token; }
+            elseif ( $token === '=' ) { $assigned = true; }
+        }
+        $text = edit_cluster_setting( $text, $keys, trim( substr( rtrim( $rhs ), 0, -1 ) ) );
+        unset( $settings[ $target ] );
+    }
     $stripped = preg_replace( '/\?>\s*$/', '', rtrim( $text ) );
     if ( $stripped === null ) {
         error_exit( "could not rewrite the settings block: preg error " . preg_last_error() );
     }
-    return $stripped . "\n\n$begin\n" . implode( "\n", $settings ) . "\n$end\n";
+    $result = $settings ? $stripped . "\n\n$begin\n" . implode( "\n", $settings ) . "\n$end\n"
+                        : rtrim( $stripped ) . "\n";
+    if ( $file !== null ) {
+        $expected = config_text_vars( $file, $expected_text, $why );
+        $actual = config_text_vars( $file, $result, $why_new );
+        if ( !is_array( $expected ) || $expected !== $actual ) {
+            error_exit( "$file: editing the cluster entries in place changes other configuration values or cannot be verified; apply the reported changes by hand" );
+        }
+    }
+    return $result;
 }
 
 ## $text with each of $entries replacing everything it holds for that cluster: the literal entry
 ## and every later line, so no older setting shows through. Pure.
 function replace_cluster_entries( $text, array $entries ) {
-    $lines = [];
-    foreach ( $entries as $name => $entry ) {
-        $lines[] = '$cluster_details[ ' . var_export( (string) $name, true ) . ' ] = ' . php_value( $entry ) . ';';
+    $names = array_map( 'strval', array_keys( $entries ) );
+    $text = remove_array_entries( $text, 'cluster_details', $names, $found, $entries );
+    foreach ( array_diff( $names, $found ) as $name ) {
+        $text = edit_cluster_setting( $text, [ $name ], php_value( $entries[ $name ] ) );
     }
-    return managed_block_text( remove_array_entries( $text, 'cluster_details', array_map( 'strval', array_keys( $entries ) ) ), $lines );
+    return $text;
 }
 
 ## The variables a config file's $text defines, read from a temporary copy with __DIR__ and
@@ -3038,7 +3164,7 @@ if ( $cluster_values_file !== null ) {
                         . ( $entry[ 'active' ] ? 'active' : 'inactive' ) );
         $replace[ $name ] = $entry;
     }
-    $after = array_diff_key( $clusters, $replace ) + $replace;
+    $after = array_replace( $clusters, $replace );
     $gc_text = (string) file_get_contents( $global_config );
     if ( $replace ) {
         $gc_new  = replace_cluster_entries( $gc_text, $replace );
@@ -3471,7 +3597,7 @@ foreach ( array_diff_key( $active, $pools ) as $name => $c ) {
         $off = array_keys( array_filter( $want, function ( $v, $k ) use ( $c ) { return (int) ( $c[ $k ] ?? 0 ) !== $v; }, ARRAY_FILTER_USE_BOTH ) );
         if ( $off ) {
             report( 'note', "$name has one node with $cpus effective CPUs, which its " . implode( ', ', $off )
-                            . " do not match; correct the cluster values file" );
+                            . " do not match; check the deployed cluster entry" );
         }
         continue;
     }
@@ -3687,12 +3813,17 @@ if ( !is_file( "$advisory_classes/runtime_model.php" ) || !is_file( "$advisory_c
     $managed = array_merge( $managed, $advisory_lines );
 }
 
-if ( $managed && $apply && confirm( "Write these settings to $global_config?" ) ) {
+$current_config = (string) file_get_contents( $global_config );
+$old_cluster_overrides = preg_match( '/^## BEGIN uslims_upgrade\.php settings[^\n]*\n(?:(?!^## END uslims_upgrade\.php settings).)*?^\$cluster_details\s*\[/ms', $current_config );
+if ( $old_cluster_overrides ) {
+    report( 'todo', 'move prior upgrade cluster overrides into the editable cluster entries' );
+}
+if ( ( $managed || $old_cluster_overrides ) && $apply && confirm( "Write these settings to $global_config?" ) ) {
     $text  = file_get_contents( $global_config );
     if ( $text === false ) {
         error_exit( "could not read $global_config" );
     }
-    $text = managed_block_text( $text, $managed );
+    $text = managed_block_text( $text, $managed, $global_config );
     ## write_file lints the result and restores the original if it is broken.
     write_file( $global_config, $text );
     report( 'done', "$global_config updated (original in " . backup_path( $global_config ) . ")" );
@@ -3840,8 +3971,8 @@ $gc_text  = (string) file_get_contents( $global_config );
 if ( !$apply && $cluster_values_file !== null && $replace ) {
     $gc_text = replace_cluster_entries( $gc_text, $replace );
 }
-if ( !$apply && $managed ) {
-    $gc_text = managed_block_text( $gc_text, $managed );
+if ( !$apply && ( $managed || $old_cluster_overrides ) ) {
+    $gc_text = managed_block_text( $gc_text, $managed, $global_config );
 }
 $gc_new   = remove_array_entries( $gc_text, 'cluster_details', $removing );
 $cc_text  = is_file( $cluster_config ) ? (string) file_get_contents( $cluster_config ) : '';
