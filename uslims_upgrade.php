@@ -32,6 +32,9 @@ usage: $self {options}
 
 Convert this host from 4.2.0 to the 4.3.0 Slurm submission contract. For routine cluster
 changes after conversion, edit the deployed global_config.php and the corresponding probe entry.
+The roles can repeat --apply --yes. Existing site limits, launcher lines and timers are
+preserved on a converted host. Explicit conversion, import, activation and retirement flags
+remain available to finish the transition. They add validation, backups and probe coordination.
 Without --apply nothing is changed; each step reports what it would do. Run with --check
 for that dry run; with no options at all this help is printed instead.
 
@@ -1366,7 +1369,9 @@ function duplicate_cluster_entries( array $here, $default_partition ) {
                                   'reservation', 'exclusive', 'sharing' ] );
     foreach ( $here as $name => $c ) {
         $queue = $c[ 'queue' ] ?? $default_partition;
-        $resources = array_intersect_key( $c, $resource_keys );
+        $resources = array_filter( array_intersect_key( $c, $resource_keys ), function ( $v ) {
+            return !in_array( $v, [ null, false, '', [] ], true );
+        } );
         ksort( $resources );
         $key = json_encode( [ $queue, cluster_entry_is_local( $c[ 'pmgonly' ] ?? false ),
                               cluster_entry_is_local( $c[ 'pmg' ] ?? false ), $resources ] );
@@ -1763,7 +1768,7 @@ function cluster_entry_changes( $have, array $want ) {
     $changed = [];
     foreach ( array_keys( $have + $want ) as $key ) {
         if ( !array_key_exists( $key, $have ) || !array_key_exists( $key, $want )
-             || json_encode( $have[ $key ] ) !== json_encode( $want[ $key ] ) ) {
+             || !config_value_matches( $have[ $key ], $want[ $key ] ) ) {
             $changed[] = (string) $key;
         }
     }
@@ -1859,54 +1864,62 @@ function edit_cluster_setting( $source, array $keys, $value ) {
     return substr_replace( $source, $value, $tokens[ $pos ][ 1 ], $length );
 }
 
-## $text with $managed merged into its managed block, which goes at the end: a new value replaces
-## the earlier line for the same setting. Pure.
-function managed_block_text( $text, array $managed, $file = null ) {
-    $begin    = "## BEGIN uslims_upgrade.php settings (rerun the script rather than editing by hand)";
-    $end      = "## END uslims_upgrade.php settings";
-    $settings = [];
-    if ( preg_match( '/' . preg_quote( $begin, '/' ) . '\n(.*?)' . preg_quote( $end, '/' ) . '\n?/s', $text, $m ) ) {
-        $settings = block_settings( $m[ 1 ] );
-        $text     = str_replace( $m[ 0 ], '', $text );
-    }
-    $settings = array_merge( $settings, block_settings( implode( "\n", $managed ) ) );
-    ## The previous implementation appended these assignments. For a live config,
-    ## check that moving them earlier does not change a derived site variable.
-    $base = preg_replace( '/\?>\s*$/', '', rtrim( $text ) );
-    $expected_text = $base . "\n" . implode( "\n", $settings );
-    ## Fold the old upgrade block into the editable cluster entries as well.
+## Apply cluster assignments to the source that precedes them.
+function fold_cluster_settings( $text, array &$settings ) {
     foreach ( $settings as $target => $line ) {
         if ( strpos( $target, '$cluster_details[' ) !== 0 ) { continue; }
         $literal = "'(?:[^'\\\\]|\\\\.)*'";
         if ( !preg_match( '/^' . preg_quote( '$cluster_details', '/' ) . "\\[($literal)\\](?:\\[($literal)\\])?$/D", $target, $m ) ) {
-            throw new RuntimeException( 'unrecognized cluster assignment in upgrade settings' );
+            throw new RuntimeException( "edit $target in its source; only cluster and cluster/key assignments can be folded" );
         }
         $keys = [];
         foreach ( array_slice( $m, 1 ) as $key ) {
             $keys[] = strtr( substr( $key, 1, -1 ), [ "\\\\" => "\\", "\\'" => "'" ] );
         }
-        ## Generated cluster names can contain an equals sign. Find the assignment token.
         $rhs = '';
         $assigned = false;
         foreach ( token_get_all( "<?php " . $line ) as $token ) {
             if ( $assigned ) { $rhs .= is_array( $token ) ? $token[1] : $token; }
             elseif ( $token === '=' ) { $assigned = true; }
         }
-        $text = edit_cluster_setting( $text, $keys, trim( substr( rtrim( $rhs ), 0, -1 ) ) );
+        try {
+            $text = edit_cluster_setting( $text, $keys, trim( substr( rtrim( $rhs ), 0, -1 ) ) );
+        } catch ( RuntimeException $e ) {
+            throw new RuntimeException( "$target: " . $e->getMessage() );
+        }
         unset( $settings[ $target ] );
     }
-    $stripped = preg_replace( '/\?>\s*$/', '', rtrim( $text ) );
-    if ( $stripped === null ) {
-        error_exit( "could not rewrite the settings block: preg error " . preg_last_error() );
+    return $text;
+}
+
+## Fold historical assignments at their original position. Only this run's
+## requested changes may supersede later site or roles assignments.
+function managed_block_text( $text, array $managed, $file = null ) {
+    $begin = "## BEGIN uslims_upgrade.php settings (rerun the script rather than editing by hand)";
+    $end = "## END uslims_upgrade.php settings";
+    $expected = preg_replace( '/\?>\s*$/', '', rtrim( $text ) ) . "\n" . implode( "\n", $managed );
+    $pending = block_settings( implode( "\n", $managed ) );
+    $pattern = '/^' . preg_quote( $begin, '/' ) . '\R(.*?)^' . preg_quote( $end, '/' ) . '[^\S\r\n]*(?:\R|$)/ms';
+    $settings = [];
+    $suffix = '';
+    if ( preg_match( $pattern, $text, $match, PREG_OFFSET_CAPTURE ) ) {
+        $settings = block_settings( $match[1][0] );
+        $offset = $match[0][1];
+        $suffix = substr( $text, $offset + strlen( $match[0][0] ) );
+        $text = fold_cluster_settings( substr( $text, 0, $offset ), $settings );
     }
-    $result = $settings ? $stripped . "\n\n$begin\n" . implode( "\n", $settings ) . "\n$end\n"
-                        : rtrim( $stripped ) . "\n";
+    $scalars = array_filter( $pending, function ( $target ) {
+        return strpos( $target, '$cluster_details[' ) !== 0;
+    }, ARRAY_FILTER_USE_KEY );
+    $settings = array_replace( $settings, $scalars );
+    $text = rtrim( preg_replace( '/\?>\s*$/', '', rtrim( $text ) ) ) . "\n";
+    if ( $settings ) {
+        $text .= "\n$begin\n" . implode( "\n", $settings ) . "\n$end\n";
+    }
+    $result = fold_cluster_settings( $text . $suffix, $pending );
     if ( $file !== null ) {
-        $expected = config_text_vars( $file, $expected_text, $why );
-        $actual = config_text_vars( $file, $result, $why_new );
-        if ( !is_array( $expected ) || $expected !== $actual ) {
-            error_exit( "$file: editing the cluster entries in place changes other configuration values or cannot be verified; apply the reported changes by hand" );
-        }
+        $problem = config_rewrite_difference( $file, $expected, $result, [], array_keys( $scalars ) );
+        if ( $problem !== '' ) { throw new RuntimeException( $problem ); }
     }
     return $result;
 }
@@ -1944,17 +1957,44 @@ function config_text_vars( $file, $text, &$why = null ) {
 ## Why $new must not replace $old in $file: loaded, it has to define the same variables, with $var
 ## holding exactly $expected. Empty when it may.
 function rewrite_problem( $file, $old, $new, $var, array $expected ) {
+    return config_rewrite_difference( $file, $old, $new, [ $var => $expected ] );
+}
+
+## PHP associative settings are keyed by name. Numeric lists (module lines,
+## directives and pool preference lists) retain their original order and types.
+function config_value_matches( $left, $right ) {
+    if ( $left === $right ) { return true; }
+    if ( !is_array( $left ) || !is_array( $right ) || count( $left ) !== count( $right ) ) { return false; }
+    if ( array_keys( $left ) !== array_keys( $right ) && !array_filter( array_keys( $left ), 'is_string' ) ) {
+        return false;
+    }
+    foreach ( $left as $key => $value ) {
+        if ( !array_key_exists( $key, $right ) || !config_value_matches( $value, $right[ $key ] ) ) { return false; }
+    }
+    return true;
+}
+
+function config_rewrite_difference( $file, $old, $new, array $expected, array $scalar_targets = [] ) {
     $before = config_text_vars( $file, $old, $why );
-    $after  = config_text_vars( $file, $new, $why_new );
+    $after = config_text_vars( $file, $new, $why_new );
     if ( !is_array( $before ) || !is_array( $after ) ) {
         return 'it could not be loaded: ' . reason( is_array( $before ) ? $why_new : $why );
     }
-    $before[ $var ] = $expected;
+    $before = array_replace( $before, $expected );
     $differ = [];
+    $repeat = null;
     foreach ( array_keys( $before + $after ) as $name ) {
-        if ( json_encode( $before[ $name ] ?? null ) !== json_encode( $after[ $name ] ?? null ) ) {
-            $differ[] = "\$$name";
+        if ( array_key_exists( $name, $before ) && array_key_exists( $name, $after ) ) {
+            if ( config_value_matches( $before[ $name ], $after[ $name ] ) ) { continue; }
+            ## A site variable such as a timestamp changes even on two loads of the
+            ## identical source. Compare only stable values for unrelated scalars.
+            if ( is_scalar( $before[ $name ] ) && gettype( $before[ $name ] ) === gettype( $after[ $name ] )
+                 && !array_key_exists( $name, $expected ) && !in_array( '$' . $name, $scalar_targets, true ) ) {
+                if ( $repeat === null ) { $repeat = config_text_vars( $file, $old ) ?: []; }
+                if ( array_key_exists( $name, $repeat ) && $before[ $name ] !== $repeat[ $name ] ) { continue; }
+            }
         }
+        $differ[] = "$" . $name;
     }
     return $differ ? 'it would not leave ' . implode( ', ', $differ ) . ' as intended' : '';
 }
@@ -3116,6 +3156,10 @@ if ( $configured_breaker !== '' ) {
     report( 'note', "global_config.php sets the breaker directory to $breaker_dir" );
 }
 
+$original_config = file_get_contents( $global_config );
+if ( $original_config === false ) { error_exit( "could not read $global_config" ); }
+$gc_text = $original_config;
+$config_edit_problem = false;
 $managed = [];     ## PHP assignments for the managed block, in order
 $handled_http = []; ## active 'http' entries step 3's first loop already reported
 $clusters = is_array( $gc[ 'cluster_details' ] ?? null ) ? $gc[ 'cluster_details' ] : [];
@@ -3165,20 +3209,18 @@ if ( $cluster_values_file !== null ) {
         $replace[ $name ] = $entry;
     }
     $after = array_replace( $clusters, $replace );
-    $gc_text = (string) file_get_contents( $global_config );
     if ( $replace ) {
-        $gc_new  = replace_cluster_entries( $gc_text, $replace );
-        $problem = rewrite_problem( $global_config, $gc_text, $gc_new, 'cluster_details', $after );
-        if ( $problem !== '' ) {
-            error_exit( "$global_config cannot take the cluster values: $problem. Nothing in it was changed" );
+        try {
+            $candidate = replace_cluster_entries( $gc_text, $replace );
+            $problem = rewrite_problem( $global_config, $gc_text, $candidate, 'cluster_details', $after );
+            if ( $problem !== '' ) { throw new RuntimeException( $problem ); }
+            $gc_text = $candidate;
+            $clusters = $after;
+        } catch ( RuntimeException $e ) {
+            report( 'input', "$global_config: " . $e->getMessage() . "; edit the listed clusters by hand" );
+            $config_edit_problem = true;
         }
-        $gc_text = $gc_new;
     }
-    if ( $replace && $apply && confirm( "Write those clusters to $global_config?" ) ) {
-        write_file( $global_config, $gc_text );
-        report( 'done', "$global_config updated (original in " . backup_path( $global_config ) . ")" );
-    }
-    $clusters = $after;
     foreach ( $cluster_values[ 'local' ] as $name => $entry ) {
         $local_want = [ 'env_script_lines' => cluster_env_script_lines( $name, $values_host, $entry[ 'env_script_lines' ] ) ] + $entry;
         if ( $held( $name, local_edited_keys( $clusters[ $name ], $local_want ) ) ) {
@@ -3412,14 +3454,13 @@ if ( $active ) {
     report( 'FAIL', "no active cluster is usable by the Slurm code; jobs would have nowhere to go" );
 }
 
-## A job is never cancelled for elapsed time alone: whether to kill one is the
-## submitter's decision, and a missed status update is not evidence of a hang.
+## Disable the old 4.2.0 template timeout during initial conversion. Later timer values belong to the site.
 foreach ( array( 'global_max_queue_time_hours', 'global_max_run_time_hours' ) as $timer ) {
-    if ( (int) ( $gc[ $timer ] ?? 24 ) !== 0 ) {
+    if ( !isset( $gc[ $timer ] ) || ( !array_key_exists( 'single_tenant_deployment', $gc ) && (int) $gc[ $timer ] === 24 ) ) {
         report( 'todo', "set \$$timer = 0 (currently " . ( $gc[ $timer ] ?? 'unset' ) . "); a job is left for its submitter to cancel" );
         $managed[] = "\$$timer = 0;";
     } else {
-        report( 'ok', "\$$timer is 0" );
+        report( 'ok', "\$$timer keeps its configured value " . $gc[ $timer ] );
     }
 }
 
@@ -3518,7 +3559,7 @@ foreach ( array_diff_key( $active, $pools ) as $name => $c ) {
     if ( array_key_exists( 'env_script_lines', $c ) ) {
         $lines = $given !== null ? $given : (string) $c[ 'env_script_lines' ];
         ## The host's own MPICH launches through Slurm, as the managed roles set it up.
-        $launcher = cluster_env_script_lines( $name, $host_cluster, $lines );
+        $launcher = $given === null ? $lines : cluster_env_script_lines( $name, $host_cluster, $lines );
         if ( $launcher !== $c[ 'env_script_lines' ] ) {
             report( 'todo', $launcher !== $lines
                 ? "add the Slurm launcher settings to env_script_lines for $name, so MPICH ranks stay in the job's allocation"
@@ -3607,6 +3648,10 @@ foreach ( array_diff_key( $active, $pools ) as $name => $c ) {
     }
     foreach ( $want as $key => $value ) {
         $now = isset( $c[ $key ] ) ? (int) $c[ $key ] : null;
+        if ( array_key_exists( 'single_node', $c ) && $now !== null && $value !== $now ) {
+            report( 'note', "$name keeps its configured $key $now; check the single-node limits against $cpus effective CPUs" );
+            continue;
+        }
         if ( $value === $now ) {
             if ( $key !== 'ppbj' && $now < $cpus ) {
                 report( 'note', "$name keeps $key $now below its $cpus effective CPUs as an operator limit;"
@@ -3813,19 +3858,37 @@ if ( !is_file( "$advisory_classes/runtime_model.php" ) || !is_file( "$advisory_c
     $managed = array_merge( $managed, $advisory_lines );
 }
 
-$current_config = (string) file_get_contents( $global_config );
-$old_cluster_overrides = preg_match( '/^## BEGIN uslims_upgrade\.php settings[^\n]*\n(?:(?!^## END uslims_upgrade\.php settings).)*?^\$cluster_details\s*\[/ms', $current_config );
+$old_cluster_overrides = preg_match( '/^## BEGIN uslims_upgrade\.php settings[^\n]*\n(?:(?!^## END uslims_upgrade\.php settings).)*?^\$cluster_details\s*\[/ms', $gc_text );
 if ( $old_cluster_overrides ) {
-    report( 'todo', 'move prior upgrade cluster overrides into the editable cluster entries' );
+    report( 'todo', 'fold historical cluster assignments at their original position; keep later site settings' );
 }
-if ( ( $managed || $old_cluster_overrides ) && $apply && confirm( "Write these settings to $global_config?" ) ) {
-    $text  = file_get_contents( $global_config );
-    if ( $text === false ) {
-        error_exit( "could not read $global_config" );
+if ( $managed || $old_cluster_overrides ) {
+    try {
+        $gc_text = managed_block_text( $gc_text, $managed, $global_config );
+    } catch ( RuntimeException $e ) {
+        report( 'input', "$global_config: " . $e->getMessage() . "; apply the indicated changes by hand" );
+        $config_edit_problem = true;
     }
-    $text = managed_block_text( $text, $managed, $global_config );
-    ## write_file lints the result and restores the original if it is broken.
-    write_file( $global_config, $text );
+}
+if ( !$config_edit_problem && $gc_text !== $original_config ) {
+    $effective = config_text_vars( $global_config, $gc_text );
+    $previous = config_text_vars( $global_config, $original_config );
+    if ( $previous === null || $effective === null || file_get_contents( $global_config ) !== $original_config ) {
+        report( 'input', "$global_config changed or could not be verified; rerun with the current file" );
+        $config_edit_problem = true;
+    } else {
+        foreach ( $effective[ 'cluster_details' ] ?? [] as $name => $entry ) {
+            if ( !is_array( $entry ) ) { continue; }
+            $keys = cluster_entry_changes( $previous[ 'cluster_details' ][ $name ] ?? null, $entry );
+            if ( $keys ) { report( 'note', "$name changes cluster settings: " . implode( ', ', $keys ) ); }
+        }
+    }
+}
+if ( $config_edit_problem ) {
+    $gc_text = $original_config;
+    $activated = [];
+} elseif ( $apply && $gc_text !== $original_config && confirm( "Write these settings to $global_config?" ) ) {
+    write_file( $global_config, $gc_text );
     report( 'done', "$global_config updated (original in " . backup_path( $global_config ) . ")" );
 }
 
@@ -3936,8 +3999,8 @@ if ( $retired && !$remove_retired ) {
     report( 'note', "inactive cluster entries with no template entry, left over from Airavata, another scheduler or the cluster values file: "
                     . implode( ', ', $retired ) . "; --remove-retired removes them and their probes" );
 }
-$removing = $remove_retired ? $retired : [];
-$probes_off = array_values( array_diff( probes_to_turn_off( $probes, $clusters, $final_active ), $removing ) );
+$removing = !$config_edit_problem && $remove_retired ? $retired : [];
+$probes_off = $config_edit_problem ? [] : array_values( array_diff( probes_to_turn_off( $probes, $clusters, $final_active ), $removing ) );
 if ( $probes_off ) {
     report( 'todo', "turn off the status probe in $cluster_config for " . implode( ', ', $probes_off )
                     . ": its cluster entry is inactive, so nothing can submit to it" );
@@ -3960,20 +4023,13 @@ if ( $probes && ( $res = mysqli_query( $gdb, "SELECT cluster FROM cluster_status
         $status_rows[] = $row[ 0 ];
     }
 }
-$rows_drop = $probes ? status_rows_to_drop( $status_rows, $probes_after ) : [];
+$rows_drop = !$config_edit_problem && $probes ? status_rows_to_drop( $status_rows, $probes_after ) : [];
 if ( $rows_drop ) {
     report( 'todo', "delete the gfac.cluster_status rows of " . implode( ', ', $rows_drop )
                     . ": no probe refreshes them, and dbinst logs each as stale on every page load" );
 }
 
 ## What each file becomes, checked in the check pass too, so --apply does not find out halfway.
-$gc_text  = (string) file_get_contents( $global_config );
-if ( !$apply && $cluster_values_file !== null && $replace ) {
-    $gc_text = replace_cluster_entries( $gc_text, $replace );
-}
-if ( !$apply && ( $managed || $old_cluster_overrides ) ) {
-    $gc_text = managed_block_text( $gc_text, $managed, $global_config );
-}
 $gc_new   = remove_array_entries( $gc_text, 'cluster_details', $removing );
 $cc_text  = is_file( $cluster_config ) ? (string) file_get_contents( $cluster_config ) : '';
 $cc_off   = array_values( array_diff( $probes_off, $activated ) );

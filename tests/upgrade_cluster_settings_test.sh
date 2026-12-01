@@ -1,0 +1,149 @@
+#!/bin/bash
+# Exercise step 3 in a disposable document root. Skip unrelated host and DB steps.
+set -eu
+repo=$(cd "$(dirname "$0")/.." && pwd)
+fixture=$(mktemp -d)
+trap 'rm -rf "$fixture"' EXIT
+cd "$fixture"
+mkdir common backups bin
+cp "$repo"/{utility,migrations}.php .
+awk '
+    /^step\( "3\. global_config/ { print "fixture_step_three:" }
+    /^step\( "4\. SSH/ { print "echo \"STEP 3 FINISHED input=$needs_input\\n\"; return;" }
+    { print }
+    /^require_once __DIR__ .*migrations.php/ { print "require __DIR__ . \"/setup.php\"; goto fixture_step_three;" }
+' "$repo/uslims_upgrade.php" > driver.php
+cat > setup.php <<'PHP'
+<?php
+$plain = ['queue' => 'batch'];
+$empty = $plain + ['sbatch_directives' => [], 'account' => '', 'exclusive' => false];
+if (duplicate_cluster_entries(['node' => $plain, 'copy' => $empty], 'batch') !== [['node', 'copy']]
+    || duplicate_cluster_entries(['node' => $plain, 'variant' => ['queue' => 'batch', 'exclusive' => true]], 'batch')
+    || config_value_matches(['a', 'b'], ['b', 'a']) || config_value_matches(1, '1')) {
+    throw new RuntimeException('Unexpected cluster equality or Slurm resource grouping');
+}
+$wwwpath = $us3bin = $gridctl_dir = __DIR__;
+$global_config = "$wwwpath/common/global_config.php";
+$util_backup_dir = __DIR__ . '/backups';
+$apply = in_array('--apply', $argv, true);
+$convert_http = in_array('--convert-http', $argv, true);
+$assume_yes = true;
+$remove_retired = $advisory_off = false;
+$single_tenant = null;
+$web_user = 'us3';
+$local_cluster = $convert_http ? 'us3iab-node0' : 'node';
+if ($convert_http) { $single_tenant = true; }
+$site_admin_email = $advisory_source = $cluster_values_file = null;
+$old_listen = ['admin_email' => 'admin@example.test'];
+$activate_want = $env_values = $overwrite_edited = $prediction_clusters = [];
+$cluster_values = ['clusters' => [], 'local' => []];
+if (in_array('--import', $argv, true)) {
+    $cluster_values_file = 'fixture';
+    $cluster_values['clusters']['added'] = ['name' => 'added', 'queue' => 'other'];
+}
+$failures = $pending = $needs_input = $changes = 0;
+PHP
+printf '#!/bin/sh\necho "NodeName=node CPUEfctv=16 Partitions=batch"\n' > bin/su
+printf '#!/bin/sh\necho "batch*"\n' > bin/sinfo
+chmod +x bin/{su,sinfo}
+export PATH="$fixture/bin:$PATH"
+config=common/global_config.php
+cat > base.php <<'PHP'
+<?php
+$cluster_details = [
+    'node' => ['name'=>'node','queue'=>'batch','localhost'=>true,'active'=>true,
+               'env_script_lines'=>'old', 'single_node'=>true, 'ppn'=>16, 'maxproc'=>16, 'ppbj'=>4],
+    'remote' => ['active'=>false],
+];
+$global_max_queue_time_hours = 0;
+$single_tenant_deployment = true;
+$default_local_cluster = 'node';
+$global_site_admin_email = 'admin@example.test';
+## BEGIN uslims_upgrade.php settings (rerun the script rather than editing by hand)
+$cluster_details['remote']['active'] = true;
+$cluster_details['node']['ppn'] = 16;
+$cluster_details['node']['env_script_lines'] = 'old launcher';
+$global_max_run_time_hours = 12;
+$single_tenant_deployment = true;
+## END uslims_upgrade.php settings
+$single_tenant_deployment = false;
+$cluster_details['remote']['active'] = false;
+$cluster_details['node']['ppn'] = 4;
+$cluster_details['node']['env_script_lines'] = 'roles MPI';
+$cluster_details['node']['tier'] = 'local';
+$timestamp = microtime(true);
+PHP
+run() {
+    if ! php driver.php "$@" > output 2>&1 || ! grep -q 'STEP 3 FINISHED' output || grep -Eq 'PHP (Warning|Fatal|Notice)' output; then
+        cat output; return 1
+    fi
+}
+# The site adds tier after the array; the converter must add a missing key before it.
+sed "s/, 'ppbj'=>4//" base.php > "$config"
+cp "$config" untouched
+chmod 600 "$config"
+run --check
+cmp untouched "$config"
+run --apply
+grep -q 'input=0' output
+php -r 'require $argv[1]; exit(!($cluster_details["node"]["ppn"] === 4 && $cluster_details["remote"]["active"] === false
+    && $cluster_details["node"]["env_script_lines"] === "roles MPI" && $single_tenant_deployment === false
+    && $global_max_run_time_hours === 12));' "$config"
+for limit in 8 12; do
+    echo "\$cluster_details['node']['ppn'] = $limit;" >> "$config"
+    echo "\$cluster_details['node']['env_script_lines'] = '';" >> "$config"
+    cp "$config" before
+    run --apply
+    cmp before "$config"
+done
+# Change a literal key and add a cluster where tier and a pool were appended by the site.
+echo "\$cluster_details['pool'] = ['active'=>false, 'clusters'=>['node']];" >> "$config"
+run --apply --import
+grep -q 'input=0' output
+php -r 'require $argv[1]; exit(!isset($cluster_details["added"], $cluster_details["pool"], $cluster_details["node"]["tier"]));' "$config"
+
+# Unsupported sources reach the end of the check with an actionable input and no partial write.
+for definition in copy function include nested; do
+    cp base.php "$config"
+    case "$definition" in
+        copy) echo "\$cluster_details['copy'] = \$cluster_details['node'];" >> "$config" ;;
+        function) echo "function site_entry() { return ['submittype'=>'pbs','active'=>true]; }
+            \$cluster_details['copy'] = site_entry();" >> "$config" ;;
+        include) echo "<?php return ['submittype'=>'pbs','active'=>true];" > common/site.php
+            echo "\$cluster_details['copy'] = require __DIR__ . '/site.php';" >> "$config" ;;
+        nested) awk '/^## END/ { print "$cluster_details[\047node\047][\047sbatch_directives\047][0] = 1;" } {print}' base.php > "$config" ;;
+    esac
+    if [ "$definition" = copy ]; then
+        echo "\$cluster_details['copy']['submittype'] = 'pbs';" >> "$config"
+    fi
+    cp "$config" before
+    run --check
+    grep -q '\[input\]' output || { cat output; exit 1; }
+    cmp before "$config"
+    run --apply
+    cmp before "$config"
+done
+if [ -n "${LEGACY_TEMPLATE:-}" ] && [ -n "${COMMON_TEMPLATE:-}" ]; then
+    cp "$LEGACY_TEMPLATE" "$config"
+    cp "$COMMON_TEMPLATE" common/global_config.php.template
+    sed -i.bak '/^?>/d' "$config"
+    echo "\$cluster_details['us3iab-node0']['env_script_lines'] = 'roles MPI';" >> "$config"
+    cp "$config" before.php
+    run --check --convert-http
+    cmp before.php "$config"
+    run --apply --convert-http
+    grep -q 'input=0' output || { cat output; exit 1; }
+    php -r 'require "before.php"; $old = $cluster_details; require $argv[1]; $n = 0;
+        foreach ($old as $name => $entry) {
+            if (($entry["submittype"] ?? "") !== "http" || $cluster_details[$name]["submittype"] !== "slurm") { continue; }
+            foreach (["login","workdir"] as $key) {
+                if ($entry[$key] !== $cluster_details[$name][$key]) { exit(1); }
+            }
+            if ($cluster_details[$name]["active"]) { exit(1); }
+            ++$n;
+        }
+        if ($n !== 9 || $cluster_details["us3iab-node0"]["env_script_lines"] !== "roles MPI"
+            || $global_max_run_time_hours !== 0 || $global_max_queue_time_hours !== 0) { exit(1); }
+        echo "All nine legacy national entries retained their site login and work directory.\n";' "$config"
+fi
+echo 'Step 3 cluster settings regressions passed.'
