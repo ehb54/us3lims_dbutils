@@ -16,9 +16,10 @@ return [
             report( 'FAIL', "$label: {$context['sql_dir']}/us3.sql (or a file it loads) cannot be read; update the us3_sql checkout first" );
             return;
         }
-        ## Added in place by people_audit_utc and dispatch_instance_tables.
+        ## Added in place by people_audit_utc, dispatch_instance_tables and gmp_report_results.
         $missing = instance_schema_mismatches( $conn, $db, $schema,
-                                               array_merge( dispatch_tables_newer_than_schema_revs(), [ 'people_audit.created_at_utc' ] ) );
+                                               array_merge( dispatch_tables_newer_than_schema_revs(),
+                                                            [ 'people_audit.created_at_utc', 'autoflowGMPReport.results' ] ) );
         if ( $missing === null ) {
             report( 'FAIL', "$label ($db): could not read its columns: " . reason( mysqli_error( $conn ) ) );
             return;
