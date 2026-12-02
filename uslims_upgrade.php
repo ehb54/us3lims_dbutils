@@ -30,11 +30,15 @@ $required_version = "4.3.0";
 $notes = <<<__EOD
 usage: $self {options}
 
-Convert this host from 4.2.0 to the 4.3.0 Slurm submission contract. For routine cluster
-changes after conversion, edit the deployed global_config.php and the corresponding probe entry.
-The roles can repeat --apply --yes. Existing site limits, launcher lines and timers are
-preserved on a converted host. Explicit conversion, import, activation and retirement flags
-remain available to finish the transition. They add validation, backups and probe coordination.
+Bring this host's configuration to the release's contract (4.3.0: Slurm submission). This is
+the host step of every upgrade: each step checks the host's current state and does only what is
+missing, so a host several releases behind and a converted host use the same command, and the
+roles run --check and then --apply --yes on every play. A host still on 4.2.0 is converted by its
+first run, which also zeroes its 4.2.0 timers. For routine cluster changes, edit the deployed
+global_config.php and the corresponding probe entry. Site limits and timers on a converted host
+are kept, and the host's own cluster always has the Slurm launcher settings in env_script_lines.
+--cluster-values, --activate, --overwrite-edited and --remove-retired stay available on any run.
+They add validation, backups and probe coordination.
 Without --apply nothing is changed; each step reports what it would do. Run with --check
 for that dry run; with no options at all this help is printed instead.
 
@@ -1895,11 +1899,12 @@ function fold_cluster_settings( $text, array &$settings ) {
 ## Fold historical assignments at their original position. Only this run's
 ## requested changes may supersede later site or roles assignments.
 function managed_block_text( $text, array $managed, $file = null ) {
-    $begin = "## BEGIN uslims_upgrade.php settings (rerun the script rather than editing by hand)";
+    $begin = "## BEGIN uslims_upgrade.php settings (edit in or after this block; a line above it is overridden)";
     $end = "## END uslims_upgrade.php settings";
     $expected = preg_replace( '/\?>\s*$/', '', rtrim( $text ) ) . "\n" . implode( "\n", $managed );
     $pending = block_settings( implode( "\n", $managed ) );
-    $pattern = '/^' . preg_quote( $begin, '/' ) . '\R(.*?)^' . preg_quote( $end, '/' ) . '[^\S\r\n]*(?:\R|$)/ms';
+    ## Any header text, so a block an earlier run wrote is still found and gets this header.
+    $pattern = '/^## BEGIN uslims_upgrade\.php settings[^\r\n]*\R(.*?)^' . preg_quote( $end, '/' ) . '[^\S\r\n]*(?:\R|$)/ms';
     $settings = [];
     $suffix = '';
     if ( preg_match( $pattern, $text, $match, PREG_OFFSET_CAPTURE ) ) {
@@ -2133,6 +2138,21 @@ function single_node_sizing( $c, $cpus, array $template = [ 'ppn' => 8, 'maxproc
         $want[ 'ppbj' ] = $want[ 'ppn' ];
     }
     return $want;
+}
+
+## What is wrong with a single-node cluster's configured limits against its $cpus: a ppn, ppbj
+## or maxproc above the node's CPUs, or a maxproc above ppn. Keyed by the setting. Pure.
+function single_node_unfit_limits( $c, $cpus ) {
+    $unfit = [];
+    foreach ( [ 'ppn', 'ppbj', 'maxproc' ] as $key ) {
+        if ( isset( $c[ $key ] ) && (int) $c[ $key ] > $cpus ) {
+            $unfit[ $key ] = "$key " . (int) $c[ $key ] . " is above the node's $cpus effective CPUs";
+        }
+    }
+    if ( !isset( $unfit[ 'maxproc' ] ) && isset( $c[ 'maxproc' ], $c[ 'ppn' ] ) && (int) $c[ 'maxproc' ] > (int) $c[ 'ppn' ] ) {
+        $unfit[ 'maxproc' ] = "maxproc " . (int) $c[ 'maxproc' ] . " is above ppn " . (int) $c[ 'ppn' ];
+    }
+    return $unfit;
 }
 
 ## A node's effective analysis CPUs from its `scontrol -o show node` fields:
@@ -3454,9 +3474,10 @@ if ( $active ) {
     report( 'FAIL', "no active cluster is usable by the Slurm code; jobs would have nowhere to go" );
 }
 
-## Disable the old 4.2.0 template timeout during initial conversion. Later timer values belong to the site.
+## A 4.2.0 timer was a time limit; 4.3.0's gridctl cancels a job whose status has not updated within
+## it, so the first conversion sets any non-zero value to 0. Later values belong to the site.
 foreach ( array( 'global_max_queue_time_hours', 'global_max_run_time_hours' ) as $timer ) {
-    if ( !isset( $gc[ $timer ] ) || ( !array_key_exists( 'single_tenant_deployment', $gc ) && (int) $gc[ $timer ] === 24 ) ) {
+    if ( !isset( $gc[ $timer ] ) || ( !array_key_exists( 'single_tenant_deployment', $gc ) && (int) $gc[ $timer ] !== 0 ) ) {
         report( 'todo', "set \$$timer = 0 (currently " . ( $gc[ $timer ] ?? 'unset' ) . "); a job is left for its submitter to cancel" );
         $managed[] = "\$$timer = 0;";
     } else {
@@ -3558,8 +3579,8 @@ foreach ( array_diff_key( $active, $pools ) as $name => $c ) {
            : ( $cluster_values[ 'local' ][ $name ][ 'env_script_lines' ] ?? null );
     if ( array_key_exists( 'env_script_lines', $c ) ) {
         $lines = $given !== null ? $given : (string) $c[ 'env_script_lines' ];
-        ## The host's own MPICH launches through Slurm, as the managed roles set it up.
-        $launcher = $given === null ? $lines : cluster_env_script_lines( $name, $host_cluster, $lines );
+        ## The host's own MPICH launches through Slurm, whoever set the lines.
+        $launcher = cluster_env_script_lines( $name, $host_cluster, $lines );
         if ( $launcher !== $c[ 'env_script_lines' ] ) {
             report( 'todo', $launcher !== $lines
                 ? "add the Slurm launcher settings to env_script_lines for $name, so MPICH ranks stay in the job's allocation"
@@ -3633,6 +3654,11 @@ foreach ( array_diff_key( $active, $pools ) as $name => $c ) {
     ## docblock for why ppn/maxproc are set to the CPU count outright,
     ## raising or lowering, rather than only ever capped at it.
     $want = single_node_sizing( $c, $cpus );
+    ## Limits that do not fit the node are left as set, but are something to act on.
+    $unfit = single_node_unfit_limits( $c, $cpus );
+    foreach ( $unfit as $why ) {
+        report( 'todo', "$name: $why; set it by hand, this run leaves it as it is" );
+    }
     ## A --cluster-values entry is sized by its file, on a run without the file too.
     if ( isset( $cluster_values[ 'clusters' ][ $name ] ) || !empty( $c[ 'from_cluster_values' ] ) ) {
         $off = array_keys( array_filter( $want, function ( $v, $k ) use ( $c ) { return (int) ( $c[ $k ] ?? 0 ) !== $v; }, ARRAY_FILTER_USE_BOTH ) );
@@ -3649,6 +3675,9 @@ foreach ( array_diff_key( $active, $pools ) as $name => $c ) {
     foreach ( $want as $key => $value ) {
         $now = isset( $c[ $key ] ) ? (int) $c[ $key ] : null;
         if ( array_key_exists( 'single_node', $c ) && $now !== null && $value !== $now ) {
+            if ( isset( $unfit[ $key ] ) ) {
+                continue;
+            }
             report( 'note', "$name keeps its configured $key $now; check the single-node limits against $cpus effective CPUs" );
             continue;
         }

@@ -9,7 +9,7 @@ mkdir common backups bin
 cp "$repo"/{utility,migrations}.php .
 awk '
     /^step\( "3\. global_config/ { print "fixture_step_three:" }
-    /^step\( "4\. SSH/ { print "echo \"STEP 3 FINISHED input=$needs_input\\n\"; return;" }
+    /^step\( "4\. SSH/ { print "echo \"STEP 3 FINISHED input=$needs_input pending=$pending\\n\"; return;" }
     { print }
     /^require_once __DIR__ .*migrations.php/ { print "require __DIR__ . \"/setup.php\"; goto fixture_step_three;" }
 ' "$repo/uslims_upgrade.php" > driver.php
@@ -84,18 +84,74 @@ cp "$config" untouched
 chmod 600 "$config"
 run --check
 cmp untouched "$config"
+# The roles' MPI block set the host's own cluster's env_script_lines without the Slurm launcher
+# settings: the check reports it and the apply adds them, on this first run and on later ones.
+grep -q '\[todo \] add the Slurm launcher settings to env_script_lines for node' output || { cat output; exit 1; }
 run --apply
 grep -q 'input=0' output
+# A block written under the old header is found and gets the header that says where to edit.
+grep -q '^## BEGIN uslims_upgrade.php settings (edit in or after this block' "$config"
+! grep -q 'rerun the script rather than editing' "$config"
 php -r 'require $argv[1]; exit(!($cluster_details["node"]["ppn"] === 4 && $cluster_details["remote"]["active"] === false
-    && $cluster_details["node"]["env_script_lines"] === "roles MPI" && $single_tenant_deployment === false
+    && strpos($cluster_details["node"]["env_script_lines"], "roles MPI\n") === 0
+    && strpos($cluster_details["node"]["env_script_lines"], "HYDRA_RMK=slurm") !== false && $single_tenant_deployment === false
     && $global_max_run_time_hours === 12));' "$config"
 for limit in 8 12; do
     echo "\$cluster_details['node']['ppn'] = $limit;" >> "$config"
-    echo "\$cluster_details['node']['env_script_lines'] = '';" >> "$config"
+    echo "\$cluster_details['node']['env_script_lines'] = 'modules HYDRA_RMK=slurm';" >> "$config"
     cp "$config" before
     run --apply
     cmp before "$config"
 done
+# A rerun still reports and adds the launcher settings when a later line took them out.
+echo "\$cluster_details['node']['env_script_lines'] = 'roles MPI';" >> "$config"
+run --check
+grep -q 'add the Slurm launcher settings to env_script_lines for node' output || { cat output; exit 1; }
+run --apply
+php -r 'require $argv[1]; exit(strpos($cluster_details["node"]["env_script_lines"], "HYDRA_RMK=slurm") === false);' "$config"
+run --check
+grep -q 'launcher settings' output && { cat output; exit 1; }
+# Single-node limits that do not fit the node (16 CPUs) are left as they are and still need action.
+for limits in "'ppn'=>32,'maxproc'=>16,'ppbj'=>8" "'ppn'=>16,'maxproc'=>16,'ppbj'=>32" "'ppn'=>16,'maxproc'=>24,'ppbj'=>8"; do
+    cat > "$config" <<PHP
+<?php
+\$cluster_details = ['node' => ['name'=>'node','queue'=>'batch','localhost'=>true,'active'=>true,
+    'env_script_lines'=>'modules HYDRA_RMK=slurm', 'single_node'=>true, $limits]];
+\$default_local_cluster = 'node';
+\$global_max_queue_time_hours = 0;
+\$global_max_run_time_hours = 0;
+\$global_site_admin_email = 'admin@example.test';
+\$single_tenant_deployment = true;
+PHP
+    cp "$config" before
+    run --check
+    grep -q 'pending=0' output && { echo "no action reported for $limits"; cat output; exit 1; }
+    grep -Eq '\[todo \] node: .*(ppn|ppbj|maxproc)' output || { echo "limit not reported for $limits"; cat output; exit 1; }
+    run --apply
+    cmp before "$config"
+done
+# Limits that fit are not reported.
+sed -i.bak "s/'ppn'=>[0-9]*,'maxproc'=>[0-9]*,'ppbj'=>[0-9]*/'ppn'=>16,'maxproc'=>16,'ppbj'=>8/" "$config"
+run --check
+grep -q 'pending=0' output || { cat output; exit 1; }
+# A first conversion (no tenant setting yet) zeroes any non-zero 4.2.0 timer; later values are the site's.
+for tenant in absent present; do
+    cat > "$config" <<PHP
+<?php
+\$cluster_details = ['node' => ['name'=>'node','queue'=>'batch','localhost'=>true,'active'=>true,
+    'env_script_lines'=>'modules HYDRA_RMK=slurm', 'single_node'=>true, 'ppn'=>16, 'maxproc'=>16, 'ppbj'=>8]];
+\$default_local_cluster = 'node';
+\$global_max_queue_time_hours = 48;
+\$global_max_run_time_hours = 48;
+\$global_site_admin_email = 'admin@example.test';
+PHP
+    [ "$tenant" = present ] && echo "\$single_tenant_deployment = true;" >> "$config"
+    run --apply
+    want=$([ "$tenant" = absent ] && echo 0 || echo 48)
+    php -r 'require $argv[1]; exit(!($global_max_queue_time_hours === (int) $argv[2] && $global_max_run_time_hours === (int) $argv[2]));' "$config" "$want" \
+        || { echo "timers not $want with the tenant setting $tenant"; cat output; exit 1; }
+done
+cp base.php "$config"
 # Change a literal key and add a cluster where tier and a pool were appended by the site.
 echo "\$cluster_details['pool'] = ['active'=>false, 'clusters'=>['node']];" >> "$config"
 run --apply --import
@@ -123,9 +179,11 @@ for definition in copy function include nested; do
     run --apply
     cmp before "$config"
 done
-if [ -n "${LEGACY_TEMPLATE:-}" ] && [ -n "${COMMON_TEMPLATE:-}" ]; then
-    cp "$LEGACY_TEMPLATE" "$config"
-    cp "$COMMON_TEMPLATE" common/global_config.php.template
+# Common's 4.2.0 template converted with the 4.3.0 template beside it (frozen copies under tests/fixtures;
+# LEGACY_TEMPLATE and COMMON_TEMPLATE name others).
+{
+    cp "${LEGACY_TEMPLATE:-$repo/tests/fixtures/global_config.php.template.4.2.0}" "$config"
+    cp "${COMMON_TEMPLATE:-$repo/tests/fixtures/global_config.php.template.4.3.0}" common/global_config.php.template
     sed -i.bak '/^?>/d' "$config"
     echo "\$cluster_details['us3iab-node0']['env_script_lines'] = 'roles MPI';" >> "$config"
     cp "$config" before.php
@@ -142,8 +200,9 @@ if [ -n "${LEGACY_TEMPLATE:-}" ] && [ -n "${COMMON_TEMPLATE:-}" ]; then
             if ($cluster_details[$name]["active"]) { exit(1); }
             ++$n;
         }
-        if ($n !== 9 || $cluster_details["us3iab-node0"]["env_script_lines"] !== "roles MPI"
+        if ($n !== 9 || strpos($cluster_details["us3iab-node0"]["env_script_lines"], "roles MPI\n") !== 0
+            || strpos($cluster_details["us3iab-node0"]["env_script_lines"], "HYDRA_RMK=slurm") === false
             || $global_max_run_time_hours !== 0 || $global_max_queue_time_hours !== 0) { exit(1); }
         echo "All nine legacy national entries retained their site login and work directory.\n";' "$config"
-fi
+}
 echo 'Step 3 cluster settings regressions passed.'
