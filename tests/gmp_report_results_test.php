@@ -23,7 +23,8 @@ function check( $ok, $what, $detail = "" ) {
 }
 
 mysqli_report( MYSQLI_REPORT_OFF );
-$conn = mysqli_connect( "localhost", "root", "", "", 0, getenv( "SRC_SOCK" ) );
+$rootpw = (string) getenv( "SRC_ROOT_PW" );
+$conn = mysqli_connect( "localhost", "root", $rootpw, "", 0, getenv( "SRC_SOCK" ) );
 if ( !$conn ) {
     echo "FAIL cannot connect: " . mysqli_connect_error() . "\n";
     exit( 1 );
