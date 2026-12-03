@@ -47,13 +47,13 @@ $q = function ( $sql ) use ( $conn ) {
     }
 };
 
-check( lims_reports_state( $conn, $db ) === 'missing', "a database without the tables is reported missing" );
+check( lims_reports_state( $conn, $db, $file ) === 'missing', "a database without the tables is reported missing" );
 check( lims_reports_ensure( $conn, "bad`name", $file ) !== [], "a database name that is not an identifier is refused" );
 check( lims_reports_ensure( $conn, $db, "$file.nothing" ) !== [], "an unreadable file is an error" );
 
 $errors = lims_reports_ensure( $conn, $db, $file );
 check( $errors === [], "the tables are created", implode( "\n", $errors ) );
-check( lims_reports_state( $conn, $db ) === 'present', "the state is present afterwards" );
+check( lims_reports_state( $conn, $db, $file ) === 'present', "the state is present afterwards" );
 
 ## Another run changes nothing and keeps the rows
 $q( "INSERT INTO limsReportRequest (operationUUID, requesterID, purpose, requestDigest) VALUES ('11111111-1111-4111-8111-111111111111', 1, 'historical', '" . str_repeat( 'a', 64 ) . "')" );
@@ -63,7 +63,7 @@ $errors = lims_reports_ensure( $conn, $db, $file );
 check( $errors === [], "a second run succeeds", implode( "\n", $errors ) );
 $n = mysqli_fetch_row( mysqli_query( $conn, "SELECT (SELECT COUNT(*) FROM limsReport), (SELECT COUNT(*) FROM limsReportRequest)" ) );
 check( $n[ 0 ] == 1 && $n[ 1 ] == 1, "the rows are kept by a second run" );
-check( lims_reports_state( $conn, $db ) === 'present', "the state is still present" );
+check( lims_reports_state( $conn, $db, $file ) === 'present', "the state is still present" );
 
 ## What the tables enforce
 check( $q( "UPDATE limsReport SET runName = 'x'" ) !== '', "a report cannot be updated" );
@@ -76,16 +76,70 @@ check( $q( "INSERT INTO limsReportRequest (operationUUID, requesterID, purpose, 
 
 ## Partial and outdated states
 $q( "DROP TRIGGER limsReport_bd_immutable" );
-check( lims_reports_state( $conn, $db ) === 'partial', "a missing trigger is reported partial" );
-$errors = lims_reports_ensure( $conn, $db, $file );
-check( $errors === [] && lims_reports_state( $conn, $db ) === 'present', "the trigger is restored by the create", implode( "\n", $errors ) );
+check( lims_reports_state( $conn, $db, $file ) === 'partial', "a missing trigger is reported partial" );
+## The surviving trigger stays installed at every step of the repair
+$gaps = 0;
+$seen = [];
+$errors = lims_reports_ensure( $conn, $db, $file, function ( $statement ) use ( $conn, &$gaps, &$seen ) {
+    $seen[] = substr( $statement, 0, 40 );
+    $t = lims_reports_triggers( $conn, mysqli_fetch_row( mysqli_query( $conn, "SELECT DATABASE()" ) )[ 0 ] );
+    if ( !isset( $t[ 'limsReport_bu_immutable' ] ) ) {
+        $gaps++;
+    }
+} );
+check( $errors === [] && lims_reports_state( $conn, $db, $file ) === 'present', "the trigger is restored by the create", implode( "\n", $errors ) );
+check( $gaps === 0 && $seen !== [], "the update trigger that survived is installed before every statement of the repair", implode( "\n", $seen ) );
+check( !preg_grep( '/limsReport_bu_immutable/', $seen ), "the surviving trigger's statements are not run" );
 check( $q( "DELETE FROM limsReport" ) !== '', "the restored trigger refuses a delete" );
 $q( "DROP TABLE limsReportRequest" );
-check( lims_reports_state( $conn, $db ) === 'partial', "one table is reported partial" );
+check( lims_reports_state( $conn, $db, $file ) === 'partial', "one table that matches is reported partial" );
 $q( "DROP TABLE limsReport" );
 $q( "CREATE TABLE limsReportRequest (ID INT PRIMARY KEY, purpose ENUM('custom','rerun') NOT NULL)" );
 $q( "CREATE TABLE limsReport (ID INT PRIMARY KEY, purpose ENUM('custom','rerun') NOT NULL)" );
-check( lims_reports_state( $conn, $db ) === 'outdated', "a purpose column from an earlier draft is reported outdated" );
+check( lims_reports_state( $conn, $db, $file ) === 'outdated', "a purpose column from an earlier draft is reported outdated" );
+
+## The migration refuses a draft table before any DDL, whichever table is alone or whichever column is missing
+if ( !function_exists( 'report' ) ) {
+    function report( $kind, $text ) { global $reports; $reports[] = "$kind: $text"; }
+}
+if ( !function_exists( 'reason' ) ) {
+    function reason( $text ) { return $text; }
+}
+$migration = include "$repo/migrations/4.3.0_lims_reports.php";
+$run = function () use ( $migration, $conn, $db, $file ) {
+    global $reports, $changes;
+    $reports = [];
+    $changes = 0;
+    $migration[ 'run' ]( $conn, $db, true, [ 'label' => 'test', 'sql_dir' => dirname( $file ), 'sql_missing' => [] ] );
+    return $reports;
+};
+$tables = function () use ( $conn, $db ) {
+    $r = mysqli_query( $conn, "SELECT GROUP_CONCAT(TABLE_NAME ORDER BY TABLE_NAME) FROM information_schema.TABLES WHERE TABLE_SCHEMA = '$db'" );
+    return (string) mysqli_fetch_row( $r )[ 0 ];
+};
+$q( "DROP TABLE limsReportRequest" );
+$q( "DROP TABLE limsReport" );
+$q( "CREATE TABLE limsReportRequest (ID INT PRIMARY KEY, purpose ENUM('custom','rerun') NOT NULL)" );
+$out = $run();
+check( preg_match( '/^FAIL/', $out[ count( $out ) - 1 ] ?? '' ) === 1 && $tables() === 'limsReportRequest', "a lone draft limsReportRequest fails with no table created", implode( "\n", $out ) );
+$q( "DROP TABLE limsReportRequest" );
+$q( "CREATE TABLE limsReport (ID INT PRIMARY KEY, purpose ENUM('custom','historical') NOT NULL)" );
+$out = $run();
+check( preg_match( '/^FAIL/', $out[ count( $out ) - 1 ] ?? '' ) === 1 && $tables() === 'limsReport', "a lone draft limsReport fails with no table created", implode( "\n", $out ) );
+$q( "DROP TABLE limsReport" );
+## A lone table with every column is only partial, and the create completes it
+lims_reports_ensure( $conn, $db, $file );
+$q( "DROP TABLE limsReportRequest" );
+check( lims_reports_state( $conn, $db, $file ) === 'partial', "a lone complete limsReport is partial" );
+$out = $run();
+check( $tables() === 'limsReport,limsReportRequest' && lims_reports_state( $conn, $db, $file ) === 'present', "the migration completes it", implode( "\n", $out ) );
+## A column missing from a complete pair, with the purpose value present
+$q( "ALTER TABLE limsReportRequest DROP COLUMN payload" );
+check( lims_reports_state( $conn, $db, $file ) === 'outdated', "a missing column is reported outdated although both tables and the purpose are there" );
+$out = $run();
+check( preg_match( '/^FAIL.*payload is missing/', $out[ count( $out ) - 1 ] ?? '' ) === 1, "the migration fails naming the column", implode( "\n", $out ) );
+$q( "DROP TABLE limsReportRequest" );
+$q( "DROP TABLE limsReport" );
 
 ## The statements of a client script
 $s = lims_reports_statements( "-- c\nCREATE TABLE IF NOT EXISTS a (x INT);\nDELIMITER \$\$\nCREATE TRIGGER t BEFORE UPDATE ON a FOR EACH ROW\n  SET @x = 1;\n  SET @y = 2\$\$\nDELIMITER ;\nDROP TRIGGER IF EXISTS t;\n" );

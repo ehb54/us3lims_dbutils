@@ -20,7 +20,7 @@ return [
             report( 'FAIL', "$label: $sql_file not found; update the us3_sql checkout first" );
             return;
         }
-        $state = lims_reports_state( $conn, $db );
+        $state = lims_reports_state( $conn, $db, $sql_file );
         if ( $state === null ) {
             report( 'FAIL', "$label ($db): could not read the LIMS report tables: " . reason( mysqli_error( $conn ) ) );
             return;
@@ -30,7 +30,9 @@ return [
             return;
         }
         if ( $state === 'outdated' ) {
-            report( 'FAIL', "$label ($db): the LIMS report tables come from an earlier draft (purpose without 'historical'); they need a developer's attention" );
+            $problems = lims_reports_problems( $conn, $db, $sql_file ) ?: [ 'a trigger is on the wrong event' ];
+            report( 'FAIL', "$label ($db): the LIMS report tables do not match this release's definition (" . implode( '; ', array_slice( $problems, 0, 5 ) )
+                          . "), which an earlier draft leaves behind; nothing was changed, and they need a developer's attention" );
             return;
         }
         if ( $state === 'partial' ) {
@@ -47,6 +49,11 @@ return [
             return;
         }
         $changes++;
+        $after = lims_reports_state( $conn, $db, $sql_file );
+        if ( $after !== 'present' ) {
+            report( 'FAIL', "$label ($db): the LIMS report tables are '$after' after the create" );
+            return;
+        }
         report( 'done', "$label ($db): created the LIMS report tables" );
     },
 ];
