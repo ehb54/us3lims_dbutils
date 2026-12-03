@@ -3654,8 +3654,10 @@ foreach ( array_diff_key( $active, $pools ) as $name => $c ) {
     ## docblock for why ppn/maxproc are set to the CPU count outright,
     ## raising or lowering, rather than only ever capped at it.
     $want = single_node_sizing( $c, $cpus );
-    ## Limits that do not fit the node are left as set, but are something to act on.
-    $unfit = single_node_unfit_limits( $c, $cpus );
+    ## Limits this run leaves as set (an entry already single_node, or one a values file sizes) that
+    ## do not fit the node are something to act on. The others are set below.
+    $unfit = array_key_exists( 'single_node', $c ) || isset( $cluster_values[ 'clusters' ][ $name ] ) || !empty( $c[ 'from_cluster_values' ] )
+           ? single_node_unfit_limits( $c, $cpus ) : [];
     foreach ( $unfit as $why ) {
         report( 'todo', "$name: $why; set it by hand, this run leaves it as it is" );
     }

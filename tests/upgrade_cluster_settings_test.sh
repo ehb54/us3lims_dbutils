@@ -134,6 +134,20 @@ done
 sed -i.bak "s/'ppn'=>[0-9]*,'maxproc'=>[0-9]*,'ppbj'=>[0-9]*/'ppn'=>16,'maxproc'=>16,'ppbj'=>8/" "$config"
 run --check
 grep -q 'pending=0' output || { cat output; exit 1; }
+# An entry not yet marked single_node is sized by this run, so it gets the set todo and no leave-as-is one.
+cat > "$config" <<PHP
+<?php
+\$cluster_details = ['node' => ['name'=>'node','queue'=>'batch','localhost'=>true,'active'=>true,
+    'env_script_lines'=>'modules HYDRA_RMK=slurm', 'ppn'=>32, 'maxproc'=>16, 'ppbj'=>8]];
+\$default_local_cluster = 'node';
+\$global_max_queue_time_hours = 0;
+\$global_max_run_time_hours = 0;
+\$global_site_admin_email = 'admin@example.test';
+\$single_tenant_deployment = true;
+PHP
+run --check
+grep -q '\[todo \] set ppn for node to 16' output || { cat output; exit 1; }
+! grep -q 'this run leaves it as it is' output || { cat output; exit 1; }
 # A first conversion (no tenant setting yet) zeroes any non-zero 4.2.0 timer; later values are the site's.
 for tenant in absent present; do
     cat > "$config" <<PHP
