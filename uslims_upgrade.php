@@ -161,7 +161,8 @@ except db_config.php, which the backout put back from pre-upgrade-db_config.php:
   1. a copy is the original: put global_config.php, listen-config.php, cluster_config.php,
      dbinst-base.v1.php, runtime_advisory_<family>.json, known_hosts.<account>,
      authorized_keys.<account>, the cron files, us3.crontab and lims-common-alias.conf back,
-     and each config.<name> to the instance, webinfo or newinst config.php it came from;
+     and each config.<name> to the instance, webinfo or newinst config.php it came from, and
+     ultrascan-airavata-bridge to common/class/ (--remove-retired moved it there);
   2. a created.txt entry means the host didn't have it: delete it, including step 7's
      lims-csp.conf and lims-common-alias.conf (Debian: "a2disconf" each first);
   3. the circuit-breaker, dispatch spool and ssh-control directories, elog.txt and
@@ -222,7 +223,8 @@ Options
 --remove-retired             : remove the inactive cluster entries that are left over from Airavata or
                                another scheduler, or were dropped from the --cluster-values file, and have
                                no entry in global_config.php.template, with their probes from
-                               cluster_config.php. Without it they are only listed.
+                               cluster_config.php, and move the Airavata bridge checkout under common
+                               into the backup directory. Without it they are only listed.
 --www path                   : web root (default $wwwpath)
 --web-user name              : account the web code runs as (default: the PHP-FPM pool user, else apache, else www-data)
 --env cluster=lines          : env_script_lines for a cluster ('' for none); sets or changes it; repeatable
@@ -1435,6 +1437,12 @@ function clusters_hidden_by_lists( array $names, array $lists, array $configs ) 
         }
     }
     return $hidden;
+}
+
+## The Airavata bridge checkout older releases left under common, or null. Pure.
+function airavata_bridge_checkout( $wwwpath ) {
+    $dir = rtrim( $wwwpath, '/' ) . '/common/class/ultrascan-airavata-bridge';
+    return is_dir( $dir ) ? $dir : null;
 }
 
 ## The inactive entries left over from Airavata or another scheduler that $in_template says the
@@ -4041,6 +4049,30 @@ if ( $probes_off ) {
 if ( $removing ) {
     report( 'todo', "remove the retired cluster entries " . implode( ', ', $removing ) . " from $global_config"
                     . ( array_intersect( $removing, array_keys( $probes ) ) ? " and their probes from $cluster_config" : '' ) );
+}
+
+## The Airavata bridge that older releases cloned under common: 4.3.0 neither carries nor uses it.
+## --remove-retired moves it into this run's backup directory, where a backout finds it.
+$bridge_dir = airavata_bridge_checkout( $wwwpath );
+if ( $bridge_dir !== null && !$remove_retired ) {
+    report( 'note', "$bridge_dir is the Airavata bridge, which 4.3.0 no longer uses; --remove-retired moves it into this run's backup directory" );
+} elseif ( $bridge_dir !== null ) {
+    list( $bridge_dirty ) = capture( 'git -c safe.directory=* -C ' . escapeshellarg( $bridge_dir ) . ' status --porcelain' );
+    if ( trim( $bridge_dirty ) !== '' ) {
+        report( 'note', "$bridge_dir has local changes, so --remove-retired left it in place" );
+    } else {
+        report( 'todo', "move the Airavata bridge $bridge_dir into the backup directory" );
+        if ( $apply && confirm( "Move $bridge_dir into the backup directory?" ) ) {
+            $bridge_to = ensure_backup_dir() . '/' . basename( $bridge_dir );
+            list( , $bridge_err, $bridge_rc ) = capture( 'mv ' . escapeshellarg( $bridge_dir ) . ' ' . escapeshellarg( $bridge_to ) );
+            if ( $bridge_rc === 0 ) {
+                $changes++;
+                report( 'done', "$bridge_dir is in $bridge_to" );
+            } else {
+                report( 'FAIL', "could not move $bridge_dir: " . reason( $bridge_err ) );
+            }
+        }
+    }
 }
 
 $probe_drop   = array_values( array_intersect( $removing, array_keys( $probes ) ) );

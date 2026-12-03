@@ -28,7 +28,8 @@ $util_backup_dir = __DIR__ . '/backups';
 $apply = in_array('--apply', $argv, true);
 $convert_http = in_array('--convert-http', $argv, true);
 $assume_yes = true;
-$remove_retired = $advisory_off = false;
+$advisory_off = false;
+$remove_retired = in_array('--remove-retired', $argv, true);
 $single_tenant = null;
 $web_user = 'us3';
 $local_cluster = $convert_http ? 'us3iab-node0' : 'node';
@@ -171,6 +172,28 @@ echo "\$cluster_details['pool'] = ['active'=>false, 'clusters'=>['node']];" >> "
 run --apply --import
 grep -q 'input=0' output
 php -r 'require $argv[1]; exit(!isset($cluster_details["added"], $cluster_details["pool"], $cluster_details["node"]["tier"]));' "$config"
+
+# The Airavata bridge older releases cloned under common: listed, then moved into the backup directory
+# with --remove-retired, and left where it is when it has local changes.
+cp base.php "$config"
+bridge=common/class/ultrascan-airavata-bridge
+mkdir -p $bridge && git -C $bridge init -q && echo x > $bridge/f && git -C $bridge add f && \
+    git -C $bridge -c user.name=t -c user.email=t@example.invalid commit -q -m t
+run --check
+grep -q 'Airavata bridge, which 4.3.0 no longer uses' output || { cat output; exit 1; }
+[ -d $bridge ] && [ ! -e backups/ultrascan-airavata-bridge ]
+run --check --remove-retired
+grep -q '\[todo \] move the Airavata bridge' output || { cat output; exit 1; }
+[ -d $bridge ] && [ ! -e backups/ultrascan-airavata-bridge ]
+echo y > $bridge/dirty
+run --apply --remove-retired
+grep -q 'has local changes, so --remove-retired left it in place' output || { cat output; exit 1; }
+[ -d $bridge ]
+rm $bridge/dirty
+run --apply --remove-retired
+[ ! -e $bridge ] && [ -d backups/ultrascan-airavata-bridge/.git ] || { cat output; exit 1; }
+run --check --remove-retired
+! grep -q 'Airavata bridge' output || { cat output; exit 1; }
 
 # Unsupported sources reach the end of the check with an actionable input and no partial write.
 for definition in copy function include nested; do

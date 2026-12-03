@@ -187,7 +187,7 @@ the new release. Run it the way "Upgrading a host" says, from the same root logi
    [ -z "$f" ]
    ```
 
-   A `FAILED:` line names a checkout not put back, and the block then returns non-zero. A stale
+   A `FAILED:` line names a checkout not put back, and the block then returns non-zero. After `--remove-retired` moved the Airavata bridge checkout into a backup directory, its line fails here; step 4 puts that directory back, and the other lines stand. A stale
    `.git/index.lock` leaves it as it was; a file in the way of one its saved changes create
    leaves it at its commit without its saved changes. Fix that, then run the whole block again.
 
@@ -243,6 +243,7 @@ the new release. Run it the way "Upgrading a host" says, from the same root logi
    | `config.default` | webinfo's `config.php` (`/srv/www/htdocs/uslims3/config.php`) |
    | `config.<name>` | the `config.php` (or its overlay) of the instance or newinst `<name>` under `/srv/www/htdocs` that the run's output names |
    | `dbinst-base.v1.php` | `~us3/lims/etc/config/dbinst-base.v1.php` |
+| `ultrascan-airavata-bridge/` | `/srv/www/htdocs/common/class/`, only when `--remove-retired` moved it: `command mv` the directory back |
    | `runtime_advisory_<family>.json` | `~us3/lims/etc/` |
    | `known_hosts.<account>`, `authorized_keys.<account>` | that account's `~/.ssh/` |
    | `us3.crontab` | us3's crontab: `crontab -u us3 us3.crontab` |
@@ -304,7 +305,7 @@ the new release. Run it the way "Upgrading a host" says, from the same root logi
  - uslims_upgrade.php
    - This is the host step of every upgrade, not a one-time 4.2.0 to 4.3.0 tool. Each step checks the host's current state and does only what is missing, so a converted host and a host several releases behind use the same command, and the roles run `--check` and then `--apply --yes` on every play. A host still on 4.2.0 is converted by its first run. Host changes a later release needs go into this program. For routine cluster changes, edit the deployed cluster entry in `global_config.php`. Runtime consumers read that file directly. The conversion folds its cluster assignments into the editable entries and preserves the separate settings block for other host settings.
    - The roles may repeat `--apply --yes` after installation. The host's own cluster always gets the Slurm launcher settings when its env_script_lines lack them. Configured limits on an entry already marked for single-node sizing survive that run, and a limit above the node's CPUs, or a maxproc above ppn, is reported as something to act on. Site timer settings survive it too. A missing timer, or any non-zero timer on a host that still lacks the tenant setting (a first conversion), is set to zero, because gridctl cancels a job whose status has not updated within a non-zero timer. An inconsistent resource limit needs an operator decision. Check the sizing report before using the cluster.
-   - `--cluster-values` and its fingerprints, `--activate`, `--overwrite-edited` and `--remove-retired` stay available on any run, not only to finish the 4.2.0 conversion. The CLI adds validation of private import files, edit detection, a dry-run report, backups and coordinated probe changes. The deployed PHP file contains the effective settings. For a site variable also set in the upgrade block, edit its effective assignment in or after that block. Later roles and site assignments retain their precedence. If a computed definition cannot be edited safely, the check names the problem and continues. Resolve the open input before applying.
+   - `--cluster-values` and its fingerprints, `--activate`, `--overwrite-edited` and `--remove-retired` (which also moves the dead Airavata bridge checkout under `common/class/` into the backup directory) stay available on any run, not only to finish the 4.2.0 conversion. The CLI adds validation of private import files, edit detection, a dry-run report, backups and coordinated probe changes. The deployed PHP file contains the effective settings. For a site variable also set in the upgrade block, edit its effective assignment in or after that block. Later roles and site assignments retain their precedence. If a computed definition cannot be edited safely, the check names the problem and continues. Resolve the open input before applying.
    - For a cluster to become selectable, enable its submission entry and instance authorization, enable the matching probe in `~us3/lims/bin/cluster_config.php`, then run or wait for `cluster_status.php` and verify a fresh row in `gfac.cluster_status`. An active flag alone does not refresh status.
    - moves an existing host to the Slurm submission contract; run as root at step 8 of "Upgrading a host" above, once the jobs are finished, every repo has moved and stage2 has rebuilt the instances
    - host configuration only: the stack code and the database schema are upgraded separately, and the code must be in place first
