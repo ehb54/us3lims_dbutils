@@ -35,6 +35,7 @@ start source 3306
 start target 3307
 echo "MariaDB $(mysql --no-defaults -S /var/tmp/source.sock -u root -N -B -e 'SELECT VERSION()'), PHP $(php -r 'echo PHP_VERSION;')"
 rc=0
+php /repo/tests/upgrade_registration_test.php || rc=1
 SRC_SOCK=/var/tmp/source.sock php /repo/tests/gmp_report_results_test.php || rc=1
 SRC_SOCK=/var/tmp/source.sock DST_SOCK=/var/tmp/target.sock php /repo/tests/grants_test.php || rc=1
 exit $rc
