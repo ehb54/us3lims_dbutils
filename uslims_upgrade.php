@@ -45,8 +45,10 @@ for that dry run; with no options at all this help is printed instead.
 --apply first runs that dry run itself and refuses, before changing anything, while any
 [input] line is open (a value it would otherwise ask for and stop at). --check exits 3 when
 an [input] is open and nothing failed, 1 when a check failed, and 0 otherwise; its last line
-is "SUMMARY failures=N pending=N input=N changes=N instance_failures=N", the last counting the
-failures that concern one instance only (step 9).
+is "SUMMARY failures=N pending=N input=N changes=N instance_failures=N by_hand=N". The
+instance_failures count the failures that concern one instance only (step 9); by_hand counts
+[hand] lines, values only an operator can set, which --apply leaves as they are and which are not
+pending.
 
 Before step 0 it matches the tenant databases (db_config.php's account, which needs global
 SHOW DATABASES) to the instance configs under uslims3/, and refuses, changing nothing, when a
@@ -227,7 +229,7 @@ Options
                                into the backup directory. Without it they are only listed.
 --www path                   : web root (default $wwwpath)
 --web-user name              : account the web code runs as (default: the PHP-FPM pool user, else apache, else www-data)
---env cluster=lines          : env_script_lines for a cluster ('' for none); sets or changes it; repeatable
+--env cluster=lines          : env_script_lines for a cluster ('' for no settings of your own; the host's own cluster still gets the Slurm launcher settings); sets or changes it; repeatable
 --cluster-values file        : take cluster settings from a private JSON file (root-owned, 0600):
                                'clusters' holds the complete entry of each remote cluster and replaces
                                the whole of it in global_config.php; 'local' holds only env_script_lines,
@@ -551,6 +553,7 @@ $instance_failures = 0;
 $changes     = 0;
 $pending     = 0;
 $needs_input = 0;
+$by_hand     = 0;
 ## Incremented whenever an --apply run's confirm() or confirm_host_keys() is
 ## answered no (or, for the latter, cannot be asked at all): a todo that was
 ## reachable but not carried out, which an [input] item is not the only way
@@ -645,14 +648,18 @@ function step( $title ) {
     headerline( $title );
 }
 
+## 'hand' is a value only the operator can set and this run leaves as it is. It is not pending: no
+## --apply changes it, so it neither skips step 8 nor keeps the roles' preflight from passing.
 ## 'input' is a todo this script cannot carry out itself, because the value has to
 ## come from an option. It counts toward the dry run's pending total like any other
 ## todo, and separately toward $needs_input, which is the only thing that can still
 ## be outstanding after --apply: every other todo is applied on the way past.
 function report( $status, $msg ) {
-    global $failures, $pending, $needs_input;
+    global $failures, $pending, $needs_input, $by_hand;
     if ( $status === 'FAIL' ) {
         $failures++;
+    } elseif ( $status === 'hand' ) {
+        $by_hand++;
     } elseif ( $status === 'todo' ) {
         $pending++;
     } elseif ( $status === 'input' ) {
@@ -3601,7 +3608,7 @@ foreach ( array_diff_key( $active, $pools ) as $name => $c ) {
     }
     $value = $given;
     if ( $value === null && $apply && interactive() ) {
-        $value = readline( "env_script_lines for $name (modules/PATH setup; empty for none): " );
+        $value = readline( "env_script_lines for $name (modules/PATH setup; empty for no settings of your own; the host's own cluster still gets the Slurm launcher settings): " );
         ## At EOF readline() returns false, which must not be written as ''.
         if ( $value === false ) {
             error_exit( "input ended while waiting for $name's env_script_lines; nothing further was changed" );
@@ -3667,7 +3674,7 @@ foreach ( array_diff_key( $active, $pools ) as $name => $c ) {
     $unfit = array_key_exists( 'single_node', $c ) || isset( $cluster_values[ 'clusters' ][ $name ] ) || !empty( $c[ 'from_cluster_values' ] )
            ? single_node_unfit_limits( $c, $cpus ) : [];
     foreach ( $unfit as $why ) {
-        report( 'todo', "$name: $why; set it by hand, this run leaves it as it is" );
+        report( 'hand', "$name: $why; set it by hand, this run leaves it as it is" );
     }
     ## A --cluster-values entry is sized by its file, on a run without the file too.
     if ( isset( $cluster_values[ 'clusters' ][ $name ] ) || !empty( $c[ 'from_cluster_values' ] ) ) {
@@ -4057,8 +4064,10 @@ $bridge_dir = airavata_bridge_checkout( $wwwpath );
 if ( $bridge_dir !== null && !$remove_retired ) {
     report( 'note', "$bridge_dir is the Airavata bridge, which 4.3.0 no longer uses; --remove-retired moves it into this run's backup directory" );
 } elseif ( $bridge_dir !== null ) {
-    list( $bridge_dirty ) = capture( 'git -c safe.directory=* -C ' . escapeshellarg( $bridge_dir ) . ' status --porcelain' );
-    if ( trim( $bridge_dirty ) !== '' ) {
+    list( $bridge_dirty, $bridge_git_err, $bridge_git_rc ) = capture( 'GIT_OPTIONAL_LOCKS=0 git -c safe.directory=* -C ' . escapeshellarg( $bridge_dir ) . ' status --porcelain' );
+    if ( $bridge_git_rc !== 0 ) {
+        report( 'note', "$bridge_dir: git could not read its status, so --remove-retired left it in place: " . reason( $bridge_git_err ) );
+    } elseif ( trim( $bridge_dirty ) !== '' ) {
         report( 'note', "$bridge_dir has local changes, so --remove-retired left it in place" );
     } else {
         report( 'todo', "move the Airavata bridge $bridge_dir into the backup directory" );
@@ -5551,6 +5560,9 @@ echoline( '=' );
 if ( !$apply ) {
     echo "Dry run: nothing was changed. "
        . ( $pending ? "$pending change(s) would be made; rerun with --apply.\n" : "Nothing to change.\n" );
+    if ( $by_hand ) {
+        echo "$by_hand value(s) marked [hand] above are for you to set; --apply leaves them as they are.\n";
+    }
 } else {
     echo "$changes change(s) made.\n";
 }
@@ -5603,7 +5615,7 @@ if ( $apply && !$failures && !$needs_input && !$declined ) {
        . "     crontab -l -u us3 2>/dev/null | grep -E 'gridctl(_pro|_dev)?\\.php' ; grep -rE 'gridctl(_pro|_dev)?\\.php' /etc/crontab /etc/cron.d 2>/dev/null\n";
 }
 ## See upgrade_exit_code(). The summary line is for callers that read --check's outcome.
-echo "SUMMARY failures=$failures pending=$pending input=$needs_input changes=$changes instance_failures=$instance_failures\n";
+echo "SUMMARY failures=$failures pending=$pending input=$needs_input changes=$changes instance_failures=$instance_failures by_hand=$by_hand\n";
 $apply_exit_code = upgrade_exit_code( $apply, $failures, $needs_input, $declined );
 if ( $apply ) {
     echo "Report of this run: $apply_log_path\n";

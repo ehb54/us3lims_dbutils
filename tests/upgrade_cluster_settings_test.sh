@@ -126,8 +126,11 @@ for limits in "'ppn'=>32,'maxproc'=>16,'ppbj'=>8" "'ppn'=>16,'maxproc'=>16,'ppbj
 PHP
     cp "$config" before
     run --check
-    grep -q 'pending=0' output && { echo "no action reported for $limits"; cat output; exit 1; }
-    grep -Eq '\[todo \] node: .*(ppn|ppbj|maxproc)' output || { echo "limit not reported for $limits"; cat output; exit 1; }
+    grep -Eq '\[hand \] node: .*(ppn|ppbj|maxproc)' output || { echo "limit not reported for $limits"; cat output; exit 1; }
+    # A limit only the operator can set is not a change --apply makes: it must not count as pending,
+    # which would skip step 8's checks and block the roles' preflight on every run.
+    grep -q 'pending=0' output || { echo "limit counted as pending for $limits"; cat output; exit 1; }
+    grep -q '\[todo \]' output && { echo "limit reported as a todo for $limits"; cat output; exit 1; }
     run --apply
     cmp before "$config"
 done
@@ -179,8 +182,13 @@ cp base.php "$config"
 bridge=common/class/ultrascan-airavata-bridge
 mkdir -p $bridge && git -C $bridge init -q && echo x > $bridge/f && git -C $bridge add f && \
     git -C $bridge -c user.name=t -c user.email=t@example.invalid commit -q -m t
+touch -t 202001010000 $bridge/f; sleep 1
+cp $bridge/.git/index index.before
 run --check
 grep -q 'Airavata bridge, which 4.3.0 no longer uses' output || { cat output; exit 1; }
+run --check --remove-retired
+# Reading the bridge's status must not rewrite its index: run as root that would leave a root-owned file in it.
+cmp index.before $bridge/.git/index || { echo "the bridge's index was rewritten"; exit 1; }
 [ -d $bridge ] && [ ! -e backups/ultrascan-airavata-bridge ]
 run --check --remove-retired
 grep -q '\[todo \] move the Airavata bridge' output || { cat output; exit 1; }
@@ -194,6 +202,12 @@ run --apply --remove-retired
 [ ! -e $bridge ] && [ -d backups/ultrascan-airavata-bridge/.git ] || { cat output; exit 1; }
 run --check --remove-retired
 ! grep -q 'Airavata bridge' output || { cat output; exit 1; }
+# A directory git cannot read is not known to be clean: it stays where it is.
+mkdir -p $bridge && echo x > $bridge/unread
+run --apply --remove-retired
+grep -q 'git could not read its status, so --remove-retired left it in place' output || { cat output; exit 1; }
+[ -f $bridge/unread ] && [ ! -e backups/ultrascan-airavata-bridge/unread ] || { cat output; exit 1; }
+rm -rf $bridge
 
 # Unsupported sources reach the end of the check with an actionable input and no partial write.
 for definition in copy function include nested; do

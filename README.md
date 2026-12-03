@@ -243,7 +243,7 @@ the new release. Run it the way "Upgrading a host" says, from the same root logi
    | `config.default` | webinfo's `config.php` (`/srv/www/htdocs/uslims3/config.php`) |
    | `config.<name>` | the `config.php` (or its overlay) of the instance or newinst `<name>` under `/srv/www/htdocs` that the run's output names |
    | `dbinst-base.v1.php` | `~us3/lims/etc/config/dbinst-base.v1.php` |
-| `ultrascan-airavata-bridge/` | `/srv/www/htdocs/common/class/`, only when `--remove-retired` moved it: `command mv` the directory back |
+   | `ultrascan-airavata-bridge/` | `/srv/www/htdocs/common/class/`, only when `--remove-retired` moved it: `command mv` the directory back |
    | `runtime_advisory_<family>.json` | `~us3/lims/etc/` |
    | `known_hosts.<account>`, `authorized_keys.<account>` | that account's `~/.ssh/` |
    | `us3.crontab` | us3's crontab: `crontab -u us3 us3.crontab` |
