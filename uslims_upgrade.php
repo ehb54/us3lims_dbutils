@@ -30,25 +30,18 @@ $required_version = "4.3.0";
 $notes = <<<__EOD
 usage: $self {options}
 
-Bring this host's configuration to the release's contract (4.3.0: Slurm submission). This is
-the host step of every upgrade: each step checks the host's current state and does only what is
-missing, so a host several releases behind and a converted host use the same command, and the
-roles run --check and then --apply --yes on every play. A host still on 4.2.0 is converted by its
-first run, which also zeroes its 4.2.0 timers. For routine cluster changes, edit the deployed
-global_config.php and the corresponding probe entry. Site limits and timers on a converted host
-are kept, and the host's own cluster always has the Slurm launcher settings in env_script_lines.
---cluster-values, --activate, --overwrite-edited and --remove-retired stay available on any run.
-They add validation, backups and probe coordination.
+Bring this host's configuration to the release's contract (4.3.0: Slurm submission). Each
+step checks the host's current state and does only what is missing. A host still on 4.2.0 is
+converted by its first run, which also zeroes its 4.2.0 timers. Cluster entries are not
+edited here: change a cluster by editing global_config.php.
 Without --apply nothing is changed; each step reports what it would do. Run with --check
 for that dry run; with no options at all this help is printed instead.
 
 --apply first runs that dry run itself and refuses, before changing anything, while any
 [input] line is open (a value it would otherwise ask for and stop at). --check exits 3 when
 an [input] is open and nothing failed, 1 when a check failed, and 0 otherwise; its last line
-is "SUMMARY failures=N pending=N input=N changes=N instance_failures=N by_hand=N". The
-instance_failures count the failures that concern one instance only (step 9); by_hand counts
-[hand] lines, values only an operator can set, which --apply leaves as they are and which are not
-pending.
+is "SUMMARY failures=N pending=N input=N changes=N instance_failures=N", the last counting the
+failures that concern one instance only (step 9).
 
 Before step 0 it matches the tenant databases (db_config.php's account, which needs global
 SHOW DATABASES) to the instance configs under uslims3/, and refuses, changing nothing, when a
@@ -112,11 +105,9 @@ Steps
 2 : rewrites listen-config.php from gridctl's template, carrying the site's values
 3 : deactivates clusters the Slurm code cannot submit to, or with --convert-http converts
     the national HPC ones to SSH instead, then sets the global_config.php
-    settings the new code requires (queue time, tenant scope, local cluster,
-    env_script_lines per cluster, single_node on one-node appliances)
-4 : records the host key for each active cluster and any cluster named with
-    --activate that isn't active yet (and, for the host's own cluster, authorizes
-    the key) and checks ssh for us3 and the web account
+    settings the new code requires (queue time, tenant scope, local cluster)
+4 : records the host key for each active cluster (and, for the host's own cluster,
+    authorizes the key) and checks ssh for us3 and the web account
 5 : creates the shared circuit-breaker directory, the shared ssh-control directory
     (sticky bit so one account cannot rename another's subdirectory
     under it), elog.txt and its HMAC key (provisioned shared from the
@@ -160,7 +151,7 @@ roll back, with the services stopped, use only the directories newer than
 pre-upgrade-checkouts.txt; for each file, the oldest of them that names it decides,
 except db_config.php, which the backout put back from pre-upgrade-db_config.php:
 
-  1. a copy is the original: put global_config.php, listen-config.php, cluster_config.php,
+  1. a copy is the original: put global_config.php, listen-config.php,
      dbinst-base.v1.php, runtime_advisory_<family>.json, known_hosts.<account>,
      authorized_keys.<account>, the cron files, us3.crontab and lims-common-alias.conf back,
      and each config.<name> to the instance, webinfo or newinst config.php it came from, and
@@ -218,25 +209,16 @@ Options
                                Only for a network you already trust: --yes does not imply it.
 --convert-http               : convert the national HPC entries (submittype 'http', left over
                                from Airavata, active or not) to the SSH shape in
-                               global_config.php.template. Conversion never activates an entry
-                               or its cluster_config.php probe, deliberately: only --activate
-                               does, once its env_script_lines are supplied and ssh to it
-                               succeeds -- only the cluster can say what those are.
+                               global_config.php.template. Conversion leaves the entry inactive: only
+                               the cluster can say what its env_script_lines are, so set them, and
+                               'active', in global_config.php by hand.
 --remove-retired             : remove the inactive cluster entries that are left over from Airavata or
-                               another scheduler, or were dropped from the --cluster-values file, and have
-                               no entry in global_config.php.template, with their probes from
-                               cluster_config.php, and move the Airavata bridge checkout under common
-                               into the backup directory. Without it they are only listed.
+                               another scheduler, and have
+                               no entry in global_config.php.template, and move the Airavata bridge
+                               checkout under common into the backup directory. Without it they are
+                               only listed.
 --www path                   : web root (default $wwwpath)
 --web-user name              : account the web code runs as (default: the PHP-FPM pool user, else apache, else www-data)
---env cluster=lines          : env_script_lines for a cluster ('' for no settings of your own; the host's own cluster still gets the Slurm launcher settings); sets or changes it; repeatable
---cluster-values file        : take cluster settings from a private JSON file (root-owned, 0600):
-                               'clusters' holds the complete entry of each remote cluster and replaces
-                               the whole of it in global_config.php; 'local' holds only env_script_lines,
-                               maxtime, usemaxtime and tier of this host's own clusters. Never activates an
-                               entry. Reports name the keys that change, never their values. An entry
-                               that is not as the file last left it is not changed but reported as [input].
---overwrite-edited cluster[,cluster] : with --cluster-values, overwrite these clusters' hand edits
 --local-cluster name         : cluster used for GUI requests naming 'localhost'; sets or changes it
 --site-admin-email address   : who receives the site's submission-failure and outage notices
                                (\$global_site_admin_email); sets or changes it. Needed when listen-config.php
@@ -254,22 +236,6 @@ Options
                                0640, owned by us3 and the web account's primary group, or turn it off ('off'
                                leaves the installed files). Nothing is installed, and the switch stays as it is,
                                while any artifact fails its check or gfac.runtime_prediction can't be created.
---prediction-cluster c=name  : score cluster c as the model's cluster name (prediction_cluster_name), for a
-                               cluster whose own name the model does not know; repeatable
---activate cluster[,cluster] : bring a converted entry live: sets active=true in global_config.php and
-                               turns on its cluster_config.php probe, together, once its env_script_lines
-                               are real and ssh to it succeeds. Still 'http', already active, no usable
-                               env_script_lines, or ssh failing are each reported and nothing is changed
-                               for that entry. Every instance whose own cluster_config.php still hides the
-                               cluster from its submission page is reported; that list is not changed.
-                               --activate checks ssh before step 4 (above, in the numbered steps), which
-                               records the host key (and, for the host's own cluster, authorizes the
-                               key). So the first --apply --activate for a cluster records its host
-                               key, and the next one activates it -- not only for a cluster converted
-                               in this very run: any cluster whose host key is not recorded yet needs
-                               the same two runs. For a remote cluster, authorize the account's own
-                               key on the cluster by hand first; step 4 only ever records that
-                               cluster's host key, never authorizes this account's key on the far end.
 
 __EOD;
 
@@ -300,19 +266,14 @@ $assume_yes    = false;
 $cron_jobs_elsewhere_ok = getenv( 'LIMS_CRON_JOBS_ELSEWHERE_OK' ) === '1';
 $accept_keys   = false;
 $web_user      = '';
-$env_values    = [];
 $local_cluster = null;
 $single_tenant = null;
 $site_admin_email = null;
 $convert_http  = false;
 $status_mode   = false;
 $remove_retired = false;
-$activate_want = [];
-$cluster_values_file = null;
-$overwrite_edited    = [];   ## --cluster-values: clusters whose hand edits it may overwrite
 $advisory_source     = null;
 $advisory_off        = false;
-$prediction_clusters = [];
 
 ## The user names in a comma-separated list, or a clear error. who(1) lists a session by user
 ## name and terminal; only the name is matched, so a terminal ('tty1', 'pts/2') is refused.
@@ -375,46 +336,10 @@ while ( count( $u_argv ) && substr( $u_argv[ 0 ], 0, 1 ) == "-" ) {
                 error_exit( "--web-user needs an account name" );
             }
             break;
-        case "--env":
-            $pair = opt_value( $u_argv, $opt );
-            if ( strpos( $pair, '=' ) === false ) {
-                error_exit( "--env needs cluster=lines" );
-            }
-            list( $k, $v ) = explode( '=', $pair, 2 );
-            if ( $k === '' ) {
-                error_exit( "--env needs a cluster name before the '='" );
-            }
-            $env_values[ $k ] = $v;
-            break;
-        case "--cluster-values":
-            $cluster_values_file = opt_value( $u_argv, $opt );
-            if ( $cluster_values_file === '' ) {
-                error_exit( "--cluster-values needs a file" );
-            }
-            break;
-        case "--overwrite-edited":
-            $names = array_filter( array_map( 'trim', explode( ',', (string) opt_value( $u_argv, $opt ) ) ), 'strlen' );
-            if ( !$names ) {
-                error_exit( "--overwrite-edited needs at least one cluster name" );
-            }
-            $overwrite_edited = array_merge( $overwrite_edited, array_values( $names ) );
-            break;
         case "--local-cluster":
             $local_cluster = opt_value( $u_argv, $opt );
             if ( $local_cluster === '' ) {
                 error_exit( "--local-cluster needs a cluster name" );
-            }
-            break;
-        case "--activate":
-            $names = opt_value( $u_argv, $opt );
-            if ( trim( $names ) === '' ) {
-                error_exit( "--activate needs at least one cluster name" );
-            }
-            foreach ( explode( ',', $names ) as $one ) {
-                $one = trim( $one );
-                if ( $one !== '' ) {
-                    $activate_want[] = $one;
-                }
             }
             break;
         case "--allow-login":
@@ -431,21 +356,6 @@ while ( count( $u_argv ) && substr( $u_argv[ 0 ], 0, 1 ) == "-" ) {
             }
             $advisory_off    = $value === 'off';
             $advisory_source = $advisory_off ? null : $value;
-            break;
-        case "--prediction-cluster":
-            $pair = opt_value( $u_argv, $opt );
-            if ( strpos( $pair, '=' ) === false ) {
-                error_exit( "--prediction-cluster needs cluster=name" );
-            }
-            list( $k, $v ) = explode( '=', $pair, 2 );
-            if ( trim( $k ) === '' || trim( $v ) === '' ) {
-                error_exit( "--prediction-cluster needs a cluster and a name, as cluster=name" );
-            }
-            if ( isset( $prediction_clusters[ trim( $k ) ] ) && $prediction_clusters[ trim( $k ) ] !== trim( $v ) ) {
-                error_exit( "--prediction-cluster names two names for '" . trim( $k ) . "': "
-                            . $prediction_clusters[ trim( $k ) ] . " and " . trim( $v ) );
-            }
-            $prediction_clusters[ trim( $k ) ] = trim( $v );
             break;
         case "--site-admin-email":
             $site_admin_email = trim( (string) opt_value( $u_argv, $opt ) );
@@ -477,27 +387,6 @@ if ( $status_mode && $apply ) {
 
 if ( !is_admin() ) {
     error_exit( "you must be root to run $self" );
-}
-
-$cluster_values = [ 'clusters' => [], 'local' => [] ];
-if ( $overwrite_edited && $cluster_values_file === null ) {
-    error_exit( "--overwrite-edited needs --cluster-values" );
-}
-if ( $cluster_values_file !== null ) {
-    $cluster_values = cluster_values_load( $cluster_values_file, $values_errors );
-    foreach ( array_keys( $env_values ) as $name ) {
-        if ( isset( $cluster_values[ 'clusters' ][ $name ] ) || isset( $cluster_values[ 'local' ][ $name ] ) ) {
-            $values_errors[] = "--env $name: the file already sets its env_script_lines";
-        }
-    }
-    foreach ( $values_errors ? [] : $overwrite_edited as $name ) {
-        if ( !isset( $cluster_values[ 'clusters' ][ $name ] ) && !isset( $cluster_values[ 'local' ][ $name ] ) ) {
-            $values_errors[] = "--overwrite-edited $name: the file has no such cluster";
-        }
-    }
-    if ( $values_errors ) {
-        error_exit( "$cluster_values_file was not used:\n  " . implode( "\n  ", $values_errors ) );
-    }
 }
 
 ## --apply first runs the same checks without --apply and refuses, before any change, while an
@@ -553,7 +442,6 @@ $instance_failures = 0;
 $changes     = 0;
 $pending     = 0;
 $needs_input = 0;
-$by_hand     = 0;
 ## Incremented whenever an --apply run's confirm() or confirm_host_keys() is
 ## answered no (or, for the latter, cannot be asked at all): a todo that was
 ## reachable but not carried out, which an [input] item is not the only way
@@ -648,18 +536,14 @@ function step( $title ) {
     headerline( $title );
 }
 
-## 'hand' is a value only the operator can set and this run leaves as it is. It is not pending: no
-## --apply changes it, so it neither skips step 8 nor keeps the roles' preflight from passing.
 ## 'input' is a todo this script cannot carry out itself, because the value has to
 ## come from an option. It counts toward the dry run's pending total like any other
 ## todo, and separately toward $needs_input, which is the only thing that can still
 ## be outstanding after --apply: every other todo is applied on the way past.
 function report( $status, $msg ) {
-    global $failures, $pending, $needs_input, $by_hand;
+    global $failures, $pending, $needs_input;
     if ( $status === 'FAIL' ) {
         $failures++;
-    } elseif ( $status === 'hand' ) {
-        $by_hand++;
     } elseif ( $status === 'todo' ) {
         $pending++;
     } elseif ( $status === 'input' ) {
@@ -730,8 +614,7 @@ function installation_check_failures( $output ) {
     return $failures;
 }
 
-## $clusters with 'active' as step 3 leaves it: [ name => entry ]. An --activate cluster is
-## checked by --activate itself, which also turns its probe on.
+## $clusters with 'active' as step 3 leaves it: [ name => entry ].
 function dry_run_cluster_activity( array $clusters, array $active ) {
     foreach ( $clusters as $name => $c ) {
         if ( is_array( $c ) ) {
@@ -1315,137 +1198,6 @@ function inactive_http_entries( array $clusters, array $active, array $handled )
     return $names;
 }
 
-## The cluster_config.php probes that are on for a cluster whose global_config.php entry is,
-## or after this run will be, inactive. cluster_status.php probes whatever is on there,
-## so such a probe keeps reporting a cluster nobody can submit to. Pure.
-function probes_to_turn_off( array $probes, array $clusters, array $final_active ) {
-    $off = [];
-    foreach ( $probes as $name => $probe ) {
-        if ( is_array( $probe ) && !empty( $probe[ 'active' ] )
-             && is_array( $clusters[ $name ] ?? null ) && array_key_exists( 'active', $clusters[ $name ] )
-             && !isset( $final_active[ $name ] ) ) {
-            $off[] = (string) $name;
-        }
-    }
-    return $off;
-}
-
-## The gfac.cluster_status rows of clusters with no active probe once this run is done. Nothing
-## refreshes such a row, and dbinst logs a stale-row warning for it on every page load. Pure.
-function status_rows_to_drop( array $row_clusters, array $probes_after ) {
-    $drop = [];
-    foreach ( $row_clusters as $name ) {
-        if ( empty( $probes_after[ $name ][ 'active' ] ) ) {
-            $drop[] = (string) $name;
-        }
-    }
-    return $drop;
-}
-
-## Whether an entry reaches this host's Slurm: marked local, or its login host is one of $this_host.
-function entry_reaches_this_host( array $c, array $this_host ) {
-    if ( cluster_entry_is_local( $c[ 'localhost' ] ?? false ) ) {
-        return true;
-    }
-    $login = (string) ( $c[ 'login' ] ?? ( 'us3@' . ( $c[ 'name' ] ?? '' ) ) );
-    $at = strrpos( $login, '@' );
-    return in_array( strtolower( $at === false ? $login : substr( $login, $at + 1 ) ), $this_host, true );
-}
-
-## The active Slurm entries, other than pools, that reach this host. Pure.
-function this_host_cluster_entries( array $clusters, array $final_active, array $this_host ) {
-    $here = [];
-    foreach ( array_keys( $final_active ) as $name ) {
-        $c = $clusters[ $name ] ?? null;
-        if ( is_array( $c ) && !is_metascheduler_pool_entry( $c )
-             && strtolower( (string) ( $c[ 'submittype' ] ?? 'slurm' ) ) === 'slurm'
-             && entry_reaches_this_host( $c, $this_host ) ) {
-            $here[ (string) $name ] = $c;
-        }
-    }
-    return $here;
-}
-
-## Of this_host_cluster_entries(), those that go over ssh to this host for every submit and poll. Pure.
-function self_ssh_cluster_entries( array $here ) {
-    return array_keys( array_filter( $here, function ( $c ) {
-        return !cluster_entry_is_local( $c[ 'localhost' ] ?? false );
-    } ) );
-}
-
-## Group by partition, eligibility and Slurm resource requests. A stale local
-## copy may have different sizing limits or a missing single_node flag.
-## An unset queue uses the local default partition. Pure.
-function duplicate_cluster_entries( array $here, $default_partition ) {
-    $groups = [];
-    $resource_keys = array_flip( [ 'sbatch_directives', 'mempercore', 'account', 'qos', 'constraint',
-                                  'reservation', 'exclusive', 'sharing' ] );
-    foreach ( $here as $name => $c ) {
-        $queue = $c[ 'queue' ] ?? $default_partition;
-        $resources = array_filter( array_intersect_key( $c, $resource_keys ), function ( $v ) {
-            return !in_array( $v, [ null, false, '', [] ], true );
-        } );
-        ksort( $resources );
-        $key = json_encode( [ $queue, cluster_entry_is_local( $c[ 'pmgonly' ] ?? false ),
-                              cluster_entry_is_local( $c[ 'pmg' ] ?? false ), $resources ] );
-        $groups[ $key ][] = (string) $name;
-    }
-    return array_values( array_filter( $groups, function ( $g ) { return count( $g ) > 1; } ) );
-}
-
-## This host's default Slurm partition, or null when sinfo does not name one.
-function local_default_partition() {
-    list( $out, , $rc ) = capture( 'sinfo -h -o %P' );
-    foreach ( $rc === 0 ? explode( "\n", $out ) : [] as $line ) {
-        if ( substr( trim( $line ), -1 ) === '*' ) {
-            return substr( trim( $line ), 0, -1 );
-        }
-    }
-    return null;
-}
-
-## The cluster_config.php each LIMS instance's submission page reads, by instance: its own, else the
-## site's, else uslims3_newlims'. The first that exists is used and they are not merged. null when
-## there is none. Consistent with dbinst's lib/utility.php.
-function instance_cluster_lists( $wwwpath ) {
-    $lists = [];
-    foreach ( glob( "$wwwpath/uslims3/*/lib/utility.php" ) ?: [] as $utility ) {
-        $docroot  = dirname( dirname( $utility ) );
-        $instance = basename( $docroot );
-        if ( in_array( $instance, [ 'uslims3_newlims', 'uslims3_data' ], true ) ) {
-            continue;
-        }
-        $lists[ $instance ] = null;
-        foreach ( [ "$docroot/cluster_config.php", "$wwwpath/uslims3/cluster_config.php",
-                    "$wwwpath/uslims3/uslims3_newlims/cluster_config.php" ] as $file ) {
-            if ( is_file( $file ) ) {
-                $lists[ $instance ] = $file;
-                break;
-            }
-        }
-    }
-    return $lists;
-}
-
-## Which of $names each cluster_config.php keeps off the submission page, by file: [ file =>
-## [ 'instances' => [ ... ], 'names' => [ ... ] ] ]. $lists is instance_cluster_lists()' result and
-## $configs each file's $cluster_configuration, null when it could not be read. Pure.
-function clusters_hidden_by_lists( array $names, array $lists, array $configs ) {
-    $hidden = [];
-    foreach ( $lists as $instance => $file ) {
-        if ( $file === null || !is_array( $configs[ $file ] ?? null ) ) {
-            continue;
-        }
-        foreach ( $names as $name ) {
-            if ( empty( $configs[ $file ][ $name ][ 'active' ] ) ) {
-                $hidden[ $file ][ 'instances' ][ $instance ] = $instance;
-                $hidden[ $file ][ 'names' ][ $name ]         = $name;
-            }
-        }
-    }
-    return $hidden;
-}
-
 ## The Airavata bridge checkout older releases left under common, or null. Pure.
 function airavata_bridge_checkout( $wwwpath ) {
     $dir = rtrim( $wwwpath, '/' ) . '/common/class/ultrascan-airavata-bridge';
@@ -1454,18 +1206,15 @@ function airavata_bridge_checkout( $wwwpath ) {
 
 ## The inactive entries left over from Airavata or another scheduler that $in_template says the
 ## template does not have: nothing can convert them. A site's own Slurm entry is not one, nor is an
-## entry with no 'active' key, which the web code treats as active. $file_clusters is the
-## --cluster-values file's entries, or null on a run without it, when every entry it wrote counts
-## as still wanted. Pure.
-function retired_cluster_entries( array $clusters, array $final_active, callable $in_template, $file_clusters = null ) {
+## entry with no 'active' key, which the web code treats as active. Pure.
+function retired_cluster_entries( array $clusters, array $final_active, callable $in_template ) {
     $retired = [];
     foreach ( $clusters as $name => $c ) {
         if ( !is_array( $c ) || isset( $final_active[ $name ] ) || !array_key_exists( 'active', $c ) ) {
             continue;
         }
         $leftover = !empty( $c[ 'airavata' ] ) || strtolower( (string) ( $c[ 'submittype' ] ?? 'slurm' ) ) !== 'slurm';
-        $dropped  = $file_clusters !== null && !empty( $c[ 'from_cluster_values' ] ) && !isset( $file_clusters[ $name ] );
-        if ( ( $leftover || $dropped ) && !$in_template( (string) $name ) ) {
+        if ( $leftover && !$in_template( (string) $name ) ) {
             $retired[] = (string) $name;
         }
     }
@@ -1587,198 +1336,6 @@ function remove_array_entries( $text, $var, array $names, &$removed = null, arra
     }
     $removed = array_values( array_unique( $removed ) );
     return $out;
-}
-
-## The keys a --cluster-values entry may hold and the check each value passes. 'active' and
-## 'prediction_cluster_name' are the host's own and never come from the file.
-function cluster_value_rules() {
-    $match    = function ( $re ) { return function ( $v ) use ( $re ) { return is_string( $v ) && preg_match( $re, $v ) === 1; }; };
-    $int_from = function ( $min ) { return function ( $v ) use ( $min ) { return is_int( $v ) && $v >= $min; }; };
-    $word     = $match( '/^[A-Za-z0-9][A-Za-z0-9_.:-]*\z/' );
-    $list     = function ( $v ) {
-        return is_array( $v ) && array_keys( $v ) === array_keys( array_keys( $v ) )
-               && count( array_filter( $v, 'is_string' ) ) === count( $v );
-    };
-    $env      = function ( $v ) {
-        return is_string( $v ) && strpbrk( $v, "\r\0" ) === false;
-    };
-    ## The limits are common's remote_exec's, which refuses anything else.
-    $overrides = function ( $v ) {
-        $limits = [ 'connect_timeout_seconds' => 300, 'command_timeout_seconds' => 3600, 'copy_timeout_seconds' => 86400 ];
-        return is_array( $v ) && $v && !array_filter( array_keys( $v ), function ( $key ) use ( $v, $limits ) {
-            return !isset( $limits[ $key ] ) || !is_int( $v[ $key ] ) || $v[ $key ] < 1 || $v[ $key ] > $limits[ $key ];
-        } );
-    };
-    $number   = function ( $v ) { return ( is_int( $v ) || is_float( $v ) ) && $v > 0; };
-    return [
-        'name'                   => $match( '/^[A-Za-z0-9][A-Za-z0-9.-]*\z/' ),
-        'login'                  => $match( '/^[A-Za-z_][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9.-]*\z/' ),
-        'workdir'                => function ( $v ) {
-            return is_string( $v ) && preg_match( '#^/[A-Za-z0-9._/-]+\z#', $v ) && !preg_match( '#(^|/)\.\.(/|\z)#', $v );
-        },
-        'sshport'                => function ( $v ) { return is_int( $v ) && $v >= 1 && $v <= 65535; },
-        'queue'                  => $word,
-        'maxtime'                => $int_from( 0 ),
-        'ppn'                    => $int_from( 1 ),
-        'ppbj'                   => $int_from( 1 ),
-        'maxproc'                => $int_from( 1 ),
-        'env_script_lines'       => $env,
-        'mpi_launcher'           => $match( '/^(mpirun|srun|ibrun)\z/' ),
-        'ssh_host_key_policy'    => $match( '/^yes\z/' ),
-        'sbatch_directives'      => $list,
-        'account'                => $word,
-        'qos'                    => $word,
-        'constraint'             => $word,
-        'reservation'            => $word,
-        'sharing'                => $match( '/^(shared|exclusive)\z/' ),
-        'tier'                   => $match( '/^(local|national)\z/' ),
-        'controller'             => $word,
-        'exclusive'              => 'is_bool',
-        'usemaxtime'             => 'is_bool',
-        'single_node'            => 'is_bool',
-        'fixed_capacity'         => 'is_bool',
-        'pmg'                    => 'is_bool',
-        'pmgonly'                => 'is_bool',
-        'wall_override'          => $int_from( 1 ),
-        'mempercore'             => $int_from( 1 ),
-        'procs_per_mgroup'       => $int_from( 1 ),
-        'sbatch_timeout_seconds' => $int_from( 1 ),
-        'cg_time_multiplier'     => $number,
-        'remote_exec_overrides'  => $overrides,
-    ];
-}
-
-## What is wrong with a decoded --cluster-values document; empty when it can be used. Names the
-## entry and key only: the values are private and these lines reach logs. Pure.
-function cluster_values_errors( $doc ) {
-    if ( !is_array( $doc ) || !$doc ) {
-        return [ "it is not a JSON object with 'clusters' and/or 'local'" ];
-    }
-    $errors   = [];
-    $rules    = cluster_value_rules();
-    $sections = [
-        'clusters' => [ array_keys( $rules ), [ 'name', 'login', 'workdir', 'sshport', 'queue', 'maxtime', 'ppn', 'ppbj',
-                                                'maxproc', 'env_script_lines' ] ],
-        'local'    => [ array_keys( local_values_settings( $rules ) ), [ 'env_script_lines' ] ],
-    ];
-    foreach ( array_diff( array_keys( $doc ), array_keys( $sections ) ) as $other ) {
-        $errors[] = "unknown section '$other'";
-    }
-    foreach ( $sections as $section => list( $allowed, $required ) ) {
-        $entries = array_key_exists( $section, $doc ) ? $doc[ $section ] : [];
-        if ( !is_array( $entries ) ) {
-            $errors[] = "'$section' is not an object";
-            continue;
-        }
-        foreach ( $entries as $name => $entry ) {
-            if ( !preg_match( '/^[A-Za-z][A-Za-z0-9_.-]*\z/', (string) $name ) ) {
-                $errors[] = "$section has an entry whose name is not a cluster name";
-                continue;
-            }
-            if ( !is_array( $entry ) ) {
-                $errors[] = "$section.$name is not an object";
-                continue;
-            }
-            foreach ( array_diff( $required, array_keys( $entry ) ) as $key ) {
-                $errors[] = "$section.$name has no $key";
-            }
-            foreach ( $entry as $key => $value ) {
-                if ( !in_array( $key, $allowed, true ) ) {
-                    $errors[] = "$section.$name: '$key' cannot be set here";
-                } elseif ( placeholder_value( $value ) || !call_user_func( $rules[ $key ], $value ) ) {
-                    $errors[] = "$section.$name: $key has a value that is not allowed";
-                }
-            }
-            if ( !empty( $entry[ 'single_node' ] ) && is_int( $entry[ 'maxproc' ] ?? null ) && is_int( $entry[ 'ppn' ] ?? null )
-                 && $entry[ 'maxproc' ] > $entry[ 'ppn' ] ) {
-                $errors[] = "$section.$name is single_node with maxproc over ppn";
-            }
-            if ( !empty( $entry[ 'pmgonly' ] ) && empty( $entry[ 'pmg' ] ) ) {
-                $errors[] = "$section.$name is pmgonly without pmg";
-            }
-        }
-    }
-    foreach ( array_intersect_key( is_array( $doc[ 'clusters' ] ?? null ) ? $doc[ 'clusters' ] : [],
-                                   is_array( $doc[ 'local' ] ?? null ) ? $doc[ 'local' ] : [] ) as $name => $unused ) {
-        $errors[] = "$name is in both clusters and local";
-    }
-    return $errors;
-}
-
-## The --cluster-values file as [ 'clusters' => ..., 'local' => ... ], with $errors saying why it
-## cannot be used. $owner is the only account that may own it.
-function cluster_values_load( $path, &$errors = null, $owner = 0 ) {
-    $errors = [];
-    $none   = [ 'clusters' => [], 'local' => [] ];
-    if ( is_link( $path ) || !is_file( $path ) ) {
-        $errors[] = 'it is not a regular file';
-        return $none;
-    }
-    if ( fileowner( $path ) !== $owner || ( fileperms( $path ) & 0077 ) !== 0 ) {
-        $errors[] = 'it must be owned by root and readable by root only (chmod 0600)';
-        return $none;
-    }
-    $doc    = json_decode( (string) file_get_contents( $path ), true );
-    $errors = json_last_error() !== JSON_ERROR_NONE ? [ 'it is not valid JSON: ' . json_last_error_msg() ]
-                                                   : cluster_values_errors( $doc );
-    return $errors ? $none : $doc + $none;
-}
-
-## A remote entry as written: the file's, plus what the host itself decides. An entry that was not
-## already a Slurm one stays off, as with --convert-http. Pure.
-function cluster_values_entry( array $want, $have ) {
-    $have  = is_array( $have ) ? $have : [];
-    $slurm = strtolower( (string) ( $have[ 'submittype' ] ?? 'slurm' ) ) === 'slurm';
-    ## from_cluster_values: --remove-retired leaves it alone on a run without the file, and a later
-    ## run with the file sees a hand edit by it.
-    $entry = [ 'active' => $slurm && !empty( $have[ 'active' ] ),
-               'from_cluster_values' => cluster_values_fingerprint( $want ) ] + $want;
-    if ( isset( $have[ 'prediction_cluster_name' ] ) ) {
-        $entry[ 'prediction_cluster_name' ] = $have[ 'prediction_cluster_name' ];
-    }
-    return $entry;
-}
-
-## What an entry's settings are recognized by, without the keys the host decides. Pure.
-function cluster_values_fingerprint( array $entry ) {
-    unset( $entry[ 'active' ], $entry[ 'prediction_cluster_name' ], $entry[ 'from_cluster_values' ] );
-    ksort( $entry );
-    return hash( 'sha256', serialize( $entry ) );
-}
-
-## The keys of a remote entry the file would change although the entry is not as the file last
-## left it, so someone may have set them by hand. A missing entry, or an Airavata one, has nothing
-## of the site's to lose. Pure.
-function cluster_edited_keys( $have, array $want ) {
-    if ( !is_array( $have ) || strtolower( (string) ( $have[ 'submittype' ] ?? 'slurm' ) ) !== 'slurm'
-         || ( $have[ 'from_cluster_values' ] ?? null ) === cluster_values_fingerprint( $have ) ) {
-        return [];
-    }
-    $host = [ 'active' => 1, 'prediction_cluster_name' => 1, 'from_cluster_values' => 1 ];
-    return cluster_entry_changes( array_diff_key( $have, $host ), $want );
-}
-
-## The settings of a local entry that the file may hold. Pure.
-function local_values_settings( array $entry ) {
-    return array_intersect_key( $entry, [ 'env_script_lines' => 1, 'maxtime' => 1, 'usemaxtime' => 1, 'tier' => 1 ] );
-}
-
-## A local entry with the file's settings and their fingerprint. Pure.
-function local_values_entry( array $have, array $want ) {
-    $entry = $want + $have;
-    $entry[ 'local_cluster_values' ] = cluster_values_fingerprint( local_values_settings( $entry ) );
-    return $entry;
-}
-
-## As cluster_edited_keys(), for a local entry: a setting it lacks is not an edit. Pure.
-function local_edited_keys( array $have, array $want ) {
-    $now = local_values_settings( $have );
-    if ( ( $have[ 'local_cluster_values' ] ?? null ) === cluster_values_fingerprint( $now ) ) {
-        return [];
-    }
-    return array_keys( array_filter( $now, function ( $v, $k ) use ( $want ) {
-        return array_key_exists( $k, $want ) && $want[ $k ] !== $v;
-    }, ARRAY_FILTER_USE_BOTH ) );
 }
 
 ## The keys whose values differ between two entries, in either direction. Pure.
@@ -1944,17 +1501,6 @@ function managed_block_text( $text, array $managed, $file = null ) {
     return $result;
 }
 
-## $text with each of $entries replacing everything it holds for that cluster: the literal entry
-## and every later line, so no older setting shows through. Pure.
-function replace_cluster_entries( $text, array $entries ) {
-    $names = array_map( 'strval', array_keys( $entries ) );
-    $text = remove_array_entries( $text, 'cluster_details', $names, $found, $entries );
-    foreach ( array_diff( $names, $found ) as $name ) {
-        $text = edit_cluster_setting( $text, [ $name ], php_value( $entries[ $name ] ) );
-    }
-    return $text;
-}
-
 ## The variables a config file's $text defines, read from a temporary copy with __DIR__ and
 ## __FILE__ standing for $file, so an include beside it still resolves.
 function config_text_vars( $file, $text, &$why = null ) {
@@ -2019,41 +1565,6 @@ function config_rewrite_difference( $file, $old, $new, array $expected, array $s
     return $differ ? 'it would not leave ' . implode( ', ', $differ ) . ' as intended' : '';
 }
 
-## Keep the active flag in the editable entry. Rewrite validation rejects configs
-## whose probe values cannot be represented by these literal entries.
-function rewrite_probe_entries( $text, array $probes, array $names ) {
-    return remove_array_entries( $text, 'cluster_configuration', $names, $found,
-                                 array_intersect_key( $probes, array_flip( $names ) ) );
-}
-
-## The names a cluster entry on this host may use for it.
-function this_host_names( $node ) {
-    $node = strtolower( $node );
-    return [ 'localhost', '127.0.0.1', '::1', $node, explode( '.', $node )[ 0 ] ];
-}
-
-## Entries of a --cluster-values file that are in the wrong section for this host. Pure.
-function cluster_values_misplaced( array $values, array $clusters, $host_cluster, array $this_host ) {
-    $errors = [];
-    foreach ( $values[ 'clusters' ] as $name => $entry ) {
-        $have = $clusters[ $name ] ?? null;
-        if ( is_metascheduler_pool_entry( $have ) ) {
-            $errors[] = "$name is a metascheduler pool on this host, not a cluster";
-        } elseif ( (string) $name === (string) $host_cluster || entry_reaches_this_host( $entry, $this_host )
-             || ( is_array( $have ) && !empty( $have[ 'active' ] ) && entry_reaches_this_host( $have, $this_host ) ) ) {
-            $errors[] = "$name is this host's own cluster: its env_script_lines, maxtime, usemaxtime and tier go in 'local'";
-        }
-    }
-    foreach ( $values[ 'local' ] as $name => $entry ) {
-        if ( !is_array( $clusters[ $name ] ?? null ) ) {
-            $errors[] = "$name is in 'local' but has no entry in global_config.php";
-        } elseif ( (string) $name !== (string) $host_cluster && !entry_reaches_this_host( $clusters[ $name ], $this_host ) ) {
-            $errors[] = "$name is in 'local' but is not this host's own cluster; its complete entry goes in 'clusters'";
-        }
-    }
-    return $errors;
-}
-
 ## Whether a config value is one of the template's placeholders.
 function placeholder_value( $value ) {
     if ( is_array( $value ) ) {
@@ -2100,141 +1611,6 @@ function conversion_blockers( $want, $have ) {
     }
     $blockers[] = "SSH keys and an account on the cluster stay an operator step";
     return $blockers;
-}
-
-## jobsubmit.php refuses every job on a single_node cluster whose maxproc
-## exceeds ppn, or whose ppn is unusable, so that invariant still holds.
-##
-## 9b875a0 floored ppn/maxproc at max($cpus, 16) so GA kept 16 processes on a
-## smaller appliance, as 4.2.0 did. Tested against real Slurm (20.11.9,
-## cons_tres/CR_Core): that floor oversubscribes a node with fewer than 16
-## CPUs. sbatch rejects --ntasks-per-node above the node's real CPU count
-## outright for 2DSA/PCSA ("CPU count per node can not be satisfied"), and GA
-## accepts but pends forever (PartitionConfig) -- worse than the regression
-## the floor was added to avoid, since 4.2.0's 2DSA ran fine on such a node.
-##
-## The first fix replaced the floor with a cap: ppn/maxproc were lowered when
-## above $cpus, but never raised when below it. That broke GA the other way
-## on every node whose template shipped ppn/maxproc below its real CPU count
-## (the stock appliance entry does, at ppn 8 / maxproc 16): GA was lowered to
-## 8 processes even on a 16- or 32-CPU node, instead of using the whole node.
-## ppn and maxproc are single-node whole-node counts, so a value still at the
-## stock template's default (ppn 8, maxproc 16) or unset is set to $cpus,
-## raising or lowering as needed. A value above $cpus is lowered. Any other
-## value below $cpus is an operator's limit and is kept: capacity settings are
-## never raised silently. maxproc never exceeds ppn. ppbj is not a whole-node
-## count -- it caps how much of the node one big job (2DSA/PCSA) may use --
-## so it keeps the cap-only rule: never raised, only ever lowered to $cpus.
-##
-## $cpus is the node's effective analysis CPU count (effective_node_cpus()),
-## so a reserve Slurm already withholds is not subtracted again here.
-##
-## Pure: no reads, no writes, no reporting. $c is the cluster's current
-## config (only 'ppbj'/'ppn'/'maxproc' are read); returns the three keys this
-## cluster should have.
-function single_node_sizing( $c, $cpus, array $template = [ 'ppn' => 8, 'maxproc' => 16 ] ) {
-    $want = [];
-    $want[ 'ppbj' ] = isset( $c[ 'ppbj' ] ) ? (int) $c[ 'ppbj' ] : null;
-
-    foreach ( [ 'ppn', 'maxproc' ] as $key ) {
-        $now = isset( $c[ $key ] ) ? (int) $c[ $key ] : null;
-        $operator_limit = $now !== null && $now < $cpus && $now !== ( $template[ $key ] ?? null );
-        $want[ $key ] = $operator_limit ? $now : $cpus;
-    }
-    if ( $want[ 'maxproc' ] > $want[ 'ppn' ] ) {
-        $want[ 'maxproc' ] = $want[ 'ppn' ];
-    }
-
-    if ( $want[ 'ppbj' ] === null || $want[ 'ppbj' ] > $cpus ) {
-        $want[ 'ppbj' ] = $cpus;
-    }
-    ## Still never above ppn: that part of the original invariant stands.
-    if ( $want[ 'ppbj' ] > $want[ 'ppn' ] ) {
-        $want[ 'ppbj' ] = $want[ 'ppn' ];
-    }
-    return $want;
-}
-
-## What is wrong with a single-node cluster's configured limits against its $cpus: a ppn, ppbj
-## or maxproc above the node's CPUs, or a maxproc above ppn. Keyed by the setting. Pure.
-function single_node_unfit_limits( $c, $cpus ) {
-    $unfit = [];
-    foreach ( [ 'ppn', 'ppbj', 'maxproc' ] as $key ) {
-        if ( isset( $c[ $key ] ) && (int) $c[ $key ] > $cpus ) {
-            $unfit[ $key ] = "$key " . (int) $c[ $key ] . " is above the node's $cpus effective CPUs";
-        }
-    }
-    if ( !isset( $unfit[ 'maxproc' ] ) && isset( $c[ 'maxproc' ], $c[ 'ppn' ] ) && (int) $c[ 'maxproc' ] > (int) $c[ 'ppn' ] ) {
-        $unfit[ 'maxproc' ] = "maxproc " . (int) $c[ 'maxproc' ] . " is above ppn " . (int) $c[ 'ppn' ];
-    }
-    return $unfit;
-}
-
-## A node's effective analysis CPUs from its `scontrol -o show node` fields:
-## CPUEfctv where Slurm reports it (23.02 and later), otherwise CPUTot less the
-## CPUs core specialization withholds (CPUSpecList, or CoreSpecCount whole
-## cores). A legacy reduced count (Procs already lowered, no specialization)
-## is taken as it is. Pure; null when CPUTot is missing.
-function effective_node_cpus( array $f ) {
-    if ( isset( $f[ 'CPUEfctv' ] ) && ctype_digit( (string) $f[ 'CPUEfctv' ] ) ) {
-        return (int) $f[ 'CPUEfctv' ];
-    }
-    if ( !isset( $f[ 'CPUTot' ] ) || !ctype_digit( (string) $f[ 'CPUTot' ] ) ) {
-        return null;
-    }
-    $total = (int) $f[ 'CPUTot' ];
-    $list  = isset( $f[ 'CPUSpecList' ] ) ? trim( (string) $f[ 'CPUSpecList' ] ) : '';
-    if ( $list !== '' && $list !== '(null)' ) {
-        $spec = 0;
-        foreach ( explode( ',', $list ) as $part ) {
-            $range = explode( '-', $part );
-            $spec += count( $range ) === 2 ? (int) $range[ 1 ] - (int) $range[ 0 ] + 1 : 1;
-        }
-        return max( 0, $total - $spec );
-    }
-    $cores   = isset( $f[ 'CoreSpecCount' ] ) ? (int) $f[ 'CoreSpecCount' ] : 0;
-    $threads = isset( $f[ 'ThreadsPerCore' ] ) ? max( 1, (int) $f[ 'ThreadsPerCore' ] ) : 1;
-    return max( 0, $total - $cores * $threads );
-}
-
-## Nodes of $partition ('' for every node) from `scontrol -o show node`
-## output: node name => its fields. Pure.
-function scontrol_partition_nodes( $text, $partition ) {
-    $nodes = [];
-    foreach ( explode( "\n", (string) $text ) as $line ) {
-        if ( !preg_match_all( '/(\w+)=(\S*)/', $line, $m, PREG_SET_ORDER ) ) {
-            continue;
-        }
-        $f = [];
-        foreach ( $m as $kv ) {
-            $f[ $kv[ 1 ] ] = $kv[ 2 ];
-        }
-        if ( !isset( $f[ 'NodeName' ] ) ) {
-            continue;
-        }
-        if ( $partition !== '' && !in_array( $partition, explode( ',', $f[ 'Partitions' ] ?? '' ), true ) ) {
-            continue;
-        }
-        $nodes[ $f[ 'NodeName' ] ] = $f;
-    }
-    return $nodes;
-}
-
-## env_script_lines with MPICH's Hydra launcher bound to Slurm and inherited
-## launcher overrides cleared, as config-lims-mpi-runtime writes on a managed
-## install. Unchanged when it already sets HYDRA_RMK. Pure.
-function slurm_launcher_env_lines( $lines ) {
-    if ( strpos( (string) $lines, 'HYDRA_RMK' ) !== false ) {
-        return $lines;
-    }
-    $add = "export HYDRA_RMK=slurm HYDRA_LAUNCHER=slurm\n"
-         . "unset HYDRA_LAUNCHER_EXEC HYDRA_LAUNCHER_EXTRA_ARGS HYDRA_BOOTSTRAP HYDRA_BOOTSTRAP_EXEC HYDRA_HOST_FILE";
-    return trim( (string) $lines ) === '' ? $add : rtrim( (string) $lines ) . "\n" . $add;
-}
-
-## env_script_lines as written for $name: the host's own cluster also gets the Slurm launcher settings. Pure.
-function cluster_env_script_lines( $name, $host_cluster, $lines ) {
-    return $name === $host_cluster ? slurm_launcher_env_lines( $lines ) : $lines;
 }
 
 ## The managed block's assignments keyed by their target, e.g. '$default_local_cluster'.
@@ -2645,18 +2021,20 @@ function site_directive_refusals( $final_clusters ) {
     return $refused;
 }
 
-function unprobed_active_clusters( $final_clusters, $probes ) {
+## Active remote clusters cluster_status.php cannot probe: its entry gives no 'status_script' or no
+## 'queue'. Nothing then writes the cluster's cluster_status row, and the web tier treats a cluster with
+## no row as down. The host's own entry falls back to gridctl's status/slurm, so it needs no script.
+function unprobed_active_clusters( $final_clusters ) {
     $unprobed = [];
     foreach ( $final_clusters as $name => $c ) {
         if ( !is_array( $c ) || !( $c[ 'active' ] ?? false ) || is_metascheduler_pool_entry( $c ) ) {
             continue;
         }
-        if ( !is_array( $probes[ $name ] ?? null ) ) {
-            $unprobed[] = "$name has no entry in cluster_config.php";
-        } elseif ( empty( $probes[ $name ][ 'active' ] ) ) {
-            $unprobed[] = "$name has an inactive status probe";
-        } elseif ( trim( (string) ( $probes[ $name ][ 'status' ] ?? '' ) ) === '' ) {
-            $unprobed[] = "$name has an active probe with no status command";
+        if ( trim( (string) ( $c[ 'queue' ] ?? '' ) ) === '' ) {
+            $unprobed[] = "$name has no 'queue' for its status probe";
+        } elseif ( trim( (string) ( $c[ 'status_script' ] ?? '' ) ) === ''
+                   && !cluster_entry_is_local( $c[ 'localhost' ] ?? false ) ) {
+            $unprobed[] = "$name has no 'status_script' (gridctl's status/slurm on the cluster)";
         }
     }
     return $unprobed;
@@ -3199,115 +2577,6 @@ $managed = [];     ## PHP assignments for the managed block, in order
 $handled_http = []; ## active 'http' entries step 3's first loop already reported
 $clusters = is_array( $gc[ 'cluster_details' ] ?? null ) ? $gc[ 'cluster_details' ] : [];
 
-## --cluster-values comes first, so the conversion, sizing, SSH and activation checks below see
-## the entries it sets.
-if ( $cluster_values_file !== null ) {
-    $marked_here  = marked_local_clusters( array_filter( $clusters, function ( $c ) { return is_array( $c ) && !empty( $c[ 'active' ] ); } ) );
-    $values_host  = $local_cluster ?? $gc[ 'default_local_cluster' ] ?? ( count( $marked_here ) === 1 ? $marked_here[ 0 ] : '' );
-    $values_wrong = cluster_values_misplaced( $cluster_values, $clusters, $values_host, this_host_names( php_uname( 'n' ) ) );
-    $directives   = rtrim( common_dir_default( $wwwpath ), '/' ) . '/class/jobsubmit.php';
-    if ( is_file( $directives ) ) {
-        require_once $directives;
-    }
-    if ( method_exists( 'jobsubmit', 'site_directive_error' ) ) {
-        foreach ( $cluster_values[ 'clusters' ] as $name => $entry ) {
-            if ( jobsubmit::site_directive_error( $name, $entry ) !== '' ) {
-                $values_wrong[] = "$name: submission would refuse its sbatch_directives or their structured keys";
-            }
-        }
-    }
-    if ( $values_wrong ) {
-        error_exit( "$cluster_values_file was not used:\n  " . implode( "\n  ", $values_wrong ) );
-    }
-    $replace = [];
-    $held    = function ( $name, array $keys ) use ( $overwrite_edited ) {
-        if ( !$keys || in_array( (string) $name, $overwrite_edited, true ) ) {
-            return false;
-        }
-        report( 'input', "$name differs from the cluster values file in " . implode( ', ', $keys ) . " and is not as the file last"
-                         . " left it, so it may be edited by hand; put the change in the file, or pass --overwrite-edited $name" );
-        return true;
-    };
-    foreach ( $cluster_values[ 'clusters' ] as $name => $want ) {
-        if ( $held( $name, cluster_edited_keys( $clusters[ $name ] ?? null, $want ) ) ) {
-            continue;
-        }
-        $entry   = cluster_values_entry( $want, $clusters[ $name ] ?? null );
-        $changed = cluster_entry_changes( $clusters[ $name ] ?? null, $entry );
-        if ( !$changed ) {
-            report( 'ok', "$name matches the cluster values file" );
-            continue;
-        }
-        report( 'todo', ( isset( $clusters[ $name ] ) ? "replace cluster '$name'" : "add cluster '$name'" )
-                        . " from the cluster values file (" . implode( ', ', $changed ) . "), left "
-                        . ( $entry[ 'active' ] ? 'active' : 'inactive' ) );
-        $replace[ $name ] = $entry;
-    }
-    $after = array_replace( $clusters, $replace );
-    if ( $replace ) {
-        try {
-            $candidate = replace_cluster_entries( $gc_text, $replace );
-            $problem = rewrite_problem( $global_config, $gc_text, $candidate, 'cluster_details', $after );
-            if ( $problem !== '' ) { throw new RuntimeException( $problem ); }
-            $gc_text = $candidate;
-            $clusters = $after;
-        } catch ( RuntimeException $e ) {
-            report( 'input', "$global_config: " . $e->getMessage() . "; edit the listed clusters by hand" );
-            $config_edit_problem = true;
-        }
-    }
-    foreach ( $cluster_values[ 'local' ] as $name => $entry ) {
-        $local_want = [ 'env_script_lines' => cluster_env_script_lines( $name, $values_host, $entry[ 'env_script_lines' ] ) ] + $entry;
-        if ( $held( $name, local_edited_keys( $clusters[ $name ], $local_want ) ) ) {
-            unset( $cluster_values[ 'local' ][ $name ] );   ## step 3's env_script_lines check leaves it alone too
-            continue;
-        }
-        $mark = local_values_entry( $clusters[ $name ], $local_want )[ 'local_cluster_values' ];
-        if ( ( $clusters[ $name ][ 'local_cluster_values' ] ?? null ) !== $mark ) {
-            report( 'todo', "record $name's settings from the cluster values file, so a later run can see a hand edit" );
-            $managed[] = '$cluster_details[ ' . var_export( $name, true ) . ' ][ \'local_cluster_values\' ] = ' . php_value( $mark ) . ';';
-            $clusters[ $name ][ 'local_cluster_values' ] = $mark;
-        }
-        foreach ( array_diff_key( $entry, [ 'env_script_lines' => 1 ] ) as $key => $value ) {
-            if ( array_key_exists( $key, $clusters[ $name ] ) && $clusters[ $name ][ $key ] === $value ) {
-                continue;
-            }
-            report( 'todo', "set $key for $name from the cluster values file" );
-            $managed[] = '$cluster_details[ ' . var_export( $name, true ) . ' ][ ' . var_export( $key, true ) . ' ] = '
-                       . php_value( $value ) . ';';
-            $clusters[ $name ][ $key ] = $value;
-        }
-        ## An active entry's are set with every other active cluster's, below.
-        $lines = cluster_env_script_lines( $name, $values_host, $entry[ 'env_script_lines' ] );
-        if ( empty( $clusters[ $name ][ 'active' ] ) && ( $clusters[ $name ][ 'env_script_lines' ] ?? null ) !== $lines ) {
-            report( 'todo', "set env_script_lines for $name from the cluster values file" );
-            $managed[] = '$cluster_details[ ' . var_export( $name, true ) . ' ][ \'env_script_lines\' ] = ' . php_string( $lines ) . ';';
-            $clusters[ $name ][ 'env_script_lines' ] = $lines;
-        }
-    }
-    $gc[ 'cluster_details' ] = $clusters;
-    ## The entries name accounts and paths at other sites: no other account on this host reads them.
-    $gc_mode = fileperms( $global_config ) & 07777;
-    if ( $gc_mode & 0027 ) {
-        $web_groups = array_merge( [ $web_entry[ 'gid' ] ], array_column( array_filter( array_map( 'posix_getgrnam',
-            preg_split( '/\s+/', capture( 'id -nG ' . escapeshellarg( $web_user ) )[ 0 ], -1, PREG_SPLIT_NO_EMPTY ) ) ), 'gid' ) );
-        if ( fileowner( $global_config ) !== $us3_entry[ 'uid' ]
-             || ( $web_user !== 'us3' && !in_array( filegroup( $global_config ), $web_groups, true ) ) ) {
-            report( 'note', "$global_config is readable by other accounts; it is not owned by us3 and readable through the"
-                            . " web account's group, so its mode was left as it is" );
-        } else {
-            report( 'todo', "make $global_config unreadable to other accounts and writable by us3 only" );
-            if ( $apply && confirm( "Change the mode of $global_config?" ) ) {
-                if ( chmod( $global_config, $gc_mode & ~0027 ) ) {
-                    $changes++;
-                    report( 'done', sprintf( "%s is %04o", $global_config, $gc_mode & ~0027 ) );
-                } else {
-                    report( 'FAIL', "could not change the mode of $global_config" );
-                }
-            }
-        }
-    }
-}
 $active   = array_filter( $clusters, function ( $c ) { return is_array( $c ) && ( $c[ 'active' ] ?? false ); } );
 
 ## The active clusters flagged as the host's own node.
@@ -3400,13 +2669,7 @@ foreach ( $active as $name => $c ) {
             $changed[] = $key;
             $managed[] = '$cluster_details[ ' . var_export( $name, true ) . ' ][ '
                        . var_export( $key, true ) . ' ] = ' . php_value( $value ) . ';';
-            ## Mirrored into this run's own $clusters (same
-            ## reasoning as the inactive-entry loop below, which already
-            ## does this): --activate, later in this same run, reports
-            ## "already active" from $clusters, not from $managed, so an
-            ## active entry converted and named in --activate together
-            ## otherwise still reads as active here even though this run is
-            ## about to write active = false for it below.
+            ## Mirrored into this run's own $clusters, which the later steps read.
             $clusters[ $name ][ $key ] = $value;
         }
         ## submittype is what marks it as an Airavata entry. The submission code no
@@ -3458,13 +2721,7 @@ if ( $convert_http ) {
             $changed[] = $key;
             $managed[] = '$cluster_details[ ' . var_export( $name, true ) . ' ][ '
                        . var_export( $key, true ) . ' ] = ' . php_value( $value ) . ';';
-            ## Mirrored into this run's own $clusters, not just queued for the
-            ## managed block written at the end: --convert-http and --activate
-            ## used to need separate runs, one for the file to actually carry
-            ## the new value before the next step could see it. Steps below
-            ## (ssh setup, --activate) read $clusters directly, so converting
-            ## and activating an entry in one run needs this to be visible to
-            ## them immediately, not just on the next invocation.
+            ## Mirrored into this run's own $clusters, which the later steps read.
             $clusters[ $name ][ $key ] = $value;
         }
         if ( ( $c[ 'submittype' ] ?? '' ) !== 'slurm' ) {
@@ -3587,253 +2844,14 @@ if ( !isset( $gc[ 'default_local_cluster' ] ) || !isset( $active[ $gc[ 'default_
 }
 $host_cluster = $proposal ?? $gc[ 'default_local_cluster' ] ?? null;
 
-## Every active cluster needs the env_script_lines key ('' when it needs no setup)
-## -- excluding pools, which have no host of their own to set this on.
-foreach ( array_diff_key( $active, $pools ) as $name => $c ) {
-    $given = isset( $env_values[ $name ] ) ? str_replace( '\n', "\n", $env_values[ $name ] )
-           : ( $cluster_values[ 'local' ][ $name ][ 'env_script_lines' ] ?? null );
-    if ( array_key_exists( 'env_script_lines', $c ) ) {
-        $lines = $given !== null ? $given : (string) $c[ 'env_script_lines' ];
-        ## The host's own MPICH launches through Slurm, whoever set the lines.
-        $launcher = cluster_env_script_lines( $name, $host_cluster, $lines );
-        if ( $launcher !== $c[ 'env_script_lines' ] ) {
-            report( 'todo', $launcher !== $lines
-                ? "add the Slurm launcher settings to env_script_lines for $name, so MPICH ranks stay in the job's allocation"
-                : "change env_script_lines for $name (" . ( isset( $env_values[ $name ] ) ? '--env' : 'the cluster values file' ) . ")" );
-            $managed[] = '$cluster_details[ ' . var_export( $name, true ) . ' ][ \'env_script_lines\' ] = ' . php_string( $launcher ) . ';';
-        } else {
-            report( 'ok', "$name has env_script_lines" );
-        }
-        continue;
-    }
-    $value = $given;
-    if ( $value === null && $apply && interactive() ) {
-        $value = readline( "env_script_lines for $name (modules/PATH setup; empty for no settings of your own; the host's own cluster still gets the Slurm launcher settings): " );
-        ## At EOF readline() returns false, which must not be written as ''.
-        if ( $value === false ) {
-            error_exit( "input ended while waiting for $name's env_script_lines; nothing further was changed" );
-        }
-    }
-    if ( $value === null ) {
-        report_input( "$name lacks env_script_lines (pass --env $name=... or --env $name=)", true );
-    } else {
-        ## With the launcher settings in the same run, so one --apply converges.
-        report( 'todo', "set env_script_lines for $name" );
-        $managed[] = '$cluster_details[ ' . var_export( $name, true ) . ' ][ \'env_script_lines\' ] = '
-                   . php_string( cluster_env_script_lines( $name, $host_cluster, $value ) ) . ';';
-    }
-}
-
-## The command, run as us3, that lists an entry's Slurm nodes for step 3's sizing. Asks for the
-## effective analysis CPUs per node, not sinfo's configured count: with core specialization
-## Slurm already withholds the reserve. The host's own cluster and any other local entry (a
-## -gamc variant) query this host's Slurm: step 4 records no host key for a local entry.
-function sizing_node_query( $name, array $c, $host_cluster ) {
-    $query = 'scontrol -o show node';
-    if ( $name === $host_cluster || cluster_entry_is_local( $c[ 'localhost' ] ?? false ) ) {
-        return $query;
-    }
-    $login = $c[ 'login' ] ?? ( 'us3@' . ( $c[ 'name' ] ?? '' ) );
-    return 'ssh -n -o BatchMode=yes -o ConnectTimeout=15 ' . escapeshellarg( $login ) . ' ' . escapeshellarg( $query );
-}
-
-## One-node appliances: resource sizing needs single_node to keep a job on one node,
-## and no more tasks per node or per job than the node has CPUs. Excluding
-## pools here too -- sinfo is queried against a real host below, and a pool
-## has none.
-foreach ( array_diff_key( $active, $pools ) as $name => $c ) {
-    if ( empty( $c[ 'single_node' ] ) && !cluster_entry_is_local( $c[ 'localhost' ] ?? false ) && empty( $c[ 'fixed_capacity' ] ) ) {
-        continue;
-    }
-    $queue = $c[ 'queue' ] ?? '';
-    $rc    = run_as( 'us3', sizing_node_query( $name, $c, $host_cluster ), $node_out, $node_err );
-    $nodes = [];
-    foreach ( scontrol_partition_nodes( $node_out, $queue ) as $node => $fields ) {
-        $effective = effective_node_cpus( $fields );
-        if ( $effective !== null ) {
-            $nodes[ $node ] = $effective;
-        }
-    }
-    if ( !$nodes ) {
-        report( 'note', "$name: could not query its nodes with scontrol (exit $rc): "
-                        . reason( $node_err !== '' ? $node_err : $node_out )
-                        . "; check single_node, ppn, ppbj and maxproc by hand" );
-        continue;
-    }
-    if ( count( $nodes ) > 1 ) {
-        report( 'ok', "$name has " . count( $nodes ) . " nodes; single_node not needed" );
-        continue;
-    }
-    $cpus = reset( $nodes );
-    ## Sizing itself is single_node_sizing() (pure, unit-tested); see its
-    ## docblock for why ppn/maxproc are set to the CPU count outright,
-    ## raising or lowering, rather than only ever capped at it.
-    $want = single_node_sizing( $c, $cpus );
-    ## Limits this run leaves as set (an entry already single_node, or one a values file sizes) that
-    ## do not fit the node are something to act on. The others are set below.
-    $unfit = array_key_exists( 'single_node', $c ) || isset( $cluster_values[ 'clusters' ][ $name ] ) || !empty( $c[ 'from_cluster_values' ] )
-           ? single_node_unfit_limits( $c, $cpus ) : [];
-    foreach ( $unfit as $why ) {
-        report( 'hand', "$name: $why; set it by hand, this run leaves it as it is" );
-    }
-    ## A --cluster-values entry is sized by its file, on a run without the file too.
-    if ( isset( $cluster_values[ 'clusters' ][ $name ] ) || !empty( $c[ 'from_cluster_values' ] ) ) {
-        $off = array_keys( array_filter( $want, function ( $v, $k ) use ( $c ) { return (int) ( $c[ $k ] ?? 0 ) !== $v; }, ARRAY_FILTER_USE_BOTH ) );
-        if ( $off ) {
-            report( 'note', "$name has one node with $cpus effective CPUs, which its " . implode( ', ', $off )
-                            . " do not match; check the deployed cluster entry" );
-        }
-        continue;
-    }
-    if ( !array_key_exists( 'single_node', $c ) ) {
-        report( 'todo', "set single_node for $name (its queue has one node)" );
-        $managed[] = '$cluster_details[ ' . var_export( $name, true ) . ' ][ \'single_node\' ] = true;';
-    }
-    foreach ( $want as $key => $value ) {
-        $now = isset( $c[ $key ] ) ? (int) $c[ $key ] : null;
-        if ( array_key_exists( 'single_node', $c ) && $now !== null && $value !== $now ) {
-            if ( isset( $unfit[ $key ] ) ) {
-                continue;
-            }
-            report( 'note', "$name keeps its configured $key $now; check the single-node limits against $cpus effective CPUs" );
-            continue;
-        }
-        if ( $value === $now ) {
-            if ( $key !== 'ppbj' && $now < $cpus ) {
-                report( 'note', "$name keeps $key $now below its $cpus effective CPUs as an operator limit;"
-                                . " raise it by hand to use the whole node" );
-            }
-            continue;
-        }
-        report( 'todo', "set $key for $name to $value (currently "
-                        . ( $now === null ? 'unset' : $now )
-                        . "; one node with $cpus effective CPUs, and a single_node cluster needs"
-                        . " maxproc <= ppn <= the CPU count -- real Slurm rejects or pends"
-                        . " any of these oversubscribed above $cpus, so ppn/maxproc are set"
-                        . " to $cpus to use the whole node)" );
-        $managed[] = '$cluster_details[ ' . var_export( $name, true ) . ' ][ ' . var_export( $key, true ) . ' ] = ' . $value . ';';
-    }
-}
-
-## --activate: bring a converted entry live. Checked here, not folded into the
-## conversion loop above, because activation is a separate operator decision
-## that can come any number of runs later, once the cluster has actually
-## supplied its env_script_lines and SSH has been set up by hand (neither of
-## which this script can do for a cluster that isn't in $active yet).
-##
-## Converting and activating used to take three separate runs even once
-## env_script_lines was supplied, because this block runs before step 4
-## (SSH) below it ever gets a chance to record a host key or authorize a
-## local key -- its own ssh test here still fails on an entry converted
-## earlier in this very run, for lack of a key, same as before. What the
-## conversion loop above now fixes is that it mirrors its changes straight
-## into $clusters, not just into $managed for the eventual file write: step
-## 4 below used to misread a freshly-converted entry's submittype as still
-## unset (not yet 'slurm' on disk) and skip setting its keys up at all this
-## run. With that read fixed, step 4 sets a fresh conversion's keys up in
-## the very run it was converted, so only one re-run -- to let --activate
-## see that step 4's work -- is needed before activation succeeds, down
-## from two.
-$activated = [];
-foreach ( $activate_want as $name ) {
-    $c = $clusters[ $name ] ?? null;
-    if ( !is_array( $c ) ) {
-        report( 'FAIL', "--activate: '$name' is not a cluster entry in $global_config" );
-        continue;
-    }
-    if ( !empty( $c[ 'active' ] ) ) {
-        report( 'ok', "--activate: '$name' is already active" );
-        continue;
-    }
-    ## A missing submittype is Slurm, not something still needing
-    ## conversion: the 4.3.0 template's own entries carry no submittype key
-    ## at all, and --convert-http only ever converts 'http' entries, so a
-    ## host built from that template had no way to activate anything.
-    if ( strtolower( (string) ( $c[ 'submittype' ] ?? 'slurm' ) ) !== 'slurm' ) {
-        report( 'FAIL', "--activate: '$name' is still submittype '"
-                        . ( $c[ 'submittype' ] ?? '' ) . "'; convert it first with --convert-http" );
-        continue;
-    }
-    ## --env on this run wins over whatever is already on disk, same as the
-    ## env_script_lines check active clusters get above.
-    $env = isset( $env_values[ $name ] ) ? str_replace( '\n', "\n", $env_values[ $name ] )
-         : (string) ( $c[ 'env_script_lines' ] ?? '' );
-    if ( trim( $env ) === '' ) {
-        report( 'input', "--activate: '$name' has no env_script_lines yet (pass --env $name=...)" );
-        continue;
-    }
-    if ( placeholder_value( $env ) ) {
-        report( 'input', "--activate: '$name' still carries the template's env_script_lines TODO;"
-                        . " ask the cluster for its module lines (--env $name=...)" );
-        continue;
-    }
-    $todo = array_filter( [ 'login', 'workdir' ], function ( $key ) use ( $c ) { return placeholder_value( $c[ $key ] ?? '' ); } );
-    if ( $todo ) {
-        report( 'input', "--activate: '$name' still carries the template's TODO for " . implode( ' and ', $todo )
-                        . "; edit $global_config or set it with --cluster-values" );
-        continue;
-    }
-    $login = $c[ 'login' ] ?? ( 'us3@' . ( $c[ 'name' ] ?? '' ) );
-    $port  = (int) ( $c[ 'sshport' ] ?? 22 );
-    $ssh   = "ssh -n -p $port -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes "
-           . escapeshellarg( $login ) . " true";
-    $rc    = run_as( 'us3', $ssh, $ssh_out, $ssh_err );
-    if ( $rc !== 0 ) {
-        ## 'input', not 'todo': this ssh failure does not get an entry in
-        ## $managed and so is never actually applied under --apply, unlike a
-        ## real 'todo'.
-        ##
-        ## Step 4's own --apply only closes this gap for the local cluster
-        ## (authorize_local_key() is gated on $name === $host_cluster): for
-        ## a remote one it records the host's key but cannot authorize this
-        ## account's key on the far end, which needs the account's public
-        ## key created if missing and added to that account's
-        ## authorized_keys on the remote host by hand.
-        $advice = $name === $host_cluster
-            ? "step 4 below offers to set up the key under --apply, then re-run"
-            : "step 4 below only records its host key; create us3's"
-              . " key if missing and have it authorized for the entry's login by hand, then re-run";
-        report( 'input', "--activate: '$name' does not yet ssh as us3 to its login (exit $rc): "
-                        . ssh_reason( $ssh_err !== '' ? $ssh_err : $ssh_out, $login )
-                        . "; $advice" );
-        continue;
-    }
-    ## The web account's ssh is checked here too, before activation, not
-    ## only us3's: a cluster could otherwise go live while the web tier
-    ## (which actually stages files and runs sbatch) still could not
-    ## reach it at all.
-    if ( $web_user !== 'us3' ) {
-        $web_rc = run_as( $web_user, $ssh, $web_ssh_out, $web_ssh_err );
-        if ( $web_rc !== 0 ) {
-            $web_advice = $name === $host_cluster
-                ? "step 4 below offers to set up the key under --apply, then re-run"
-                : "step 4 below only records its host key; create $web_user's"
-                  . " key if missing and have it authorized for the entry's login by hand, then re-run";
-            report( 'input', "--activate: '$name' does not yet ssh as $web_user to its login (exit $web_rc): "
-                            . ssh_reason( $web_ssh_err !== '' ? $web_ssh_err : $web_ssh_out, $login )
-                            . "; $web_advice" );
-            continue;
-        }
-    }
-    if ( $env !== ( $c[ 'env_script_lines' ] ?? '' ) ) {
-        $managed[] = '$cluster_details[ ' . var_export( $name, true ) . ' ][ \'env_script_lines\' ] = '
-                   . php_string( $env ) . ';';
-    }
-    $managed[] = '$cluster_details[ ' . var_export( $name, true ) . ' ][ \'active\' ] = true;';
-    report( 'todo', "activate '$name' (env_script_lines is real, ssh to its login succeeds for us3"
-                    . ( $web_user !== 'us3' ? " and $web_user" : '' ) . "): sets active = true in"
-                    . " $global_config and turns on its status probe in cluster_config.php" );
-    $activated[] = $name;
-}
-
 ## The runtime advisory pilot: its artifacts, its switch and each cluster's scoring name.
 ## The table itself is step 5's.
 $advisory_classes = "$wwwpath/common/class/prediction";
 $advisory_on_after = !empty( $gc[ 'global_runtime_advisory_enabled' ] );
-$advisory_asked   = $advisory_source !== null || $advisory_off || $prediction_clusters;
+$advisory_asked   = $advisory_source !== null || $advisory_off;
 if ( !is_file( "$advisory_classes/runtime_model.php" ) || !is_file( "$advisory_classes/runtime_cluster_map.php" ) ) {
     if ( $advisory_asked ) {
-        report( 'FAIL', "--runtime-advisory/--prediction-cluster: $advisory_classes has no runtime advisory;"
+        report( 'FAIL', "--runtime-advisory: $advisory_classes has no runtime advisory;"
                         . " move common to a release that has it" );
     }
 } else {
@@ -3894,8 +2912,7 @@ if ( !is_file( "$advisory_classes/runtime_model.php" ) || !is_file( "$advisory_c
             $advisory_enable = null;
         }
     }
-    list( $advisory_lines, $advisory_reports ) = runtime_advisory_settings( $gc, $advisory_enable, $prediction_clusters,
-        function ( $identity ) { return runtime_cluster_map::code( $identity ); }, $advisory_held );
+    list( $advisory_lines, $advisory_reports ) = runtime_advisory_settings( $gc, $advisory_enable, $advisory_held );
     $advisory_on_after = $advisory_enable === true
                          || ( $advisory_enable === null && !empty( $gc[ 'global_runtime_advisory_enabled' ] ) );
     foreach ( $advisory_reports as $r ) {
@@ -3932,109 +2949,17 @@ if ( !$config_edit_problem && $gc_text !== $original_config ) {
 }
 if ( $config_edit_problem ) {
     $gc_text = $original_config;
-    $activated = [];
 } elseif ( $apply && $gc_text !== $original_config && confirm( "Write these settings to $global_config?" ) ) {
     write_file( $global_config, $gc_text );
     report( 'done', "$global_config updated (original in " . backup_path( $global_config ) . ")" );
 }
 
-## A newly-activated cluster's health probe, turned on together with the
-## global_config.php change above rather than at conversion time: a probe that
-## comes on while the entry is still inactive and unreachable tries an ssh
-## login every 12 minutes to a centre with no key installed yet, which is
-## exactly what intrusion detection there is tuned to notice. cluster_status.php
-## also skips an entry whose 'active' is not true, so there is nothing to gain
-## by turning the probe on first.
-if ( $activated ) {
-    $cluster_config = "$us3bin/cluster_config.php";
-    if ( !is_file( $cluster_config ) ) {
-        report( 'note', "no $cluster_config, so no status probe could be activated for "
-                        . implode( ', ', $activated ) );
-    } else {
-        $cc_text   = (string) file_get_contents( $cluster_config );
-        $cc_probes = config_vars( $cluster_config )[ 'cluster_configuration' ] ?? [];
-        $turned    = [];
-        $absent    = [];
-        foreach ( $activated as $name ) {
-            if ( !is_array( $cc_probes[ $name ] ?? null ) ) {
-                $absent[] = $name;
-            } elseif ( empty( $cc_probes[ $name ][ 'active' ] ) ) {
-                $turned[] = $name;
-            }
-        }
-        foreach ( $turned as $name ) {
-            $cc_probes[ $name ][ 'active' ] = true;
-        }
-        $cc_new = rewrite_probe_entries( $cc_text, $cc_probes, $turned );
-        if ( $absent ) {
-            report( 'note', "$cluster_config has no entry for " . implode( ', ', $absent )
-                            . "; add one from " . basename( $cluster_config ) . ".template"
-                            . " or the cluster will never be probed" );
-        }
-        if ( !$turned ) {
-            report( 'ok', "every cluster being activated already has its status probe on" );
-        } else {
-            report( 'todo', "activate the status probe for " . implode( ', ', $turned )
-                            . " in $cluster_config" );
-            $problem = rewrite_problem( $cluster_config, $cc_text, $cc_new, 'cluster_configuration', $cc_probes );
-            if ( $problem !== '' ) {
-                report( 'FAIL', "$cluster_config was left as it is: $problem. Activate the probes by hand" );
-            } elseif ( $apply && confirm( "Activate those status probes in $cluster_config?" ) ) {
-                write_file( $cluster_config, $cc_new );
-                report( 'done', "$cluster_config updated (original in "
-                                . backup_path( $cluster_config ) . ")" );
-            }
-        }
-    }
-}
-
-## Probes and entries for clusters that are off. $active no longer holds what this run
-## deactivates or converts, and $activated is what it turns on.
+## Entries for clusters that are off. $active no longer holds what this run
+## deactivates or converts.
 $final_active = $active;
-foreach ( $activated as $name ) {
-    $final_active[ $name ] = true;
-}
-## --activate turns a cluster on for the host; each instance's own list can still hide it, on purpose
-## or because nobody turned it on there, so that list is only reported.
-$shown = array_values( array_filter( $activate_want, function ( $name ) use ( $final_active ) {
-    return isset( $final_active[ $name ] );
-} ) );
-if ( $shown ) {
-    $instance_lists   = instance_cluster_lists( $wwwpath );
-    $list_configs = [];
-    foreach ( array_unique( array_filter( $instance_lists ) ) as $file ) {
-        $list_configs[ $file ] = config_vars( $file, $list_why )[ 'cluster_configuration' ] ?? null;
-        if ( !is_array( $list_configs[ $file ] ) ) {
-            report( 'note', "could not read $file (" . reason( $list_why ) . "), so which clusters it hides was not checked" );
-        }
-    }
-    foreach ( clusters_hidden_by_lists( $shown, $instance_lists, $list_configs ) as $file => $h ) {
-        report( 'note', "the submission page of " . implode( ', ', $h[ 'instances' ] ) . " does not offer "
-                        . implode( ', ', $h[ 'names' ] ) . ": $file does not have 'active' => true there" );
-    }
-}
-$cluster_config = "$us3bin/cluster_config.php";
-$probes = [];
-if ( is_file( $cluster_config ) ) {
-    $cc_vars = config_vars( $cluster_config, $cc_why );
-    if ( !is_array( $cc_vars[ 'cluster_configuration' ] ?? null ) ) {
-        report( 'note', "could not read $cluster_config (" . reason( $cc_why ) . "), so its probes were not checked" );
-    } else {
-        $probes = $cc_vars[ 'cluster_configuration' ];
-    }
-}
-$here = this_host_cluster_entries( $clusters, $final_active, this_host_names( php_uname( 'n' ) ) );
-foreach ( self_ssh_cluster_entries( $here ) as $name ) {
-    report( 'note', "$name reaches this host's Slurm over ssh on every submit and poll;"
-                    . " set 'localhost' => true on it, or remove it if another entry already covers its queue" );
-}
-foreach ( duplicate_cluster_entries( $here, local_default_partition() ) as $same ) {
-    report( 'note', "the active entries " . implode( ', ', $same ) . " send the same jobs to the same partition"
-                    . " of this host's Slurm; keep one and remove the others from $global_config" );
-}
 $retired = retired_cluster_entries( $clusters, $final_active, function ( $name ) {
     return template_cluster( $name ) !== null;
-}, $cluster_values_file === null ? null : $cluster_values[ 'clusters' ] );
+} );
 if ( template_cluster( '', $tpl_why ) === null && $tpl_why !== "the template has no '' entry" ) {
     if ( $remove_retired ) {
         report( 'input', "--remove-retired: $tpl_why, so which entries it lacks is not known" );
@@ -4042,20 +2967,12 @@ if ( template_cluster( '', $tpl_why ) === null && $tpl_why !== "the template has
     $retired = [];
 }
 if ( $retired && !$remove_retired ) {
-    report( 'note', "inactive cluster entries with no template entry, left over from Airavata, another scheduler or the cluster values file: "
-                    . implode( ', ', $retired ) . "; --remove-retired removes them and their probes" );
+    report( 'note', "inactive cluster entries with no template entry, left over from Airavata, another scheduler: "
+                    . implode( ', ', $retired ) . "; --remove-retired removes them" );
 }
 $removing = !$config_edit_problem && $remove_retired ? $retired : [];
-$probes_off = $config_edit_problem ? [] : array_values( array_diff( probes_to_turn_off( $probes, $clusters, $final_active ), $removing ) );
-if ( $probes_off ) {
-    report( 'todo', "turn off the status probe in $cluster_config for " . implode( ', ', $probes_off )
-                    . ": its cluster entry is inactive, so nothing can submit to it" );
-} elseif ( $probes ) {
-    report( 'ok', "no status probe is on for an inactive cluster" );
-}
 if ( $removing ) {
-    report( 'todo', "remove the retired cluster entries " . implode( ', ', $removing ) . " from $global_config"
-                    . ( array_intersect( $removing, array_keys( $probes ) ) ? " and their probes from $cluster_config" : '' ) );
+    report( 'todo', "remove the retired cluster entries " . implode( ', ', $removing ) . " from $global_config" );
 }
 
 ## The Airavata bridge that older releases cloned under common: 4.3.0 neither carries nor uses it.
@@ -4084,36 +3001,13 @@ if ( $bridge_dir !== null && !$remove_retired ) {
     }
 }
 
-$probe_drop   = array_values( array_intersect( $removing, array_keys( $probes ) ) );
-$probes_after = array_diff_key( $probes, array_flip( $probe_drop ) );
-foreach ( $probes_off as $name ) {
-    $probes_after[ $name ][ 'active' ] = false;
-}
-$status_rows = [];
-if ( $probes && ( $res = mysqli_query( $gdb, "SELECT cluster FROM cluster_status ORDER BY cluster" ) ) ) {
-    foreach ( mysqli_fetch_all( $res ) as $row ) {
-        $status_rows[] = $row[ 0 ];
-    }
-}
-$rows_drop = !$config_edit_problem && $probes ? status_rows_to_drop( $status_rows, $probes_after ) : [];
-if ( $rows_drop ) {
-    report( 'todo', "delete the gfac.cluster_status rows of " . implode( ', ', $rows_drop )
-                    . ": no probe refreshes them, and dbinst logs each as stale on every page load" );
-}
-
-## What each file becomes, checked in the check pass too, so --apply does not find out halfway.
+## What the file becomes, checked in the check pass too, so --apply does not find out halfway.
 $gc_new   = remove_array_entries( $gc_text, 'cluster_details', $removing );
-$cc_text  = is_file( $cluster_config ) ? (string) file_get_contents( $cluster_config ) : '';
-$cc_off   = array_values( array_diff( $probes_off, $activated ) );
-$cc_new   = rewrite_probe_entries( $cc_text, $probes_after, array_merge( $probe_drop, $cc_off ) );
 $gc_now   = $removing ? ( config_text_vars( $global_config, $gc_text )[ 'cluster_details' ] ?? [] ) : [];
 $problems = [];
 if ( $removing ) {
     $problems[ $global_config ] = rewrite_problem( $global_config, $gc_text, $gc_new, 'cluster_details',
                                                    array_diff_key( $gc_now, array_flip( $removing ) ) );
-}
-if ( $cc_off || $probe_drop ) {
-    $problems[ $cluster_config ] = rewrite_problem( $cluster_config, $cc_text, $cc_new, 'cluster_configuration', $probes_after );
 }
 foreach ( array_filter( $problems ) as $file => $problem ) {
     report( 'FAIL', "$file was left as it is: $problem. Make the changes above in it by hand" );
@@ -4122,43 +3016,12 @@ if ( $apply && $removing && $problems[ $global_config ] === '' && confirm( "Remo
     write_file( $global_config, $gc_new );
     report( 'done', "$global_config: removed " . implode( ', ', $removing ) . " (original in " . backup_path( $global_config ) . ")" );
 }
-if ( $apply && ( $cc_off || $probe_drop ) && $problems[ $cluster_config ] === ''
-     && confirm( "Update the status probes in $cluster_config?" ) ) {
-    write_file( $cluster_config, $cc_new );
-    report( 'done', "$cluster_config updated (original in " . backup_path( $cluster_config ) . ")" );
-}
-if ( !empty( $problems[ $cluster_config ] ) ) {
-    $rows_drop = [];   ## their probes are still on
-}
-if ( $apply && $rows_drop && confirm( "Delete those gfac.cluster_status rows?" ) ) {
-    $drop_rows  = mysqli_prepare( $gdb, 'DELETE FROM cluster_status WHERE cluster = ?' );
-    $drop_error = $drop_rows ? '' : mysqli_error( $gdb );
-    foreach ( $drop_rows ? $rows_drop : [] as $row_cluster ) {
-        if ( !$drop_rows->bind_param( 's', $row_cluster ) || !$drop_rows->execute() ) {
-            $drop_error = $drop_rows->error;
-            break;
-        }
-    }
-    if ( $drop_rows && $drop_error === '' ) {
-        $changes++;
-        report( 'done', "deleted the gfac.cluster_status rows of " . implode( ', ', $rows_drop ) );
-    } else {
-        report( 'note', "could not delete the gfac.cluster_status rows of " . implode( ', ', $rows_drop )
-                        . ": " . reason( $drop_error ) );
-    }
-}
 
 ## ------------------------------------------------------------- 4. SSH
 
 step( "4. SSH host keys and access (StrictHostKeyChecking=yes is the default)" );
 
-## --activate names clusters not in $active yet (that is the point of
-## --activate), so without this they never got here: no host key was ever
-## offered for them, and --activate's own ssh test above only ever ran as
-## us3, leaving a separate web account with no key or known_hosts entry of
-## its own on the cluster that is about to go live for it too. Pools are
-## excluded (same reasoning as the env_script_lines/single_node checks
-## above): a pool has no login/host of its own for ssh to reach. A
+## Pools are excluded: a pool has no login/host of its own for ssh to reach. A
 ## 'localhost' => true entry is NOT excluded wholesale -- remote_exec's
 ## is_local() only skips ssh for the account that actually matches the
 ## entry's login user (on a fresh
@@ -4168,21 +3031,6 @@ step( "4. SSH host keys and access (StrictHostKeyChecking=yes is the default)" )
 ## ssh for the same entry). Which accounts get skipped is decided per
 ## entry, per account, below -- not here.
 $ssh_targets = array_diff_key( $active, $pools );
-foreach ( $activate_want as $name ) {
-    if ( isset( $ssh_targets[ $name ] ) || !is_array( $clusters[ $name ] ?? null ) ) {
-        continue;
-    }
-    ## Still 'http': the --activate block below is going to refuse this one
-    ## with "convert it first", so there is no point offering ssh setup for
-    ## it yet, and step 3's conversion loop hasn't necessarily given it a
-    ## real 'name'/'login' to test against. A missing submittype is Slurm,
-    ## not 'http' -- the 4.3.0 template's entries carry no submittype key at
-    ## all, so this used to skip ssh setup for every one of them too.
-    if ( strtolower( (string) ( $clusters[ $name ][ 'submittype' ] ?? 'slurm' ) ) !== 'slurm' ) {
-        continue;
-    }
-    $ssh_targets[ $name ] = $clusters[ $name ];
-}
 
 foreach ( $ssh_targets as $name => $c ) {
     $host  = $c[ 'name' ] ?? '';
@@ -4581,10 +3429,9 @@ function runtime_pilot_gap( $message, $advisory_on ) {
 
 ## The managed global_config.php lines for the runtime advisory, and the reports:
 ## [ lines, [ [ status, message ], ... ] ]. $enable is true for --runtime-advisory DIR,
-## false for --runtime-advisory off and null when neither was given. $mappings is
-## cluster => identity from --prediction-cluster; $code gives an identity's cluster
-## code in common's runtime_cluster_map, or null. $held: --runtime-advisory DIR was given and held back.
-function runtime_advisory_settings( array $gc, $enable, array $mappings, callable $code, $held = false ) {
+## false for --runtime-advisory off and null when neither was given. $held: --runtime-advisory
+## DIR was given and held back.
+function runtime_advisory_settings( array $gc, $enable, $held = false ) {
     $lines   = [];
     $reports = [];
     $on      = !empty( $gc[ 'global_runtime_advisory_enabled' ] );
@@ -4607,20 +3454,6 @@ function runtime_advisory_settings( array $gc, $enable, array $mappings, callabl
                              . ' on this host; --runtime-advisory DIR|off changes it' ];
     }
 
-    $clusters = is_array( $gc[ 'cluster_details' ] ?? null ) ? $gc[ 'cluster_details' ] : [];
-    foreach ( $mappings as $cluster => $identity ) {
-        if ( !isset( $clusters[ $cluster ] ) ) {
-            $reports[] = [ 'FAIL', "--prediction-cluster: no cluster '$cluster' in global_config.php" ];
-        } elseif ( $code( $identity ) === null ) {
-            $reports[] = [ 'FAIL', "--prediction-cluster: '$identity' has no code in common's runtime_cluster_map.php" ];
-        } elseif ( ( $clusters[ $cluster ][ 'prediction_cluster_name' ] ?? null ) === $identity ) {
-            $reports[] = [ 'ok', "'$cluster' is scored as $identity" ];
-        } else {
-            $lines[]   = '$cluster_details[ ' . var_export( (string) $cluster, true )
-                       . " ][ 'prediction_cluster_name' ] = " . var_export( (string) $identity, true ) . ';';
-            $reports[] = [ 'todo', "score '$cluster' as $identity (prediction_cluster_name)" ];
-        }
-    }
     return [ $lines, $reports ];
 }
 
@@ -5333,7 +4166,7 @@ if ( $verify_all ) {
     ## -- identical to gridctl's own dispatch_is_pool_entry())
     ## lives in $cluster_details the same as every real cluster, but is
     ## never itself a schedulable target: it has no ppn and no
-    ## cluster_config.php probe of its own, because the dispatch worker resolves
+    ## status_script of its own, because the dispatch worker resolves
     ## it to a separate, ordinary active entry that already has both. Both
     ## checks below used to treat the pool entry as if it were that real
     ## cluster and fail it on both counts, so --apply exited rc 1 on any
@@ -5356,28 +4189,14 @@ if ( $verify_all ) {
         $sizing  = $verify_all ? sizing_gate_refusals( $final_clusters ) : [ 'refused' => [], 'checked' => 0 ];
         $refused = $sizing[ 'refused' ];
         $checked = $sizing[ 'checked' ];
-        ## An active cluster with no active probe writes no cluster_status row, and the
-        ## web tier treats a cluster with no row as down. So the two files have to
-        ## agree, or submission is enabled on a cluster nobody can select. This is the
-        ## state an operator lands in after activating a converted national HPC entry
-        ## in global_config.php alone.
-        $cc_file = "$us3bin/cluster_config.php";
-        $cc_vars = is_file( $cc_file ) ? config_vars( $cc_file, $cc_read_why ) : null;
-        if ( $cc_vars === null ) {
-            report( 'note', is_file( $cc_file )
-                            ? "could not read $cc_file (" . reason( $cc_read_why )
-                              . "), so the probes could not be checked against the active clusters"
-                            : "no $cc_file, so no cluster has a status probe" );
+        ## An active cluster cluster_status.php cannot probe writes no cluster_status row, and the web
+        ## tier treats a cluster with no row as down: submission would be enabled on a cluster nobody can select.
+        $unprobed = unprobed_active_clusters( $final_clusters );
+        if ( $unprobed ) {
+            report( 'FAIL', "active cluster(s) the web tier will grey out, because nothing"
+                            . " writes their cluster_status row: " . implode( '; ', $unprobed ) );
         } else {
-            $probes   = is_array( $cc_vars[ 'cluster_configuration' ] ?? null )
-                      ? $cc_vars[ 'cluster_configuration' ] : [];
-            $unprobed = unprobed_active_clusters( $final_clusters, $probes );
-            if ( $unprobed ) {
-                report( 'FAIL', "active cluster(s) the web tier will grey out, because nothing"
-                                . " writes their cluster_status row: " . implode( '; ', $unprobed ) );
-            } else {
-                report( 'ok', "every active cluster has an active status probe" );
-            }
+            report( 'ok', "every active cluster has what cluster_status.php needs to probe it" );
         }
 
         ## sbatch_directives the submission code refuses, checked with its own rule (common's jobsubmit).
@@ -5560,9 +4379,6 @@ echoline( '=' );
 if ( !$apply ) {
     echo "Dry run: nothing was changed. "
        . ( $pending ? "$pending change(s) would be made; rerun with --apply.\n" : "Nothing to change.\n" );
-    if ( $by_hand ) {
-        echo "$by_hand value(s) marked [hand] above are for you to set; --apply leaves them as they are.\n";
-    }
 } else {
     echo "$changes change(s) made.\n";
 }
@@ -5615,7 +4431,7 @@ if ( $apply && !$failures && !$needs_input && !$declined ) {
        . "     crontab -l -u us3 2>/dev/null | grep -E 'gridctl(_pro|_dev)?\\.php' ; grep -rE 'gridctl(_pro|_dev)?\\.php' /etc/crontab /etc/cron.d 2>/dev/null\n";
 }
 ## See upgrade_exit_code(). The summary line is for callers that read --check's outcome.
-echo "SUMMARY failures=$failures pending=$pending input=$needs_input changes=$changes instance_failures=$instance_failures by_hand=$by_hand\n";
+echo "SUMMARY failures=$failures pending=$pending input=$needs_input changes=$changes instance_failures=$instance_failures\n";
 $apply_exit_code = upgrade_exit_code( $apply, $failures, $needs_input, $declined );
 if ( $apply ) {
     echo "Report of this run: $apply_log_path\n";
