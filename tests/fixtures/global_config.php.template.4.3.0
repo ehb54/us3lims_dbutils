@@ -1,0 +1,549 @@
+<?php
+
+{};
+
+## define global admin list here
+## can be overriden in dbinst specific cluster_config.php
+
+$admin_list = [
+    'demeler@umontana.edu'
+    ,'alexsav.science@gmail.com'
+    ,'emre.brookes@umontana.edu'
+    ];
+
+## The host's site administrator, who gets submission-failure and outage notices. An instance's
+## own $admin_email is its contact, not this. uslims_upgrade.php sets it from listen-config.php's
+## $admin_email.
+$global_site_admin_email = '';
+
+## maximum queue times and run times
+## these times are in hours *since last status update*
+## status updates generally happen somewhat frequently
+## if UDP messaging from the cluster isn't working, then status updates will be missed
+## set to zero to disable, which is the default: a job is left for its submitter
+## to cancel, since a missed status update is not evidence of a hang
+
+$global_max_queue_time_hours = 0;
+$global_max_run_time_hours   = 0;
+
+## abandonment ceiling, in hours since last status update.
+##
+## While a cluster is unreachable gridctl defers the stall timers above, and
+## keeps retrying a finished job's results. This caps both: past this many
+## hours the job is closed out as failed. With the stall timers at zero it
+## only limits the result retries. Zero defers indefinitely.
+##
+## Make it comfortably longer than a routine maintenance window: it should
+## catch a site that is gone, not a site that is down for the afternoon.
+## cluster_probe_outage_verdict() in gridctl explains the policy.
+$global_cluster_abandon_hours = 72;
+
+## sbatch retries when
+## ssh never ran the command at all (connect failure or an open breaker) or
+## sbatch's own final line says it never reached the controller (a pre-send
+## connect failure, distinct from ssh's own). Every other definite verdict --
+## a real rejection reason (invalid partition, account/partition, time
+## limit, node configuration, QOS/accounting policy) or sbatch's own
+## busy/EAGAIN give-up after its internal retry budget -- is reported
+## without a retry of ours: a rejection reason will not change on retry, and
+## sbatch has already spent up to ~120s retrying the busy case internally
+## before printing that verdict. An sbatch whose outcome is merely unknown --
+## it started, and the connection was then lost or timed out before its
+## answer came back -- is never repeated either way, since the job may
+## already exist. Per-cluster 'submit_retries' / 'submit_retry_wait' override
+## these.
+$global_sbatch_submit_retries            = 3;
+$global_sbatch_submit_retry_wait_seconds = 5;
+
+## sbatch's own command timeout, longer than remote_exec's 120s default:
+## sbatch answers EAGAIN by retrying internally for up to
+## ~120s/15 attempts before printing its own busy verdict (measured at
+## ~121.4s), so the 120s default could kill it a fraction of a second
+## before that verdict printed, reading as "cluster unreachable (TIMED_OUT)
+## ... outcome unknown" for a call that was about to give a clean, definite
+## answer instead. Per-cluster 'sbatch_timeout_seconds' overrides this.
+$global_sbatch_timeout_seconds = 150;
+
+## after a job reports COMPLETE, jobmonitor waits for the cluster's (UDP)
+## "Finished" message before finalizing.  Because UDP is unreliable, it will
+## finalize anyway once $global_complete_grace_seconds have elapsed since the
+## job was first seen COMPLETE (measured on the jobmonitor's own clock, so it
+## is immune to timezone/clock skew between the LIMS host, cluster, and DB).
+## $global_complete_max_seconds is a hard ceiling: a job stuck COMPLETE past
+## this is force-finalized.  If unset, jobmonitor defaults to 600 and 21600.
+
+$global_complete_grace_seconds = 600;
+$global_complete_max_seconds   = 21600;
+
+## sbatch is retried when it provably never started (the command's begin
+## marker never came back, as with a connect failure or an open breaker) or
+## when sbatch's own final line says it never reached the controller at all.
+## Every other definite verdict sbatch can print -- a real rejection reason,
+## or its own busy/EAGAIN give-up -- is reported without a retry of ours; an
+## SSH failure or dropped connection after the begin marker, with no definite
+## verdict line to go on, can mean Slurm accepted the job while its ID was
+## lost on the way back, and retrying then would risk a duplicate, so that
+## case is left for an operator to reconcile on the scheduler.
+## $global_sbatch_submit_retries and $global_sbatch_submit_retry_wait_seconds set
+## the budget; unset, the code uses 4 attempts total (the default retries, 3,
+## plus the first), waiting 5s/10s/20s between them -- the wait doubles each
+## time, it is not a constant interval.
+
+## Remote execution budgets, retries and breaker policy are defined in
+## class/remote_exec.php. GNU timeout is required for wall-clock limits.
+
+## Maximum age of cluster health records in seconds. Stale records are treated
+## as down, and so is a cluster with no record at all. cluster_status.php runs
+## every 12 minutes, so this wants to be at least two probe intervals or one slow
+## probe marks a healthy cluster down. Zero disables the age check. Unset, the
+## code uses 1800, which is what this matches.
+$global_cluster_status_max_age_seconds = 1800;
+
+## Metascheduler dispatch retention.
+##
+## How long, in seconds, a gfac.metascheduler_decision row from the retired
+## job-count selector is kept as history before the dispatch daemon purges it.
+## 0 disables the purge. Unset, the code uses 31536000, which is what this matches.
+## ($global_cluster_saturation_threshold and $global_cluster_nudge_ttl_seconds
+## are retired with that selector; uslims_upgrade.php reports them if still set.)
+$global_metascheduler_decision_retention_seconds = 31536000;
+##
+## How long, in seconds, a finished dispatch request (CLOSED, FAILED, EXPIRED
+## or CANCELLED) and its attempts and events are kept. Requests that are still
+## waiting, submitting or unresolved are never purged. 0 disables the purge.
+$global_dispatch_retention_seconds = 7776000;
+##
+## How long, in seconds, a gfac.dispatch_decision row is kept. 0 disables the purge.
+$global_dispatch_decision_retention_seconds = 31536000;
+##
+## How many dispatch attempts (pool submissions) submitctl.php runs at once.
+## Unset, the code uses 4.
+$global_dispatch_worker_children = 4;
+## How many autoflow stages (each a submitone.php) it submits at once, counted
+## apart from dispatch attempts. Unset, the code uses 32.
+$global_autoflow_submit_children = 32;
+##
+## Where a submission outcome is kept when the database cannot record it after
+## sbatch ran; replayed by submitctl.php. Readable by the service account only.
+## Unset, the code uses lims/etc/dispatch-spool under the us3 home directory.
+# $global_dispatch_spool_dir = '/home/us3/lims/etc/dispatch-spool';
+##
+## How long, in seconds, a metascheduler request may wait for dispatch before
+## its submitter's status says it has been waiting longer than usual, and
+## before it expires as not submitted. Unset, the code uses 1 hour and 24 hours.
+## Work already queued in Slurm is never expired.
+$global_dispatch_notify_seconds = 3600;
+$global_dispatch_max_wait_seconds = 86400;
+##
+## Whether urgent dispatch alert items (uncertain submission, accepted job
+## without tracking, worker heartbeat lost) are also emailed to the site
+## admin address in listen-config.php, once per open item. The dispatch
+## dashboard is the record either way. Unset or false: no email.
+$global_dispatch_alert_email = false;
+
+## Metascheduler pool dispatch settings. docs/METASCHEDULER-POOLS.md has the steps and examples.
+##
+## A pool is a $cluster_details entry with a "clusters" member list. Each
+## member needs 'tier' => 'local' or 'national'. Without a 'dispatch' key a
+## pool rotates new work across its local members and never overflows to
+## national members; a national-only pool stays inactive until 'dispatch'
+## names its primary group. Optional settings on the pool entry:
+##
+##   'dispatch' => [
+##       'primary'  => [ 'members' => [ 'uleth', 'nrch' ],
+##                       'strategy' => 'ordered',   # or round_robin, weighted_round_robin
+##                       'weights'  => [ 'uleth' => 4, 'nrch' => 3 ] ],  # weighted only, positive integers
+##       'overflow' => [ 'members' => [ 'anvil' ], 'strategy' => 'ordered', 'enabled' => true ],
+##       'admission' => 'queue',                    # or start_within_allowance
+##       'wait_allowance_seconds' => 0,
+##       'fallback' => 'queue_preferred',           # or wait_for_dispatch
+##       'overflow_on_assessment_unknown' => false,
+##   ]
+##
+## Members are matched to physical schedulers by 'controller' (default: the
+## login host 'name') plus 'queue'; two members that resolve to the same
+## pair are aliases and keep the pool inactive. Check the effective policy
+## with: php ~us3/lims/bin/dispatch_policy_check.php (gridctl's checkout is ~us3/lims/bin)
+
+
+## Optional breaker directory; defaults to ~us3/lims/etc/circuit-breaker.
+## Provision it as 2770 us3:<web group> so both the web tier and the us3 daemons
+## can create their own state directory inside it. It must be owned by us3 (or
+## root) and not be a symlink, or the breaker is disabled. Not under /var/tmp:
+## PrivateTmp splits it per service.
+##
+## Each account keeps its own state in a 0700 subdirectory with 0600 files, so a
+## file deciding whether a cluster is contacted is never writable by another
+## account. A breaker tripped by the web tier therefore does not back off the
+## daemons, and the other way round.
+
+## $global_circuit_breaker_dir = '/home/us3/lims/etc/circuit-breaker';
+
+## Ceiling the breaker's cooldown doubles up to on consecutive trips (a trip
+## whose probe immediately fails again). Must be an int, or a numeric
+## string, from the breaker's own base cooldown (remote_exec's
+## BREAKER_COOLDOWN_SECONDS, 120, unless that is itself overridden) through
+## circuit_breaker::MAX_COOLDOWN_CEILING_SECONDS (86400, 24h). Anything else is
+## logged as invalid, and the breaker then keeps its base cooldown with no
+## progressive backoff. Unset, the code uses 1800s, which is what this matches:
+## a sustained outage backs off instead of re-probing every 120s for its whole
+## duration, but a resolved one is still found within one capped cooldown of it clearing.
+
+## $global_circuit_breaker_max_cooldown_seconds = 1800;
+
+## Where submit_slurm's reused ssh/scp connections keep their control socket
+## for a submission's staging calls and the post-submit scontrol confirm
+## (the mkdir, the scp, and the scontrol check -- not sbatch itself; see
+## class/remote_exec.php's CONTROL_DIR comment for why sbatch is never
+## multiplexed). Same per-account subdirectory reasoning as the
+## breaker directory above. uslims_upgrade.php provisions this directory
+## 3770 us3:<web group> (the sticky bit so an account's own subdirectory,
+## once created, cannot be renamed or removed by the other account). Set to
+## '' to turn multiplexing off outright and have every call connect plainly,
+## same as when the directory cannot be created or fails its checks.
+##
+## Only characters an absolute Unix path actually needs are accepted:
+## letters, digits, '.', '_', '-' and '/'. Anything else (including a
+## trailing newline) is refused the same as an unset directory, rather than
+## being passed through to ssh's -o ControlPath, which splits on whitespace
+## and '=', expands '%' sequences, and (OpenSSH 8.7+, EL9) rejects a "'".
+
+## $global_ssh_control_dir = '/home/us3/lims/etc/ssh-control';
+
+## runtime advisory: record a predicted runtime for each eligible submission.
+##
+## advisory only. it cannot change the limit a job is given, and it is off
+## unless this is true. with it off, a submission reads this one setting and
+## does nothing further: no artifact is read and no record is written.
+##
+## a submission is never failed by the advisory. where the model, the inputs or
+## the recording are unusable, the submission proceeds unchanged and the reason
+## is recorded in gfac.runtime_prediction.
+$global_runtime_advisory_enabled = false;
+
+## the frozen model artifacts, one per method family. by default each family is
+## read from /home/us3/lims/etc/runtime_advisory_<family>.json, and a family
+## whose file is absent is simply not served. the file's content hash is
+## recorded with every recommendation, so changing a file mid-window is visible
+## in the records.
+##
+## set this only to put the files elsewhere. an array names them per family and
+## leaves out a family deliberately; a single string names one file, which is
+## still only used for the family it was fitted for.
+## $global_runtime_advisory_artifact = array(
+##    '2DSA' => '/home/us3/lims/etc/runtime_advisory_2DSA.json',
+##    'GA'   => '/home/us3/lims/etc/runtime_advisory_GA.json',
+##    'PCSA' => '/home/us3/lims/etc/runtime_advisory_PCSA.json',
+## );
+
+## No $global_elog_dir setting: dbinst's elog.php is always ~us3/lims/etc.
+## elog()'s own callers call it before global_config.php is loaded, so a
+## setting here could provision one directory while elog() itself, at
+## actual runtime, always logs to the hardcoded default regardless -- a
+## worse outcome than not offering it at all. On
+## a split web/us3 account host, both files are provisioned 0660/0640
+## us3:<web group> so either account can write/read them.
+
+## where the per-job monitor lives, and the interpreter the sudoers rule names.
+## both have working defaults and are only set where a host differs.
+##
+## the interpreter is not the one serving the request: a NOPASSWD rule matches
+## sudo's command exactly, so this value and the rule have to agree. change them
+## together or the monitor will not start, and the job runs unwatched.
+
+## $global_jobmonitor_script = '/home/us3/lims/bin/jobmonitor/jobmonitor.php';
+## $global_jobmonitor_php    = '/usr/bin/php';
+
+## does this install serve a single tenant (a USiaB appliance) or many
+## (a shared LIMS host)?  governs whether the queue views scope rows to this
+## instance's database or show every tenant's jobs to a level-4 admin.
+## this is a property of the deployment, not of any one cluster.
+## set it explicitly: unset reads as single tenant, the narrower of the two, so a
+## shared host that never sets it hides other tenants' jobs from its admins.
+
+$single_tenant_deployment = false;
+
+## which cluster the literal cluster name "localhost" resolves to, for CLI
+## submission (submitone.php). if unset, "localhost" submissions are
+## rejected.
+##
+## This does NOT decide which cluster entry remote_exec runs directly
+## instead of over ssh -- that is decided only by 'localhost' => true on
+## the entry itself (remote_exec::is_local()), set below on us3iab-node0.
+## Keep this variable naming whichever entry carries that flag: it's the
+## appliance's own node, set by uslims_upgrade.php on upgrade, and here by
+## default for a fresh install. Renaming the appliance's node means
+## changing both the flag's entry and this variable, not just this one.
+
+$default_local_cluster = 'us3iab-node0';
+
+## Define cluster connection details and resource limits here.
+## TODO marks a login, work directory or module setup that must be configured before activation.
+## Set site logins, work directories and module commands in the deployed global_config.php.
+## Keep national entries inactive until the site supplies its values. During conversion,
+## uslims_upgrade.php preserves existing site values for fields marked TODO here.
+## To bring an entry online, enable its matching gridctl status probe and verify
+## that cluster_status.php has refreshed the cluster before selecting it.
+## Instance cluster_config.php selects which clusters may be used; loaders
+## fall back to ../cluster_config.php, then ../uslims3_newlims/cluster_config.php.
+## The first existing file wins. A cluster must be active in both configurations.
+
+## SSH-Slurm configuration:
+## Required keys:
+##   active    bool    enable the cluster globally
+##   name      string  hostname; SSH defaults to us3@name
+##   workdir   string  remote directory prefix for per-request directories
+##                     (letters, digits, '.', '_', '-' and '/' only; submission refuses any other)
+##   sshport   int     SSH port
+##   queue     string  Slurm partition
+##   maxtime   int     walltime limit in minutes; 0 means unlimited
+##   ppn       int     task capacity per node
+##   ppbj      int     tasks per base job
+##   maxproc   int     maximum tasks per job
+##
+## Optional connection and script settings:
+##   login                string  SSH user@host, overriding us3@name
+##   localhost            bool    run locally (cp/exec) instead of over ssh;
+##                               true only takes effect when this process's own
+##                               account matches the entry's login user, or ssh
+##                               is used instead -- see remote_exec::is_local()
+##   ssh_host_key_policy  string  yes (default: unknown host keys are rejected), or
+##                                accept-new while provisioning (OpenSSH 7.6+)
+##   env_script_lines     string  shell preamble for modules and environment variables;
+##                                required, '' when the cluster needs none
+##   mpi_launcher         string  mpirun (default), srun, or ibrun
+##   sbatch_directives    array   complete single-line "#SBATCH " directives
+##                               mempercore supplies --mem-per-cpu if this is empty. The plan owns
+##                               the partition, job name, nodes, tasks, tasks per node, time,
+##                               output, error and nice: a directive setting any of them, or
+##                               memory twice, refuses every submission to the cluster
+##                               (uslims_upgrade.php's step 8 reports it)
+##   account, qos, constraint, reservation  string  the matching #SBATCH option; may also be
+##                               a directive, but the two may not disagree
+##   exclusive            bool    #SBATCH --exclusive
+##   sharing              string  shared (jobs share nodes; a memory request from
+##                               mempercore or a --mem directive is then required)
+##                               or exclusive (whole nodes); unset keeps today's behavior
+##   usemaxtime           bool    use maxtime directly (0 emits 00:00:00)
+##                               local clusters use maxtime 0 with usemaxtime: no limit;
+##                               only national HPC entries request a walltime
+##   wall_override        int     fixed walltime in minutes unless usemaxtime is set
+##                               estimates and overrides are capped by maxtime
+##   prediction_cluster_name
+##                        string  identity to score the runtime advisory against,
+##                               when this entry's own name/alias does not match
+##                               one of the historical identities the model knows
+##                               (a local or renamed install's cluster names rarely
+##                               do). Unset, the advisory falls back to this
+##                               entry's own 'name', then its short alias.
+##
+## Independent sizing settings:
+##   single_node         bool   require one node and maxproc <= ppn (default false)
+##   fixed_capacity      bool   apply the per-group floor below (default false)
+##   procs_per_mgroup    int    per-group rank floor, capped by ppn (default 16);
+##                             applies only with fixed_capacity, including GA demes
+##   cg_time_multiplier  float  extra CG walltime factor with fixed_capacity (default 4)
+##   pmg                 bool   enable parallel Monte Carlo groups
+##   pmgonly             bool   offer this cluster only for PMG jobs
+##
+## Optional timeout exceptions; omit fields that use remote_exec defaults.
+## Retry and breaker policies cannot be overridden here.
+##   'remote_exec_overrides' => [
+##       'connect_timeout_seconds' => 30,   # integer 1..300
+##       'command_timeout_seconds' => 180,  # integer 1..3600
+##       'copy_timeout_seconds'    => 1800, # integer 1..86400
+##   ]
+
+$cluster_details =
+    [
+     ## Anvil: verify the work directory and configure modules before activation.
+     'anvil' => [
+         'active'              => false
+         ,'name'               => 'anvil.rcac.purdue.edu'
+         ,'login'              => 'TODO@anvil.rcac.purdue.edu'
+         ,'workdir'            => '/TODO'
+         ,'sshport'            => 22
+         ,'queue'              => 'shared'
+         ,'maxtime'            => 5760
+         ,'ppn'                => 32
+         ,'ppbj'               => 32
+         ,'maxproc'            => 32
+         ,'mpi_launcher'       => 'mpirun'
+         ,'env_script_lines'   => "module purge\n## TODO: load correct OpenMPI and Qt/UltraScan modules"
+     ]
+     ,'anvil-bigmem' => [
+         'active'              => false
+         ,'name'               => 'anvil.rcac.purdue.edu'
+         ,'login'              => 'TODO@anvil.rcac.purdue.edu'
+         ,'workdir'            => '/TODO'
+         ,'sshport'            => 22
+         ,'queue'              => 'highmem'
+         ,'maxtime'            => 1440
+         ,'ppn'                => 32
+         ,'ppbj'               => 32
+         ,'maxproc'            => 32
+         ,'sbatch_directives'  => [ '#SBATCH --mem-per-cpu=3000' ]
+         ,'mpi_launcher'       => 'mpirun'
+         ,'env_script_lines'   => "module purge\n## TODO: load correct OpenMPI and Qt/UltraScan modules"
+     ]
+     ,'anvil-gamc' => [
+         'active'              => false
+         ,'name'               => 'anvil.rcac.purdue.edu'
+         ,'login'              => 'TODO@anvil.rcac.purdue.edu'
+         ,'workdir'            => '/TODO'
+         ,'sshport'            => 22
+         ,'queue'              => 'wholenode'
+         ,'maxtime'            => 5760
+         ,'ppn'                => 128
+         ,'ppbj'               => 32
+         ,'maxproc'            => 2048
+         ,'pmg'                => true
+         ,'pmgonly'            => true
+         ,'mpi_launcher'       => 'mpirun'
+         ,'env_script_lines'   => "module purge\n## TODO: load correct OpenMPI and Qt/UltraScan modules"
+     ]
+     ,'anvil-gamc-bigmem' => [
+         'active'              => false
+         ,'name'               => 'anvil.rcac.purdue.edu'
+         ,'login'              => 'TODO@anvil.rcac.purdue.edu'
+         ,'workdir'            => '/TODO'
+         ,'sshport'            => 22
+         ,'queue'              => 'highmem'
+         ,'maxtime'            => 1440
+         ,'ppn'                => 128
+         ,'ppbj'               => 32
+         ,'maxproc'            => 128
+         ,'single_node'        => true
+         ,'pmg'                => true
+         ,'pmgonly'            => true
+         ,'mpi_launcher'       => 'mpirun'
+         ,'env_script_lines'   => "module purge\n## TODO: load correct OpenMPI and Qt/UltraScan modules"
+     ]
+     ## Bridges-2: configure MPI and UltraScan modules before activation.
+     ## Set the work directory to the path prepared on the cluster before activation.
+     ,'bridges2' => [
+         'active'              => false
+         ,'name'               => 'bridges2.psc.edu'
+         ,'login'              => 'TODO@bridges2.psc.edu'
+         ,'workdir'            => '/TODO'
+         ,'sshport'            => 22
+         ,'queue'              => 'RM-shared'
+         ,'maxtime'            => 2880
+         ,'ppn'                => 32
+         ,'ppbj'               => 32
+         ,'maxproc'            => 32
+         ,'single_node'        => true
+         ,'env_script_lines'   => "module purge\n## TODO: load correct OpenMPI and Qt/UltraScan modules"
+     ]
+     ,'bridges2-gamc' => [
+         'active'              => false
+         ,'name'               => 'bridges2.psc.edu'
+         ,'login'              => 'TODO@bridges2.psc.edu'
+         ,'workdir'            => '/TODO'
+         ,'sshport'            => 22
+         ,'queue'              => 'RM'
+         ,'maxtime'            => 2880
+         ,'ppn'                => 128
+         ,'ppbj'               => 32
+         ,'maxproc'            => 1024
+         ,'pmg'                => true
+         ,'pmgonly'            => true
+         ,'env_script_lines'   => "module purge\n## TODO: load correct OpenMPI and Qt/UltraScan modules"
+     ]
+     ## Expanse: preserve the module environment; module purge removes srun from PATH.
+     ## Set the work directory to the path prepared on the cluster before activation.
+     ,'expanse' => [
+         'active'              => false
+         ,'name'               => 'expanse.sdsc.edu'
+         ,'login'              => 'TODO@login.expanse.sdsc.edu'
+         ,'workdir'            => '/TODO'
+         ,'sshport'            => 22
+         ,'queue'              => 'shared'
+         ,'maxtime'            => 2880
+         ,'ppn'                => 32
+         ,'ppbj'               => 32
+         ,'maxproc'            => 128
+         ,'mpi_launcher'       => 'srun'
+         ,'env_script_lines'   => "module purge\n## TODO: module use the project modulefile path first; SDSC provides no ultrascan module\nmodule load ultrascan3/4.0"
+     ]
+     ,'expanse-bigmem' => [
+         'active'              => false
+         ,'name'               => 'expanse.sdsc.edu'
+         ,'login'              => 'TODO@login.expanse.sdsc.edu'
+         ,'workdir'            => '/TODO'
+         ,'sshport'            => 22
+         ,'queue'              => 'large-shared'
+         ,'maxtime'            => 2880
+         ,'ppn'                => 32
+         ,'ppbj'               => 32
+         ,'maxproc'            => 32
+         ,'sbatch_directives'  => [ '#SBATCH --mem=500000M' ]
+         ,'mpi_launcher'       => 'srun'
+         ,'env_script_lines'   => "module purge\n## TODO: module use the project modulefile path first; SDSC provides no ultrascan module\nmodule load ultrascan3/4.0"
+     ]
+     ,'expanse-gamc' => [
+         'active'              => false
+         ,'name'               => 'expanse.sdsc.edu'
+         ,'login'              => 'TODO@login.expanse.sdsc.edu'
+         ,'workdir'            => '/TODO'
+         ,'sshport'            => 22
+         ,'queue'              => 'compute'
+         ,'maxtime'            => 2880
+         ,'ppn'                => 128
+         ,'ppbj'               => 32
+         ,'maxproc'            => 1024
+         ,'pmg'                => true
+         ,'pmgonly'            => true
+         ,'mpi_launcher'       => 'srun'
+         ,'env_script_lines'   => "module purge\n## TODO: module use the project modulefile path first; SDSC provides no ultrascan module\nmodule load ultrascan3/4.0"
+     ]
+     ## -----------------------------------------------------------------------
+     ## USiaB appliance clusters
+     ## -----------------------------------------------------------------------
+     ## Set ppn, ppbj and maxproc to the appliance capacity at installation.
+     ## ppn must match Slurm CPUTot.
+     ##
+     ## On an Ansible-built host, config-lims-mpi-runtime rewrites ppn, ppbj,
+     ## maxproc and env_script_lines for the cluster named by lims_local_cluster
+     ## (us3iab-node0 by default), picking mpich over openmpi from its candidate
+     ## list. It rewrites that one entry only, so the values below are what every
+     ## other appliance entry actually runs with, on a roles host as much as on a
+     ## hand-built one. Keep them matching the runtime the nodes have installed.
+     ,'us3iab-node0' => [
+         'active'              => true
+         ,'name'               => 'us3iab-node0.localhost'
+         ,'login'              => 'us3@us3iab-node0'
+         ,'localhost'          => true
+         ,'ssh_host_key_policy' => 'yes'
+         ,'fixed_capacity'     => true
+         ,'workdir'            => '/home/us3/lims/work/'
+         ,'sshport'            => 22
+         ,'queue'              => 'batch'
+         ,'maxtime'            => 0
+         ,'ppn'                => 8
+         ,'ppbj'               => 8
+         ,'maxproc'            => 8
+         ,'pmg'                => true
+         ,'usemaxtime'         => true
+         ,'single_node'        => true
+         ,'env_script_lines'   => "module purge\nmodule load mpi/mpich-x86_64\nmodule load ultrascan/mpi"
+     ]
+     ,'us3iab-node1' => [
+         'active'              => false
+         ,'name'               => 'us3iab-node1.localhost'
+         ,'login'              => 'us3@us3iab-node1'
+         ,'fixed_capacity'     => true
+         ,'workdir'            => '/home/us3/lims/work/'
+         ,'sshport'            => 22
+         ,'queue'              => 'normal'
+         ,'maxtime'            => 0
+         ,'ppn'                => 8
+         ,'ppbj'               => 8
+         ,'maxproc'            => 8
+         ,'pmg'                => true
+         ,'usemaxtime'         => true
+         ,'single_node'        => true
+         ,'env_script_lines'   => "module purge\nmodule load mpi/mpich-x86_64\nmodule load ultrascan/mpi"
+     ]
+
+    ];

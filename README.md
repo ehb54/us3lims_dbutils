@@ -147,9 +147,10 @@ own config supplies the credentials for its migrations. No new grants or passwor
 A leftover docroot is reported as a note and left untouched: its config names a database that
 does not exist, its config cannot be read and nothing ties it to a tenant database (a retired
 overlay instance, for example), or it has only `VERSION` or loader files. It is not migrated and is not used for base or branch
-selection. `uslims_git_info.php` lists every checkout and reports inventory problems in every
-mode; `--update-pull` and `--update-branch` update the others and leave the checkouts
-concerned alone. With no
+selection. `uslims_git_info.php` omits leftover docroots from its checkout listing and
+reports inventory problems in every mode. Use the checkout record in upgrade step 2
+to see local changes in leftover checkouts. `--update-pull` and `--update-branch`
+update the other checkouts and leave those with inventory problems alone. With no
 tenants, the base-contract fallback is kept. Backup/export membership comes from
 `existing_dbs()` and does not depend on website files.
 
@@ -186,7 +187,7 @@ the new release. Run it the way "Upgrading a host" says, from the same root logi
    [ -z "$f" ]
    ```
 
-   A `FAILED:` line names a checkout not put back, and the block then returns non-zero. A stale
+   A `FAILED:` line names a checkout not put back, and the block then returns non-zero. After `--remove-retired` moved the Airavata bridge checkout into a backup directory, its line fails here; step 4 puts that directory back, and the other lines stand. A stale
    `.git/index.lock` leaves it as it was; a file in the way of one its saved changes create
    leaves it at its commit without its saved changes. Fix that, then run the whole block again.
 
@@ -237,16 +238,18 @@ the new release. Run it the way "Upgrading a host" says, from the same root logi
    | Copy in the backup directory | Put back as |
    |---|---|
    | `global_config.php` | `/srv/www/htdocs/common/global_config.php` |
-   | `listen-config.php`, `cluster_config.php` | `~us3/lims/bin/` |
+   | `listen-config.php` | `~us3/lims/bin/` |
    | `db_config.php` | not from here: step 2 put back its pre-upgrade copy |
    | `config.default` | webinfo's `config.php` (`/srv/www/htdocs/uslims3/config.php`) |
    | `config.<name>` | the `config.php` (or its overlay) of the instance or newinst `<name>` under `/srv/www/htdocs` that the run's output names |
    | `dbinst-base.v1.php` | `~us3/lims/etc/config/dbinst-base.v1.php` |
+   | `ultrascan-airavata-bridge/` | `/srv/www/htdocs/common/class/`, only when `--remove-retired` moved it: `command mv` the directory back |
    | `runtime_advisory_<family>.json` | `~us3/lims/etc/` |
    | `known_hosts.<account>`, `authorized_keys.<account>` | that account's `~/.ssh/` |
    | `us3.crontab` | us3's crontab: `crontab -u us3 us3.crontab` |
    | `crontab`, any other cron file | `/etc/crontab`, or `/etc/cron.d/<name>` |
    | `lims-common-alias.conf` | `/etc/httpd/conf.d/`, or `/etc/apache2/conf-available/` then `a2enconf lims-common-alias` on Debian |
+   | `report-<time>-pid<pid>.log` | nothing: it is that run's report (versions, commits, every step, how it ended) |
 5. Nothing else in Apache needs undoing: step 4 removed the confs `--apply` installed and put
    back one it replaced or removed. The web server starts again in step 7.
 6. What else `--apply` made can stay, since a release before 4.3.0 doesn't use it or, for
@@ -300,23 +303,25 @@ the new release. Run it the way "Upgrading a host" says, from the same root logi
        - old_domain_name is required for metadata & httpd config changes.
    - optionally sets up redirects
  - uslims_upgrade.php
+   - Each step checks the host's current state and does only what is missing, so a rerun changes nothing it already did. A host still on 4.2.0 is converted by its first run. The upgrade makes the host changes a release needs and does not edit cluster entries: change a cluster by editing its entry in `global_config.php` by hand. Runtime consumers read that file directly.
+   - Site timer settings survive a rerun. A missing timer, or any non-zero timer on a host that still lacks the tenant setting (a first conversion), is set to zero, because gridctl cancels a job whose status has not updated within a non-zero timer. The roles may repeat `--apply --yes` after installation.
+   - `--remove-retired` removes the inactive cluster entries left over from Airavata or another scheduler that the template does not have, and moves the dead Airavata bridge checkout under `common/class/` into the backup directory (it is left in place when `git status` can't read it or it has local changes). Without the option they are only listed. For a site variable also set in the upgrade block, edit its effective assignment in or after that block. Later roles and site assignments retain their precedence. If a computed definition cannot be edited safely, the check names the problem and continues. Resolve the open input before applying.
+   - For a cluster to become selectable, enable its submission entry and instance authorization, then run or wait for `cluster_status.php` and verify a fresh row in `gfac.cluster_status`. `cluster_status.php` probes the clusters `global_config.php` has active, using each entry's `status_script` (the path of gridctl's `status/slurm` on the cluster) and `queue`; an active remote entry without `status_script` is not probed, and step 8 fails it. `~us3/lims/bin/cluster_config.php` is no longer read.
    - moves an existing host to the Slurm submission contract; run as root at step 8 of "Upgrading a host" above, once the jobs are finished, every repo has moved and stage2 has rebuilt the instances
    - host configuration only: the stack code and the database schema are upgraded separately, and the code must be in place first
      0. checks that every stack checkout (us3_sql included) is at 4.3.0 or newer, read from each repository's VERSION, and refuses to go further while one is older (each instance docroot is its own dbinst clone, so each is checked on its own)
      1. refuses to run unless the host is idle: none of listen, manage-us3-pipe, submitctl, dispatchone or esign running (however they were started, not only via the us3-listen unit), no jobmonitor and no unfinished gfac.analysis row, no unsettled dispatch request, no cleanup claim, an empty local Slurm queue, no node allocated, no other client on MariaDB, nobody else logged in, and the LIMS cron entries commented out; every failing check is reported before it stops. A login that has to stay, such as a console autologin or a monitor, is listed as a note instead when ```--allow-login user[,user]``` (or ```LIMS_ALLOW_LOGINS``` in the environment, comma-separated) names its user; any other login still fails the check
      2. rewrites listen-config.php from the gridctl template, carrying the site's values
-     3. deactivates cluster entries the Slurm code cannot submit to (metascheduler entries, and anything whose submittype is not slurm), or with --convert-http converts the national HPC entries left over from Airavata (active or not) to the template's SSH shape -- conversion never activates an entry or its status probe, deliberately -- then sets the global_config.php settings the new code requires (both stall timers 0, tenant scope, local cluster, env_script_lines per cluster, and single_node with maxproc <= ppn <= CPUs on one-node appliances)
-     4. records the host key for each active cluster and any cluster named with --activate that isn't active yet, and checks ssh for us3 and the web account (the PHP-FPM pool user); authorizes an account's own key too, but only for the host's own local cluster -- a remote cluster still needs that account's key created if missing and authorized for login by hand, which --activate's own message says when it applies
+     3. deactivates cluster entries the Slurm code cannot submit to (metascheduler entries, and anything whose submittype is not slurm), or with --convert-http converts the national HPC entries left over from Airavata (active or not) to the template's SSH shape -- conversion leaves the entry inactive; set its env_script_lines and `active` in global_config.php by hand -- then sets the global_config.php settings the new code requires (initial stall-timer defaults, tenant scope, local cluster)
+     4. records the host key for each active cluster, and checks ssh for us3 and the web account (the PHP-FPM pool user); authorizes an account's own key too, but only for the host's own local cluster -- a remote cluster still needs that account's key created if missing and authorized for login by hand
      5. creates the shared circuit-breaker directory, the shared ssh-control directory, elog.txt and its HMAC key (shared from the start so a split web/us3 account host does not depend on whichever account touches them first), the gfac.runtime_prediction table the runtime-advisory pilot uses if it is ever turned on -- including, for a pilot table created without prediction_cluster/prediction_cluster_source, the additive column migration (runtime_pilot_table_add_prediction_cluster.sql) those two columns need ; it no longer creates the retired job-count selector's tables (metascheduler_decision, cluster_status_nudge), and an existing decision table is kept as history
      6. removes any leftover entries for the retired gridctl.php, gridctl_pro.php and gridctl_dev.php from us3's crontab, /etc/crontab and /etc/cron.d. Hosts normally have none: per-job monitors already manage jobs. These names remain in the cleanup matcher only so a stale entry cannot call a removed script.
      7. installs the util/csp policy as Report-Only in Apache (lims-csp.conf) unless a policy is already configured; enforcing it is a later step
      8. verifies the result, including that every active cluster passes the submission sizing gate rather than refusing every job
      9. per instance: migrates people_audit.created_at to UTC if not already done, using the running config.php (or overlay) each instance already connects with -- idempotent, so a host dbupgrade/stage1+stage2 already migrated is reported 'ok' here, not migrated again; creates the dispatch tables; checks that the instance has every table, column and enum value us3.sql defines, and if not, FAILs it, naming stage1 and stage2, and loads no procedures there; loads the release's stored procedures. Host-level: the dbinst base (dbinst-base.v1.php) and `instances/` under `~us3/lims/etc/config` that newinst needs to make an instance, made from the instances' and newinst's configs as the roles make them, when the host has none (with no instance yet, dbinst's contract comes from a temporary clone at db_config.php's dbinst entry); db_config.php's `$repo_branches` dbinst entry, set to the branch or tag the instances run, since newinst clones a new instance from it; the gfac dispatch tables and gfac.analysis.HPCAnalysisRequestID. The idle check refuses a host with any row in gfac.analysis, since a finished cleanup deletes its row; a row without a request that reaches this step is listed and kept, and no monitor acts on it
      10. runs dbinst's read-only installation check (tools/check_installation.php) and reports what needs the operator
-   - ```--activate cluster[,cluster]``` brings a converted entry live: sets active=true in global_config.php and turns on its cluster_config.php probe, together, once its env_script_lines are real and ssh to it succeeds (as us3, and as the web account if different). --activate checks ssh before step 4, which records the host key (and, for the host's own cluster, authorizes the key). So the first --apply --activate for a cluster records its host key, and the next one activates it -- not only for a cluster converted in this very run, but any cluster whose host key is not recorded yet. For a remote cluster, authorize the account's own key on the cluster by hand first; step 4 only ever records that cluster's host key, never authorizes this account's key on the far end
    - ```--site-admin-email address``` sets who receives the site's submission-failure and outage notices. Without it the address comes from listen-config.php's ```$admin_email```, except on a host built from the roles' main branch, whose listen-config.php still has their former default (us3-admin@biophysics.uleth.ca): that is reported as input to supply, and the given address replaces it in listen-config.php too. The idle check treats a host that global_config.php records as shared as shared, without ```--single-tenant no```
    - ```--runtime-advisory dir|off``` turns the runtime advisory pilot on or off in step 3. With a directory it checks each runtime_advisory_<family>.json there (2DSA, GA, PCSA) with common's own loader, installs it to ~us3/lims/etc as 0640, owned by us3 and the web account's primary group, when the installed file differs, and sets ```$global_runtime_advisory_enabled = true```. Nothing is installed and the switch is left alone while any artifact fails, or while gfac.runtime_prediction is missing and the gfac account can't create it (the FAIL names the command to create it by hand). ```off``` sets it false and leaves the files. Step 5 creates the table when the gfac account can; while the advisory is on, a table it can't create or complete is a FAIL
-   - ```--prediction-cluster cluster=name``` (repeatable) sets a cluster's prediction_cluster_name, the cluster name the model scores it as, for a cluster whose own name the model does not know; a name with no code in common's runtime_cluster_map.php is refused
    - dry run by default; ```php uslims_upgrade.php --apply``` makes the changes, backing up each file first; safe to rerun. See "Upgrading a host" above for the actual procedure this fits into, and "Backing out a failed upgrade" for the way back
  - uslims_git_info.php
    - for all expected and discovered repos, reports path, url, branch, use, rev#, rev date, local changes, and deltas
