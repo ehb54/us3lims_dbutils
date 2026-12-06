@@ -32,8 +32,11 @@ usage: $self {options}
 
 Bring this host's configuration to the release's contract (4.3.0: Slurm submission). Each
 step checks the host's current state and does only what is missing. A host still on 4.2.0 is
-converted by its first run, which also zeroes its 4.2.0 timers. Cluster entries are not
-edited here: change a cluster by editing global_config.php.
+converted by its first run, which also zeroes its 4.2.0 timers. Routine cluster changes are
+a hand edit of global_config.php. Step 3 touches cluster entries only to make them work with
+the release: it deactivates an active entry whose submittype is not slurm, folds cluster
+lines written by an earlier version of this script into the entries, and, only with
+--convert-http or --remove-retired, converts or removes the entries left over from Airavata.
 Without --apply nothing is changed; each step reports what it would do. Run with --check
 for that dry run; with no options at all this help is printed instead.
 
