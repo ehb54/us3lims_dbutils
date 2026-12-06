@@ -541,7 +541,7 @@ $cluster_details =
          ,'pmg'                => true
          ,'usemaxtime'         => true
          ,'single_node'        => true
-         ,'env_script_lines'   => "module purge\nmodule load mpi/mpich-x86_64\nmodule load ultrascan/mpi"
+         ,'env_script_lines'   => "module purge\nmodule load mpi/mpich-x86_64\nmodule load ultrascan/mpi\n## MPICH: launch every rank through Slurm so it stays inside the job's allocation\nexport HYDRA_RMK=slurm HYDRA_LAUNCHER=slurm\nunset HYDRA_LAUNCHER_EXEC HYDRA_LAUNCHER_EXTRA_ARGS HYDRA_BOOTSTRAP HYDRA_BOOTSTRAP_EXEC HYDRA_HOST_FILE"
      ]
      ,'us3iab-node1' => [
          'active'              => false
@@ -559,7 +559,7 @@ $cluster_details =
          ,'pmg'                => true
          ,'usemaxtime'         => true
          ,'single_node'        => true
-         ,'env_script_lines'   => "module purge\nmodule load mpi/mpich-x86_64\nmodule load ultrascan/mpi"
+         ,'env_script_lines'   => "module purge\nmodule load mpi/mpich-x86_64\nmodule load ultrascan/mpi\n## MPICH: launch every rank through Slurm so it stays inside the job's allocation\nexport HYDRA_RMK=slurm HYDRA_LAUNCHER=slurm\nunset HYDRA_LAUNCHER_EXEC HYDRA_LAUNCHER_EXTRA_ARGS HYDRA_BOOTSTRAP HYDRA_BOOTSTRAP_EXEC HYDRA_HOST_FILE"
      ]
 
     ];
