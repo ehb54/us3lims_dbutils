@@ -2043,6 +2043,19 @@ function unprobed_active_clusters( $final_clusters ) {
     return $unprobed;
 }
 
+## Active clusters whose entry has no 'env_script_lines' key. Submission refuses every job to such an
+## entry (the key is required; '' says the cluster needs no setup), and the upgrade does not add it. Pure.
+function clusters_without_env_script_lines( $final_clusters ) {
+    $missing = [];
+    foreach ( $final_clusters as $name => $c ) {
+        if ( is_array( $c ) && ( $c[ 'active' ] ?? false ) && !is_metascheduler_pool_entry( $c )
+             && !array_key_exists( 'env_script_lines', $c ) ) {
+            $missing[] = "$name has no 'env_script_lines' (set it by hand, '' if the cluster needs none)";
+        }
+    }
+    return $missing;
+}
+
 ## ------------------------------------------------------------- 1. preflight
 
 ## An upgrade runs on an idle host, so every check below has to agree that
@@ -4201,6 +4214,8 @@ if ( $verify_all ) {
         } else {
             report( 'ok', "every active cluster has what cluster_status.php needs to probe it" );
         }
+
+        $refused = array_merge( $refused, clusters_without_env_script_lines( $final_clusters ) );
 
         ## sbatch_directives the submission code refuses, checked with its own rule (common's jobsubmit).
         $jobsubmit_file = rtrim( common_dir_default( $wwwpath ), '/' ) . '/class/jobsubmit.php';
