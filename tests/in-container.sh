@@ -6,6 +6,7 @@
 # has no password, so the tests log in as it over the socket.
 set -u
 bash /repo/tests/upgrade_cluster_settings_test.sh || exit 1
+bash /repo/tests/env_script_lines_input_test.sh || exit 1
 BIN=$(ls /usr/libexec/mariadbd /usr/libexec/mysqld 2>/dev/null | head -1)
 INIT=$(command -v mariadb-install-db || command -v mysql_install_db)
 INIT_OPTS=""   # 10.4+ makes root's account socket-only unless told otherwise; 10.3 has no such option

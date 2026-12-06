@@ -2056,6 +2056,13 @@ function clusters_without_env_script_lines( $final_clusters ) {
     return $missing;
 }
 
+## A setting only the operator can give, so an open [input] (exit 3), not a failure.
+function report_clusters_without_env_script_lines( $final_clusters ) {
+    foreach ( clusters_without_env_script_lines( $final_clusters ) as $why ) {
+        report_input( $why, false );
+    }
+}
+
 ## ------------------------------------------------------------- 1. preflight
 
 ## An upgrade runs on an idle host, so every check below has to agree that
@@ -4215,10 +4222,7 @@ if ( $verify_all ) {
             report( 'ok', "every active cluster has what cluster_status.php needs to probe it" );
         }
 
-        ## A setting only the operator can give, so an open [input] (exit 3), not a failure.
-        foreach ( clusters_without_env_script_lines( $final_clusters ) as $why ) {
-            report_input( $why, false );
-        }
+        report_clusters_without_env_script_lines( $final_clusters );
 
         ## sbatch_directives the submission code refuses, checked with its own rule (common's jobsubmit).
         $jobsubmit_file = rtrim( common_dir_default( $wwwpath ), '/' ) . '/class/jobsubmit.php';
