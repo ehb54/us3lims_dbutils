@@ -4215,7 +4215,10 @@ if ( $verify_all ) {
             report( 'ok', "every active cluster has what cluster_status.php needs to probe it" );
         }
 
-        $refused = array_merge( $refused, clusters_without_env_script_lines( $final_clusters ) );
+        ## A setting only the operator can give, so an open [input] (exit 3), not a failure.
+        foreach ( clusters_without_env_script_lines( $final_clusters ) as $why ) {
+            report_input( $why, false );
+        }
 
         ## sbatch_directives the submission code refuses, checked with its own rule (common's jobsubmit).
         $jobsubmit_file = rtrim( common_dir_default( $wwwpath ), '/' ) . '/class/jobsubmit.php';
