@@ -282,9 +282,9 @@ $default_local_cluster = 'us3iab-node0';
 ## Set site logins, work directories and module commands in the deployed global_config.php.
 ## Keep national entries inactive until the site supplies its values. During conversion,
 ## uslims_upgrade.php preserves existing site values for fields marked TODO here.
-## To bring an entry online, enable its matching gridctl status probe and verify
-## that cluster_status.php has refreshed the cluster before selecting it.
-## Instance cluster_config.php selects which clusters may be used; loaders
+## This file alone defines a cluster, its status probe included: set 'active' => true to turn one on
+## and verify that cluster_status.php has refreshed the cluster before selecting it.
+## An instance's cluster_config.php only selects which clusters that instance may use; loaders
 ## fall back to ../cluster_config.php, then ../uslims3_newlims/cluster_config.php.
 ## The first existing file wins. A cluster must be active in both configurations.
 
@@ -300,6 +300,12 @@ $default_local_cluster = 'us3iab-node0';
 ##   ppn       int     task capacity per node
 ##   ppbj      int     tasks per base job
 ##   maxproc   int     maximum tasks per job
+##
+## Required for cluster_status.php to probe an active remote entry:
+##   status_script  string  path of gridctl's status/slurm on the cluster, absolute or relative to
+##                          the login's home. It is run there with 'queue' as its only argument,
+##                          over the entry's login and sshport. The host's own entry ('localhost'
+##                          => true) falls back to the local gridctl checkout's status/slurm.
 ##
 ## Optional connection and script settings:
 ##   login                string  SSH user@host, overriding us3@name
@@ -364,6 +370,7 @@ $cluster_details =
          ,'workdir'            => '/TODO'
          ,'sshport'            => 22
          ,'queue'              => 'shared'
+         ,'status_script'      => 'us3lims_gridctl/status/slurm'
          ,'maxtime'            => 5760
          ,'ppn'                => 32
          ,'ppbj'               => 32
@@ -378,6 +385,7 @@ $cluster_details =
          ,'workdir'            => '/TODO'
          ,'sshport'            => 22
          ,'queue'              => 'highmem'
+         ,'status_script'      => 'us3lims_gridctl/status/slurm'
          ,'maxtime'            => 1440
          ,'ppn'                => 32
          ,'ppbj'               => 32
@@ -393,6 +401,7 @@ $cluster_details =
          ,'workdir'            => '/TODO'
          ,'sshport'            => 22
          ,'queue'              => 'wholenode'
+         ,'status_script'      => 'us3lims_gridctl/status/slurm'
          ,'maxtime'            => 5760
          ,'ppn'                => 128
          ,'ppbj'               => 32
@@ -409,6 +418,7 @@ $cluster_details =
          ,'workdir'            => '/TODO'
          ,'sshport'            => 22
          ,'queue'              => 'highmem'
+         ,'status_script'      => 'us3lims_gridctl/status/slurm'
          ,'maxtime'            => 1440
          ,'ppn'                => 128
          ,'ppbj'               => 32
@@ -428,6 +438,7 @@ $cluster_details =
          ,'workdir'            => '/TODO'
          ,'sshport'            => 22
          ,'queue'              => 'RM-shared'
+         ,'status_script'      => 'us3lims_gridctl/status/slurm'
          ,'maxtime'            => 2880
          ,'ppn'                => 32
          ,'ppbj'               => 32
@@ -442,6 +453,7 @@ $cluster_details =
          ,'workdir'            => '/TODO'
          ,'sshport'            => 22
          ,'queue'              => 'RM'
+         ,'status_script'      => 'us3lims_gridctl/status/slurm'
          ,'maxtime'            => 2880
          ,'ppn'                => 128
          ,'ppbj'               => 32
@@ -459,6 +471,7 @@ $cluster_details =
          ,'workdir'            => '/TODO'
          ,'sshport'            => 22
          ,'queue'              => 'shared'
+         ,'status_script'      => 'us3lims_gridctl/status/slurm'
          ,'maxtime'            => 2880
          ,'ppn'                => 32
          ,'ppbj'               => 32
@@ -473,6 +486,7 @@ $cluster_details =
          ,'workdir'            => '/TODO'
          ,'sshport'            => 22
          ,'queue'              => 'large-shared'
+         ,'status_script'      => 'us3lims_gridctl/status/slurm'
          ,'maxtime'            => 2880
          ,'ppn'                => 32
          ,'ppbj'               => 32
@@ -488,6 +502,7 @@ $cluster_details =
          ,'workdir'            => '/TODO'
          ,'sshport'            => 22
          ,'queue'              => 'compute'
+         ,'status_script'      => 'us3lims_gridctl/status/slurm'
          ,'maxtime'            => 2880
          ,'ppn'                => 128
          ,'ppbj'               => 32
@@ -536,6 +551,7 @@ $cluster_details =
          ,'workdir'            => '/home/us3/lims/work/'
          ,'sshport'            => 22
          ,'queue'              => 'normal'
+         ,'status_script'      => '/home/us3/bin/status/slurm'
          ,'maxtime'            => 0
          ,'ppn'                => 8
          ,'ppbj'               => 8

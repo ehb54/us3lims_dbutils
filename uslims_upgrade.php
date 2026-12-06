@@ -1,6 +1,6 @@
 <?php
 
-# Convert an existing 4.2.0 LIMS host to the 4.3.0 Slurm submission contract.
+# Bring an existing LIMS host (4.2.0 or later) to the release's host contract (4.3.0: Slurm submission).
 #
 # Host configuration only. The stack code and the database schema are upgraded
 # separately; the code must already be in place, since step 2 reads gridctl's
@@ -61,7 +61,7 @@ upgraded separately, and the code must be upgraded first. README.md's "Upgrading
 gives the whole procedure, in this order:
 
     1. Let any dispatch request settle, then stop the web server and the gridctl services ("php services.php stop", while the
-       host's own 4.2.0 copy can still read its own listen-config.php), and comment out
+       host's installed copy can still read its own listen-config.php), and comment out
        the LIMS cron entries.
     2. Check each checkout for local changes: "php uslims_git_info.php". Record each checkout's
        commit, branch and local changes, and db_config.php, with README.md's command, which
