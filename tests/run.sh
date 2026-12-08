@@ -22,7 +22,7 @@ for p in "$@"; do
     fi
     $ENGINE run --rm ${RUN_OPTS:-} --security-opt label=disable -v "$PWD":/repo:ro $img bash /repo/tests/in-container.sh || rc=1
     $ENGINE run --rm ${RUN_OPTS:-} --security-opt label=disable --user root -v "$PWD":/repo:ro $img bash /repo/tests/upgrade_log_test.sh || rc=1
-    if [ "${EXTRACT:-1}" != 0 ]; then
+    if [[ "${EXTRACT:-1}" != 0 ]]; then
         $ENGINE run --rm ${RUN_OPTS:-} --security-opt label=disable -v "$PWD":/repo:ro $img bash /repo/tests/extract_test.sh || rc=1
     fi
 done

@@ -106,7 +106,7 @@ function build( $db, $sqldir ) {
 }
 function person( $db, $id, $email, $fname, $extra = [] ) {
    ins( $db, 'people', array_merge( [ 'personID' => $id, 'personGUID' => guid(), 'fname' => $fname, 'lname' => 'Test',
-      'email' => $email, 'password' => md5( "pw-$email" ), 'activated' => 1, 'userlevel' => 2, 'address' => "1 $fname Street",
+      'email' => $email, 'password' => bin2hex( random_bytes( 16 ) ), 'activated' => 1, 'userlevel' => 2, 'address' => "1 $fname Street",
       'phone' => '555', 'userNamePAM' => $email, 'gmpReviewerRole' => 'NONE', 'clusterAuthorizations' => 'c1', 'organization' => 'Org' ], $extra ) );
 }
 ## what newinst's setup_DB adds to a new instance
@@ -355,6 +355,10 @@ function scenario( $name, $sqldir ) {
    list( $rc, $out ) = tool( "--export --db $src $who" );
    check( $rc !== 0 && strpos( $out, "column experiment.fooID" ) !== false, "export refuses an ID column it does not know" );
    q( "ALTER TABLE `$src`.experiment DROP COLUMN fooID" );
+   q( "ALTER TABLE `$src`.lab ADD COLUMN `odd-name` INT NULL" );
+   list( $rc, $out ) = tool( "--export --db $src $who --plan" );
+   check( $rc !== 0 && strpos( $out, "will not put into SQL: odd-name" ) !== false, "export refuses a name that is not a plain identifier" );
+   q( "ALTER TABLE `$src`.lab DROP COLUMN `odd-name`" );
    q( "UPDATE `$src`.HPCAnalysisResult SET queueStatus = 'running' WHERE HPCAnalysisResultID = 630" );
    list( $rc, $out ) = tool( "--export --db $src $who --plan" );
    check( $rc === 0 && strpos( $out, 'running: 1 (600)' ) !== false, "a result left 'running' with no job anywhere is only noted" );
@@ -414,7 +418,7 @@ function scenario( $name, $sqldir ) {
    check( checksums( $tgt ) === $tbefore, "the refused import changed nothing" );
    list( $rc, $out ) = tool( "--import $tar --db $tgt" );
    check( $rc !== 0 && strpos( $out, 'exists: an import is running or one failed' ) !== false, "import refuses while a staging database is left" );
-   list( $rc, $out ) = tool( "--drop-staging" );
+   list( $rc ) = tool( "--drop-staging" );
    check( $rc === 0 && !in_array( '_dbutils_extract_staging', col( "SHOW DATABASES" ), true ), "--drop-staging removes it" );
 
    ## the import, with root's defaults file named rather than in the current directory

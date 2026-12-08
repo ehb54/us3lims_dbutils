@@ -568,9 +568,19 @@ function extract_quote_list( $h, array $vals ) {
    return implode( ',', $q );
 }
 
+## Table and column names go into SQL as identifiers; one that is not a plain identifier stops the tool.
+function extract_identifiers_or_die( $db, array $names ) {
+   $bad = array_filter( $names, function ( $n ) { return !is_sql_identifier( $n ); } );
+   if ( count( $bad ) ) {
+      error_exit( "$db has table or column names this tool will not put into SQL: " . implode( ', ', array_unique( $bad ) ) );
+   }
+}
+
 function extract_tables( $h, $db ) {
-   return extract_col( $h, "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA='"
-                           . mysqli_real_escape_string( $h, $db ) . "' AND TABLE_TYPE='BASE TABLE' ORDER BY TABLE_NAME" );
+   $tables = extract_col( $h, "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA='"
+                              . mysqli_real_escape_string( $h, $db ) . "' AND TABLE_TYPE='BASE TABLE' ORDER BY TABLE_NAME" );
+   extract_identifiers_or_die( $db, $tables );
+   return $tables;
 }
 
 ## [ table => [ column => [ 'type' => DATA_TYPE, 'ctype' => COLUMN_TYPE ] ] ], columns in table order.
@@ -578,10 +588,14 @@ function extract_columns( $h, $db ) {
    $res = extract_q( $h, "SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE, COLUMN_TYPE FROM information_schema.COLUMNS"
                          . " WHERE TABLE_SCHEMA='" . mysqli_real_escape_string( $h, $db ) . "' ORDER BY TABLE_NAME, ORDINAL_POSITION" );
    $out = [];
+   $names = [];
    while ( $row = mysqli_fetch_row( $res ) ) {
       $out[ $row[ 0 ] ][ $row[ 1 ] ] = [ 'type' => strtolower( $row[ 2 ] ), 'ctype' => $row[ 3 ] ];
+      $names[] = $row[ 0 ];
+      $names[] = $row[ 1 ];
    }
    mysqli_free_result( $res );
+   extract_identifiers_or_die( $db, $names );
    return $out;
 }
 
@@ -871,7 +885,9 @@ function extract_write_table( $h, $db, $t, $selcol, array $ids, array $cols, $ou
    extract_fwrite( $out, "--\n-- Dumping data for table `$t`\n--\n" );
    $n = 0;
    foreach ( array_chunk( $ids, EXTRACT_CHUNK ) as $chunk ) {
-      $res = mysqli_query( $h, "SELECT " . implode( ',', $exprs ) . " FROM `$db`.`$t` WHERE `$selcol` IN ("
+      ## identifiers: $db checked by the caller, the rest from the map or extract_columns(), which
+      ## refuses any name that is not a plain identifier; values: escaped by extract_quote_list()
+      $res = mysqli_query( $h, "SELECT " . implode( ',', $exprs ) . " FROM `$db`.`$t` WHERE `$selcol` IN (" // NOSONAR see above
                                . extract_quote_list( $h, $chunk ) . ")", MYSQLI_USE_RESULT );
       if ( $res === false ) {
          error_exit( "reading $db.$t failed: " . mysqli_error( $h ) );

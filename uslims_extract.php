@@ -41,7 +41,7 @@ mysql client: my.cnf in the current directory, or --mycnf.
 __EOD;
 
 require "utility.php";
-require "extract_lib.php";
+require_once "extract_lib.php";
 
 ## a row is held whole while it is written (a multi-wavelength raw data blob can be large)
 ini_set( 'memory_limit', '2G' );
@@ -577,7 +577,7 @@ function extract_import( $h, $target, $package, array $map, $plan_only, $myconf 
    }
 
    $plan = extract_key_plan( $h, $target, $staging, $map, $stables );
-   extract_print_plan( $h, $target, $staging, $map, $plan, $stables, $manifest );
+   extract_print_plan( $target, $map, $plan, $stables, $manifest );
    if ( count( $plan[ 'errors' ] ) ) {
       extract_q( $h, "DROP DATABASE `$staging`" );
       error_exit( implode( "\n", $plan[ 'errors' ] ) . "\nNothing was changed" );
@@ -662,7 +662,7 @@ function extract_import( $h, $target, $package, array $map, $plan_only, $myconf 
    run_cmd( "rm -r " . escapeshellarg( $work ) );
 }
 
-function extract_print_plan( $h, $target, $staging, array $map, array $plan, array $stables, array $manifest ) {
+function extract_print_plan( $target, array $map, array $plan, array $stables, array $manifest ) {
    echoline();
    foreach ( $plan[ 'match' ] as $t => $pairs ) {
       foreach ( $pairs as $iid => $tid ) {
