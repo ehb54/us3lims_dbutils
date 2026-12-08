@@ -393,6 +393,22 @@ the new release. Run it the way "Upgrading a host" says, from the same root logi
   - step 9 also loads the release's stored procedures (us3_procedures.sql) into each instance whose procedures are not this release's, with the instance's own account; _dbutils_procedures_checksum() in the instance records the release's checksum and a fingerprint of the routines as loaded, so a later change to them (a rollback) is reloaded
   - migrate_people_audit_utc.php runs the migration by itself, with none of uslims_upgrade.php's or stage2's other machinery: for a host already upgraded in-place before step 9 existed, or to fix one dbinstance by hand
 
+### extract (uslims_extract.php)
+  - use: copy chosen people's data from one dbinstance into a newly created one (a group getting its own instance, or an archive); the source stays as it is and in use
+  - on the server of the source dbinstance
+    - ```php uslims_extract.php --export --db uslims3_SRC --person email [--person email ...] --plan```
+      - lists what would go, the people named in that data, and other people's experiments it needs
+    - the same without --plan writes ```extract-uslims3_SRC-<time>.tar``` (mode 600: it holds password hashes)
+  - on the server of the target
+    - create the target with newinst as usual, and use nothing in it yet
+    - ```php uslims_extract.php --import extract-uslims3_SRC-<time>.tar --db uslims3_NEW --plan```, then without --plan; --mycnf names root's defaults file for the mysql client if it is not my.cnf in the current directory
+    - for people who log in with PAM: ```php uslims_permissions.php --user name --add-db uslims3_NEW``` (the import names them)
+  - what goes: the chosen people's experiments with everything recorded for them (raw and edited data, models, noise, reports, HPC analyses including those others ran), their projects, solutions, buffers, analytes, models, protocols, reports, images, GMP runs, permits, reference scans and people_audit rows, plus every row those need (labs, instruments, rotors, calibrations, other people's buffers and models, other people named in them); people named but not chosen come without password, address or login; instruments' Optima host and login are blanked unless --keep-optima-login
+  - every row keeps its ID: IDs are stored in many places no foreign key names (protocol and analysis-profile xml, autoflow and GMP e-sign json, HPC request xml), so the import moves the rows the new instance already has out of the way instead; a person already there (same email) and seed rows (same GUID or fixed ID) are taken as the same row, keeping the target's content (its logins, its lab 1 name)
+  - extract_lib.php holds the table map (every table, its key, owner links and every column naming another row); the export refuses a dbinstance with a table or ID/GUID column the map does not know, and while an analysis of the chosen data is in flight (a gfac.analysis row or an unsettled dispatch request, as the upgrade's idle check counts; a result left queued or running with neither is listed and copied as it is); the import refuses a target with anything beyond what a new instance holds, or with triggers
+  - older sources: the import checks the package against the target's schema first, as dbmigrate does, loads it into a staging database, converts people_audit to UTC from the zone recorded at export, and sets a missing people.userNamePAM from email; a value the target refuses (an enum value it dropped, or invalid json from MariaDB 10.3, which does not check json columns, going to 10.4+, which does) stops the load in staging, before the target is touched; the whole import is one transaction, committed only when the row counts match and every reference resolves (references that already named nothing in the source are listed at export and allowed)
+  - todo: job output files in the instance's data directory; choosing experiments instead of people; importing into a populated dbinstance (needs renumbering, with every embedded ID rewritten)
+
 ## Tests
 
 `tests/run.sh` runs regression tests in throwaway containers (docker or podman), on OL8 with MariaDB 10.3 and PHP 7.4 and on OL10 with MariaDB 10.11 and PHP 8.3. They never touch a real server. See `tests/README.md`.
