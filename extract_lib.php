@@ -1080,6 +1080,80 @@ function extract_key_plan( $h, $target, $staging, array $map, array $staging_tab
    return $plan;
 }
 
+## The plan of an --add import: per table, how many package rows the target already has and how
+## many are new, and why it cannot be done. A row the target has under the same key must be the
+## same row: for people, lab 1 and the seed rows (whose target content is kept) the same person
+## or thing; for every other table identical in every column. A difference means the source
+## changed the row since the target got it, or a row of the target's own has the key.
+function extract_add_plan( $h, $target, $staging, array $map, array $stables, array $tcols, array $chosen ) {
+   $plan = [ 'existing' => [], 'new' => [], 'errors' => [] ];
+   ## the target has had this source's data: the chosen people are there with the same ID and GUID
+   foreach ( $chosen as $p ) {
+      $p = (int) $p;
+      $s = extract_col( $h, "SELECT personGUID FROM `$staging`.people WHERE personID = $p" );
+      $t = extract_col( $h, "SELECT personGUID FROM `$target`.people WHERE personID = $p" );
+      if ( !count( $t ) || !count( $s ) || $s[ 0 ] !== $t[ 0 ] ) {
+         $plan[ 'errors' ][] = "person $p is not in $target as in the package; --add is for a target an import of the same people filled";
+      }
+   }
+   $keep_target = [ 'people', 'lab', 'abstractChannel', 'abstractRotor', 'abstractCenterpiece', 'bufferComponent', 'rotor', 'rotorCalibration' ];
+   foreach ( $stables as $t ) {
+      $cols = array_keys( $tcols[ $t ] );
+      $same = implode( ' AND ', array_map( function ( $c ) { return "s.`$c` <=> x.`$c`"; }, $cols ) );
+      $total = (int) extract_col( $h, "SELECT COUNT(*) FROM `$staging`.`$t`" )[ 0 ];
+      $key = isset( $map[ $t ][ 'key' ] ) ? $map[ $t ][ 'key' ] : null;
+      if ( !$key ) {
+         $new = (int) extract_col( $h, "SELECT COUNT(*) FROM `$staging`.`$t` s WHERE NOT EXISTS ( SELECT 1 FROM `$target`.`$t` x WHERE $same )" )[ 0 ];
+         $plan[ 'new' ][ $t ] = $new;
+         $plan[ 'existing' ][ $t ] = $total - $new;
+         continue;
+      }
+      $join = "FROM `$staging`.`$t` s JOIN `$target`.`$t` x ON x.`$key` = s.`$key`";
+      $existing = (int) extract_col( $h, "SELECT COUNT(*) $join" )[ 0 ];
+      $plan[ 'existing' ][ $t ] = $existing;
+      $plan[ 'new' ][ $t ] = $total - $existing;
+      if ( !$existing ) {
+         continue;
+      }
+      if ( in_array( $t, $keep_target, true ) || $t === 'editedData' ) {
+         $how = isset( $map[ $t ][ 'match' ] ) ? $map[ $t ][ 'match' ] : null;
+         if ( $how === 'email' ) {
+            $cond = "NOT ( LOWER(s.email) <=> LOWER(x.email) )";
+         } elseif ( !empty( $map[ $t ][ 'guid' ] ) ) {
+            $cond = "NOT ( s.`{$map[$t]['guid']}` <=> x.`{$map[$t]['guid']}` )";
+         } else {
+            $cond = "NOT ( s.description <=> x.description )";
+         }
+         ## editedData: only the unassigned placeholder keeps the target's content
+         if ( $t === 'editedData' ) {
+            $cond = "( s.editedDataID = 1 AND $cond ) OR ( s.editedDataID <> 1 AND NOT ( $same ) )";
+         }
+      } else {
+         $cond = "NOT ( $same )";
+      }
+      $diff = extract_col( $h, "SELECT s.`$key` $join WHERE $cond ORDER BY 1 LIMIT 20" );
+      if ( count( $diff ) ) {
+         $n = (int) extract_col( $h, "SELECT COUNT(*) $join WHERE $cond" )[ 0 ];
+         $plan[ 'errors' ][] = "$t: $n row(s) under the same ID differ between the package and $target (changed in the source since,"
+                               . " or the target's own): " . implode( ',', $diff ) . ( $n > 20 ? ',...' : '' );
+      }
+   }
+   return $plan;
+}
+
+## INSERT for an --add import: the package rows of $t the target lacks.
+function extract_add_insert_sql( $target, $staging, $t, $key, array $cols ) {
+   $list = '`' . implode( '`,`', $cols ) . '`';
+   $slist = 's.`' . implode( '`,s.`', $cols ) . '`';
+   if ( $key ) {
+      return "INSERT INTO `$target`.`$t` ($list) SELECT $slist FROM `$staging`.`$t` s"
+           . " LEFT JOIN `$target`.`$t` x ON x.`$key` = s.`$key` WHERE x.`$key` IS NULL";
+   }
+   $same = implode( ' AND ', array_map( function ( $c ) { return "s.`$c` <=> x.`$c`"; }, $cols ) );
+   return "INSERT INTO `$target`.`$t` ($list) SELECT $slist FROM `$staging`.`$t` s"
+        . " WHERE NOT EXISTS ( SELECT 1 FROM `$target`.`$t` x WHERE $same )";
+}
+
 ## Applies $plan's moves to $target: each moving row's key, then every reference to it.
 function extract_apply_moves( $h, $target, array $map, array $plan, array $target_columns ) {
    foreach ( $plan[ 'move' ] as $t => $moves ) {

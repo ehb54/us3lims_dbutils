@@ -21,6 +21,9 @@ Import, on the host of the target instance (made by newinst and not yet used):
 --db dbname            : the target instance database
 --plan                 : say what would change; change nothing
 --mycnf file           : the root defaults file for the mysql client (default: my.cnf here)
+--add                  : into a target an earlier import of the same people filled: add the
+                         rows it lacks, with their IDs; rows it has must be the same (people,
+                         lab 1 and seed rows keep the target's content); nothing moves
 --drop-staging         : only remove the staging database a failed import left, and exit
 
 --help                 : print this information and exit
@@ -57,6 +60,7 @@ $persons    = [];
 $plan_only  = false;
 $keep_optima = false;
 $drop_staging = false;
+$add        = false;
 $mycnf      = '';
 $debug      = 0;
 
@@ -103,6 +107,11 @@ while ( count( $u_argv ) && substr( $u_argv[ 0 ], 0, 1 ) == "-" ) {
          $plan_only = true;
          break;
       }
+      case "--add": {
+         array_shift( $u_argv );
+         $add = true;
+         break;
+      }
       case "--keep-optima-login": {
          array_shift( $u_argv );
          $keep_optima = true;
@@ -140,8 +149,8 @@ if ( $export && !count( $persons ) ) {
 if ( !$export && ( count( $persons ) || $keep_optima ) ) {
    error_exit( "ERROR: --person and --keep-optima-login are export options" );
 }
-if ( strlen( $mycnf ) && !strlen( $import ) ) {
-   error_exit( "ERROR: --mycnf is an import option" );
+if ( ( strlen( $mycnf ) || $add ) && !strlen( $import ) ) {
+   error_exit( "ERROR: --mycnf and --add are import options" );
 }
 
 $config_file = "db_config.php";
@@ -171,7 +180,7 @@ $map = extract_map();
 if ( $export ) {
    extract_export( $h, $db, $persons, $map, $plan_only, $keep_optima );
 } else {
-   extract_import( $h, $db, $import, $map, $plan_only, strlen( $mycnf ) ? $mycnf : "my.cnf" );
+   extract_import( $h, $db, $import, $map, $plan_only, strlen( $mycnf ) ? $mycnf : "my.cnf", $add );
 }
 exit;
 
@@ -487,7 +496,7 @@ function extract_tool_version() {
 
 ## ---------------------------------------------------------------- import
 
-function extract_import( $h, $target, $package, array $map, $plan_only, $myconf ) {
+function extract_import( $h, $target, $package, array $map, $plan_only, $myconf, $add ) {
    $staging = EXTRACT_STAGING_DB;
    if ( !file_exists( $myconf ) ) {
       error_exit( "$myconf does not exist: give root's defaults file with --mycnf, or create my.cnf in the current directory with:\n"
@@ -516,7 +525,8 @@ function extract_import( $h, $target, $package, array $map, $plan_only, $myconf 
    if ( !is_array( $manifest ) || !isset( $manifest[ 'format' ] ) || $manifest[ 'format' ] !== EXTRACT_FORMAT ) {
       error_exit( "$package: unknown package format" );
    }
-   headerline( "Import of {$manifest['source']['db']} ({$manifest['created_utc']}, " . array_sum( $manifest[ 'counts' ] ) . " rows) into $target" );
+   headerline( ( $add ? "Added import" : "Import" ) . " of {$manifest['source']['db']} ({$manifest['created_utc']}, "
+               . array_sum( $manifest[ 'counts' ] ) . " rows) into $target" );
 
    ## the target: a newly created instance this tool understands, without triggers
    $tcols = extract_columns( $h, $target );
@@ -524,8 +534,8 @@ function extract_import( $h, $target, $package, array $map, $plan_only, $myconf 
    foreach ( extract_map_gaps( $map, $tcols ) as $g ) {
       $errors[] = "$target has $g, which this tool does not know";
    }
-   foreach ( extract_target_not_fresh( $h, $target, $map ) as $t => $why ) {
-      $errors[] = "$target.$t: $why; the target must be a newly created instance";
+   foreach ( $add ? [] : extract_target_not_fresh( $h, $target, $map ) as $t => $why ) {
+      $errors[] = "$target.$t: $why; the target must be a newly created instance (or, after an import of the same people, use --add)";
    }
    foreach ( extract_col( $h, "SELECT CONCAT( EVENT_OBJECT_TABLE, '.', TRIGGER_NAME ) FROM information_schema.TRIGGERS WHERE EVENT_OBJECT_SCHEMA = '"
                               . mysqli_real_escape_string( $h, $target ) . "'" ) as $tr ) {
@@ -576,8 +586,13 @@ function extract_import( $h, $target, $package, array $map, $plan_only, $myconf 
       }
    }
 
-   $plan = extract_key_plan( $h, $target, $staging, $map, $stables );
-   extract_print_plan( $target, $map, $plan, $stables, $manifest );
+   if ( $add ) {
+      $plan = extract_add_plan( $h, $target, $staging, $map, $stables, $tcols, $manifest[ 'chosen' ] );
+      extract_print_add_plan( $target, $plan, $stables );
+   } else {
+      $plan = extract_key_plan( $h, $target, $staging, $map, $stables );
+      extract_print_plan( $target, $map, $plan, $stables, $manifest );
+   }
    if ( count( $plan[ 'errors' ] ) ) {
       extract_q( $h, "DROP DATABASE `$staging`" );
       error_exit( implode( "\n", $plan[ 'errors' ] ) . "\nNothing was changed" );
@@ -599,19 +614,29 @@ function extract_import( $h, $target, $package, array $map, $plan_only, $myconf 
    foreach ( $stables as $t ) {
       $before[ $t ] = (int) extract_col( $h, "SELECT COUNT(*) FROM `$target`.`$t`" )[ 0 ];
    }
-   extract_apply_moves( $h, $target, $map, $plan, $tcols );
+   if ( !$add ) {
+      extract_apply_moves( $h, $target, $map, $plan, $tcols );
+   }
    $inserted = [];
    foreach ( $stables as $t ) {
       $cols = '`' . implode( '`,`', array_keys( $tcols[ $t ] ) ) . '`';
-      $where = '';
       $key = isset( $map[ $t ][ 'key' ] ) ? $map[ $t ][ 'key' ] : null;
-      if ( $key && !empty( $plan[ 'match' ][ $t ] ) ) {
-         $where = " WHERE `$key` NOT IN (" . extract_quote_list( $h, array_keys( $plan[ 'match' ][ $t ] ) ) . ")";
+      if ( $add ) {
+         extract_q( $h, extract_add_insert_sql( $target, $staging, $t, $key, array_keys( $tcols[ $t ] ) ) );
+      } else {
+         $where = '';
+         if ( $key && !empty( $plan[ 'match' ][ $t ] ) ) {
+            $where = " WHERE `$key` NOT IN (" . extract_quote_list( $h, array_keys( $plan[ 'match' ][ $t ] ) ) . ")";
+         }
+         extract_q( $h, "INSERT INTO `$target`.`$t` ($cols) SELECT $cols FROM `$staging`.`$t`$where" );
       }
-      extract_q( $h, "INSERT INTO `$target`.`$t` ($cols) SELECT $cols FROM `$staging`.`$t`$where" );
       $inserted[ $t ] = mysqli_affected_rows( $h );
       $after = (int) extract_col( $h, "SELECT COUNT(*) FROM `$target`.`$t`" )[ 0 ];
-      $expect = $before[ $t ] + (int) $manifest[ 'counts' ][ $t ] - ( isset( $plan[ 'match' ][ $t ] ) ? count( $plan[ 'match' ][ $t ] ) : 0 );
+      if ( $add ) {
+         $expect = $before[ $t ] + $plan[ 'new' ][ $t ];
+      } else {
+         $expect = $before[ $t ] + (int) $manifest[ 'counts' ][ $t ] - ( isset( $plan[ 'match' ][ $t ] ) ? count( $plan[ 'match' ][ $t ] ) : 0 );
+      }
       if ( $after !== $expect || $inserted[ $t ] !== $after - $before[ $t ] ) {
          extract_q( $h, "ROLLBACK" );
          error_exit( "$t: $after rows after the import, expected $expect; rolled back, nothing changed; $staging is left for a look" );
@@ -650,7 +675,7 @@ function extract_import( $h, $target, $package, array $map, $plan_only, $myconf 
    extract_q( $h, "DROP DATABASE `$staging`" );
 
    echoline();
-   echo "imported " . array_sum( $inserted ) . " rows into $target\n";
+   echo ( $add ? "added " : "imported " ) . array_sum( $inserted ) . " rows into $target\n";
    $pam = extract_col( $h, "SELECT userNamePAM FROM `$target`.people WHERE authenticatePAM = 1 AND personID IN ("
                            . extract_quote_list( $h, $manifest[ 'chosen' ] ) . ")" );
    if ( count( $pam ) ) {
@@ -660,6 +685,15 @@ function extract_import( $h, $target, $package, array $map, $plan_only, $myconf 
       }
    }
    run_cmd( "rm -r " . escapeshellarg( $work ) );
+}
+
+function extract_print_add_plan( $target, array $plan, array $stables ) {
+   echoline();
+   foreach ( $stables as $t ) {
+      printf( "%-32s %7d already in $target, %7d new\n", $t, $plan[ 'existing' ][ $t ], $plan[ 'new' ][ $t ] );
+   }
+   echoline();
+   echo "new rows in all: " . array_sum( $plan[ 'new' ] ) . "\n";
 }
 
 function extract_print_plan( $target, array $map, array $plan, array $stables, array $manifest ) {

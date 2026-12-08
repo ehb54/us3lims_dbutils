@@ -421,6 +421,10 @@ function scenario( $name, $sqldir ) {
    list( $rc ) = tool( "--drop-staging" );
    check( $rc === 0 && !in_array( '_dbutils_extract_staging', col( "SHOW DATABASES" ), true ), "--drop-staging removes it" );
 
+   list( $rc, $out ) = tool( "--import $tar --db $tgt --add --plan" );
+   check( $rc !== 0 && strpos( $out, 'is not in' ) !== false && checksums( $tgt ) === $tbefore,
+          "--add refuses a target no import of these people filled" );
+
    ## the import, with root's defaults file named rather than in the current directory
    list( $rc, $out ) = tool( "--import $tar --db $tgt --mycnf /nonexistent/my.cnf" );
    check( $rc !== 0 && strpos( $out, '/nonexistent/my.cnf does not exist' ) !== false, "import names a missing --mycnf" );
@@ -558,6 +562,84 @@ function scenario( $name, $sqldir ) {
    list( $rc, $out ) = tool( "--import $tar --db $tgt" );
    check( $rc !== 0 && strpos( $out, 'must be a newly created instance' ) !== false && checksums( $tgt ) === $tafter,
           "a second import is refused and changes nothing" );
+
+   ## --add: the chosen people go on working in the source; the target has a change of its own
+   q( "UPDATE `$tgt`.people SET password = 'reset-in-target' WHERE personID = 3" );
+   ## 20: the first import moved the target's own person to 9, the next ID above the package
+   person( $src, 20, 'frank@lab.test', 'Frank' );
+   ins( $src, 'experiment', [ 'experimentID' => 16, 'runID' => 'run16', 'labID' => 2, 'instrumentID' => 2, 'operatorID' => 3, 'rotorID' => 4,
+      'rotorCalibrationID' => 4, 'experimentGUID' => guid(), 'type' => 'velocity', 'dateBegin' => '2026-02-02 02:02:02', 'label' => 'exp 16' ] );
+   ins( $src, 'experimentPerson', [ 'experimentID' => 16, 'personID' => 3 ] );
+   ins( $src, 'solution', [ 'solutionID' => 802, 'solutionGUID' => guid(), 'description' => 'alice solution 2' ] );
+   ins( $src, 'solutionPerson', [ 'solutionID' => 802, 'personID' => 3 ] );
+   ins( $src, 'solutionBuffer', [ 'solutionID' => 802, 'bufferID' => 810 ] );
+   ins( $src, 'rawData', [ 'rawDataID' => 109, 'rawDataGUID' => guid(), 'label' => 'raw 109', 'filename' => 'run.109.auc', 'data' => $GLOBALS[ 'BLOB' ] . 'new',
+      'experimentID' => 16, 'solutionID' => 802, 'channelID' => 3 ] );
+   ins( $src, 'editedData', [ 'editedDataID' => 209, 'rawDataID' => 109, 'editGUID' => guid(), 'label' => 'edit 209', 'data' => '<edit>209</edit>', 'filename' => 'run.209.xml' ] );
+   $mg = guid();
+   ins( $src, 'model', [ 'modelID' => 304, 'editedDataID' => 209, 'modelGUID' => $mg, 'description' => 'model 304', 'xml' => '<model/>', 'variance' => 0.5 ] );
+   ins( $src, 'modelPerson', [ 'modelID' => 304, 'personID' => 20 ] );
+   ins( $src, 'noise', [ 'noiseID' => 402, 'noiseGUID' => guid(), 'editedDataID' => 209, 'modelID' => 304, 'modelGUID' => $mg, 'noiseType' => 'ti_noise', 'xml' => '<n/>' ] );
+   $inv = one( "SELECT personGUID FROM `$src`.people WHERE personID = 3" );
+   ins( $src, 'HPCAnalysisRequest', [ 'HPCAnalysisRequestID' => 602, 'HPCAnalysisRequestGUID' => guid(), 'investigatorGUID' => $inv, 'submitterGUID' => $inv,
+      'email' => 'x@lab.test', 'experimentID' => 16, 'clusterName' => 'c', 'method' => '2DSA', 'requestXMLFile' => '<US_JobSubmit/>' ] );
+   ins( $src, 'HPCAnalysisResult', [ 'HPCAnalysisResultID' => 632, 'HPCAnalysisRequestID' => 602, 'queueStatus' => 'completed', 'gfacID' => 'g602' ] );
+   ins( $src, 'HPCAnalysisResultData', [ 'HPCAnalysisResultDataID' => 642, 'HPCAnalysisResultID' => 632, 'HPCAnalysisResultType' => 'model', 'resultID' => 304 ] );
+   sh( "rm -f $DBU/extract-*.tar" );
+   list( $rc, $out ) = tool( "--export --db $src $who" );
+   $tars = glob( "$DBU/extract-$src-*.tar" );
+   if ( !check( $rc === 0 && count( $tars ) === 1, "a second export, with the new work" ) ) {
+      return;
+   }
+   $tar2 = $tars[ 0 ];
+   rename( $tar2, "$D/second.tar" );
+   $tar2 = "$D/second.tar";
+   $tnow = checksums( $tgt );
+   ## a row of the target's own under an ID the package needs
+   ins( $tgt, 'experiment', [ 'experimentID' => 16, 'runID' => 'mine', 'labID' => 1, 'instrumentID' => 1, 'experimentGUID' => guid(), 'type' => 'velocity',
+      'dateBegin' => '2026-03-03 03:03:03' ] );
+   $tmine = checksums( $tgt );
+   list( $rc, $out ) = tool( "--import $tar2 --db $tgt --add" );
+   check( $rc !== 0 && strpos( $out, 'experiment: 1 row(s) under the same ID differ' ) !== false && checksums( $tgt ) === $tmine,
+          "--add refuses when a row of the target's own has an ID the package needs" );
+   q( "DELETE FROM `$tgt`.experiment WHERE experimentID = 16" );
+   ## a row changed in the source since the target got it
+   $lu = one( "SELECT lastUpdated FROM `$src`.rawData WHERE rawDataID = 100" );
+   q( "UPDATE `$src`.rawData SET label = 'relabelled' WHERE rawDataID = 100" );
+   sh( "rm -f $DBU/extract-*.tar" );
+   list( $rc, $out ) = tool( "--export --db $src $who" );
+   $tar3 = glob( "$DBU/extract-$src-*.tar" )[ 0 ];
+   list( $rc, $out ) = tool( "--import $tar3 --db $tgt --add" );
+   check( $rc !== 0 && strpos( $out, 'rawData: 1 row(s) under the same ID differ' ) !== false && checksums( $tgt ) === $tnow,
+          "--add refuses a row the source changed since" );
+   q( "UPDATE `$src`.rawData SET label = 'raw 100', lastUpdated = " . ( $lu === null ? "NULL" : "'$lu'" ) . " WHERE rawDataID = 100" );
+   sh( "rm -f $tar3" );
+   list( $rc, $out ) = tool( "--import $tar2 --db $tgt --add --plan" );
+   check( $rc === 0 && checksums( $tgt ) === $tnow && strpos( $out, 'experiment' ) !== false && preg_match( '/experiment\s+\d+ already in \S+,\s+1 new/', $out ),
+          "--add --plan counts the new rows and changes nothing" );
+   list( $rc, $out ) = tool( "--import $tar2 --db $tgt --add --mycnf $D/conf/root.cnf" );
+   if ( !check( $rc === 0, "--add succeeds" ) ) {
+      return;
+   }
+   same_rows( $src, $tgt, 'experiment', 'experimentID', [ 16 ] );
+   same_links( $src, $tgt, 'experimentPerson', 'experimentID', [ 16 ] );
+   same_rows( $src, $tgt, 'rawData', 'rawDataID', [ 109 ] );
+   same_rows( $src, $tgt, 'editedData', 'editedDataID', [ 209 ] );
+   same_rows( $src, $tgt, 'model', 'modelID', [ 304 ] );
+   same_links( $src, $tgt, 'modelPerson', 'modelID', [ 304 ] );
+   same_rows( $src, $tgt, 'noise', 'noiseID', [ 402 ] );
+   same_rows( $src, $tgt, 'solution', 'solutionID', [ 802 ] );
+   same_links( $src, $tgt, 'solutionBuffer', 'solutionID', [ 802 ] );
+   same_rows( $src, $tgt, 'HPCAnalysisRequest', 'HPCAnalysisRequestID', [ 602 ] );
+   same_rows( $src, $tgt, 'HPCAnalysisResult', 'HPCAnalysisResultID', [ 632 ] );
+   same_rows( $src, $tgt, 'HPCAnalysisResultData', 'HPCAnalysisResultDataID', [ 642 ] );
+   check( one( "SELECT CONCAT( password, '/', activated ) FROM `$tgt`.people WHERE personID = 20" ) === '/0', "a newly named person came without login" );
+   check( one( "SELECT password FROM `$tgt`.people WHERE personID = 3" ) === 'reset-in-target', "the target's own change to a person is kept" );
+   check( (int) one( "SELECT COUNT(*) FROM `$tgt`.experiment" ) === 6, "6 experiments in the target" );
+   same_rows( $src, $tgt, 'rawData', 'rawDataID', [ 100, 101, 103, 104, 108 ] );
+   $tadd = checksums( $tgt );
+   list( $rc, $out ) = tool( "--import $tar2 --db $tgt --add" );
+   check( $rc === 0 && strpos( $out, 'added 0 rows' ) !== false && checksums( $tgt ) === $tadd, "a second --add of the same package adds nothing" );
 }
 
 list( $rc, $out ) = tool( "" );
