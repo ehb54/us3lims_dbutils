@@ -150,7 +150,7 @@ $use_config_file does not exist
 
 to fix:
 
-cp ${config_file}.template $use_config_file
+cp {$config_file}.template $use_config_file
 and edit with appropriate values
 ")
         ;
@@ -620,10 +620,9 @@ __EOD;
     }
 }
 
-if ( get_yn_answer( "Restart uslims services?" ) ) {
-    echoline();
-    echo run_cmd( "cd $us3bin && php services.php restart" );
-}
+## The gridctl services pick up the rewritten listen-config.php on a restart through the us3-listen
+## unit, which every LIMS host has: root's to run, listed below (ultrascan-tickets#1406). This used
+## to run services.php restart itself as us3, which leaves the oneshot unit's state behind.
 
 echoline( '=' );
 $sudocmds = trim( $sudocmds );
@@ -639,6 +638,7 @@ $sudocmds
 
 $sudocmdspost
 service httpd restart
+systemctl restart us3-listen
 ";
 echoline( '-' );
 
