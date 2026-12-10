@@ -420,6 +420,13 @@ function scenario( $name, $sqldir ) {
    check( $rc !== 0 && strpos( $out, 'exists: an import is running or one failed' ) !== false, "import refuses while a staging database is left" );
    list( $rc ) = tool( "--drop-staging" );
    check( $rc === 0 && !in_array( '_dbutils_extract_staging', col( "SHOW DATABASES" ), true ), "--drop-staging removes it" );
+   ## a manifest naming a table its data does not hold, whatever the name
+   $m[ 'counts' ][ 'lab`; x' ] = 1;
+   file_put_contents( "$pd/manifest.json", json_encode( $m ) );
+   sh( "cd $tw && rm -f tampered.tar && tar cf tampered.tar " . basename( $pd ) );
+   list( $rc, $out ) = tool( "--import $tw/tampered.tar --db $tgt --plan" );
+   check( $rc !== 0 && strpos( $out, "are not the tables its data holds" ) !== false && checksums( $tgt ) === $tbefore,
+          "import refuses a manifest whose tables are not the data's" );
 
    list( $rc, $out ) = tool( "--import $tar --db $tgt --add --plan" );
    check( $rc !== 0 && strpos( $out, 'is not in' ) !== false && checksums( $tgt ) === $tbefore,

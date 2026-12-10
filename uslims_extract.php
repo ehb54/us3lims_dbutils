@@ -39,7 +39,8 @@ named but not chosen come without a password, address or login.
 Every row keeps its ID. The import moves the rows a newly created instance already has
 out of the way, taking a person already there by email and seed rows by GUID or ID, and
 refuses a target holding anything else. An import needs root's defaults file for the
-mysql client: my.cnf in the current directory, or --mycnf.
+mysql client: my.cnf in the current directory, or --mycnf; it and db_config.php must name
+the same server.
 
 __EOD;
 
@@ -543,6 +544,13 @@ function extract_import( $h, $target, $package, array $map, $plan_only, $myconf,
    }
    ## every table and column the package writes is in the target (an older source's are a subset)
    $pcols = dump_insert_columns( [ $data ] );
+   ## the manifest counts exactly the tables the data holds, each a plain identifier, before any goes into SQL
+   $counted = array_keys( $manifest[ 'counts' ] );
+   $bad_names = array_filter( $counted, function ( $t ) { return !is_sql_identifier( $t ); } );
+   if ( count( $bad_names ) || array_diff( $counted, array_keys( $pcols ) ) || array_diff( array_keys( $pcols ), $counted ) ) {
+      error_exit( "$package: the manifest's tables (" . implode( ', ', $counted ) . ") are not the tables its data holds ("
+                  . implode( ', ', array_keys( $pcols ) ) . "); nothing was changed" );
+   }
    foreach ( import_schema_mismatches( $h, $target, $pcols ) as $miss ) {
       $errors[] = "$target lacks $miss, which the package holds";
    }
@@ -576,7 +584,8 @@ function extract_import( $h, $target, $package, array $map, $plan_only, $myconf,
    foreach ( $manifest[ 'counts' ] as $t => $n ) {
       $have = (int) extract_col( $h, "SELECT COUNT(*) FROM `$staging`.`$t`" )[ 0 ];
       if ( $have !== (int) $n ) {
-         error_exit( "$t: the package says $n rows, $have loaded; $staging is left for a look (--drop-staging removes it)" );
+         error_exit( "$t: the package says $n rows, $have loaded into $staging. If db_config.php and $myconf name different servers,"
+                     . " the rows went to the other one. $staging is left for a look (--drop-staging removes it)" );
       }
    }
    ## the release's data migrations: people_audit times to UTC, from the source's zone
