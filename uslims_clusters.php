@@ -40,13 +40,15 @@ Options
                         (its text: same keys, values and layout), placed after it
 --add name --from-template entry
                       : the same, copied from global_config.php.template's entry 'entry'
---set key=value       : with --add, set key in the new entry (repeatable). The value is read as
+--edit name           : with --set, change or add keys in global_config.php's existing entry 'name'
+                        (a key it has is changed where it stands; a new one goes on a line of its own)
+--set key=value       : with --add or --edit, set key in the entry (repeatable). The value is read as
                         JSON when it is JSON (true, 1900, "a\\nb", ["#SBATCH --mem=4G"]), else as text
 --activate name       : set 'active' => true in global_config.php's entry 'name'
 --deactivate name     : set 'active' => false in it
 --in-lists            : also add or turn on (--deactivate: turn off) 'name' in the instances'
                         cluster_config.php lists, uslims3_newlims's among them
-                        After --add or --activate --apply leaves the entry active, gridctl's
+                        After --add, --edit or --activate --apply leaves the entry active, gridctl's
                         cluster_status.php runs as us3, so it gets its status row at once
 --slurm-memory-on     : turn this host's Slurm memory limits on, as us3lims-roles' upgrade-lims-slurm
                         does: ProctrackType=proctrack/cgroup, TaskPlugin with task/cgroup,
@@ -61,7 +63,7 @@ Options
                         RealMemory, with nothing holding it there
 --apply               : make the changes; without it, they are only shown, as a diff
 
---add, --activate and --deactivate change the array literal in place, check that the result parses
+--add, --edit, --activate and --deactivate change the array literal in place, check that the result parses
 and reads as intended (a later line that sets the entry is named rather than overridden), copy each
 file into ~us3/lims/etc/uslims_clusters-backup-<time>-pid<pid>/ before writing it, read it back after,
 and log what they did there. They are not part of uslims_upgrade.php.
@@ -136,10 +138,11 @@ while( count( $u_argv ) && substr( $u_argv[ 0 ], 0, 1 ) == "-" ) {
             break;
         }
         case "--add":
+        case "--edit":
         case "--activate":
         case "--deactivate": {
             if ( $edit_action !== '' ) {
-                error_exit( "\nOnly one of --add, --activate and --deactivate at a time\n\n$notes" );
+                error_exit( "\nOnly one of --add, --edit, --activate and --deactivate at a time\n\n$notes" );
             }
             $edit_action = substr( array_shift( $u_argv ), 2 );
             $edit_name   = (string) array_shift( $u_argv );
@@ -238,7 +241,7 @@ if ( $real_memory || $def_mem_per_cpu ) {
     error_exit( "\n--real-memory and --def-mem-per-cpu go with --slurm-memory-on only\n\n$notes" );
 }
 
-## --add, --activate, --deactivate: on their own, with what they need.
+## --add, --edit, --activate, --deactivate: on their own, with what they need.
 if ( $edit_action !== '' ) {
     if ( $compare || $slurm_memory || $listing ) {
         error_exit( "\n--$edit_action can't be combined with --compare, --slurm-memory, --list, --only-active or --db\n\n$notes" );
@@ -246,14 +249,23 @@ if ( $edit_action !== '' ) {
     if ( $edit_action === 'add' && ( $edit_from === null || $edit_from === '' ) ) {
         error_exit( "\n--add requires --from or --from-template\n\n$notes" );
     }
-    if ( $edit_action !== 'add' && ( $edit_from !== null || $edit_set ) ) {
-        error_exit( "\n--from, --from-template and --set go with --add only\n\n$notes" );
+    if ( $edit_action !== 'add' && $edit_from !== null ) {
+        error_exit( "\n--from and --from-template go with --add only\n\n$notes" );
+    }
+    if ( $edit_set && !in_array( $edit_action, [ 'add', 'edit' ], true ) ) {
+        error_exit( "\n--set goes with --add or --edit only\n\n$notes" );
+    }
+    if ( $edit_action === 'edit' && !$edit_set ) {
+        error_exit( "\n--edit requires at least one --set key=value\n\n$notes" );
+    }
+    if ( $edit_action === 'edit' && $in_lists ) {
+        error_exit( "\n--in-lists goes with --add, --activate and --deactivate: the lists hold only whether a cluster is on\n\n$notes" );
     }
     run_cluster_edit( $wwwpath, $us3lims, $edit_action, $edit_name, (string) $edit_from, $edit_from_template,
                       $edit_set, $in_lists, $apply, $argv );
 }
 if ( $edit_from !== null || $edit_set || $in_lists || $apply ) {
-    error_exit( "\n--from, --from-template, --set, --in-lists and --apply go with --add, --activate, --deactivate,"
+    error_exit( "\n--from, --from-template, --set, --in-lists and --apply go with --add, --edit, --activate, --deactivate,"
                 . " --slurm-memory-on or --slurm-memory-off\n\n$notes" );
 }
 
@@ -1119,7 +1131,7 @@ function planned_change( $file, $old, $new, array $expected, $var, $what ) {
     return [ 'file' => $file, 'old' => $old, 'new' => $new, 'expected' => $expected, 'var' => $var, 'what' => $what ];
 }
 
-## The changes --add, --activate or --deactivate make: global_config.php's, then (--in-lists) each
+## The changes --add, --edit, --activate or --deactivate make: global_config.php's, then (--in-lists) each
 ## instance list's, with $active set to whether the entry is active after them. Exits with the reason
 ## when one can't be made.
 function plan_cluster_edit( $wwwpath, $action, $name, $source, $from_template, array $set, $in_lists, &$active = null ) {
@@ -1155,6 +1167,29 @@ function plan_cluster_edit( $wwwpath, $action, $name, $source, $from_template, a
         $changes[] = planned_change( $gc_file, $gc_text, $new, $expected, 'cluster_details',
                                      "add '$name', copied from '$source'" . ( $from_template ? ' in the template' : '' )
                                      . ( $set ? ', with ' . implode( ', ', array_keys( $set ) ) . ' set' : '' ) );
+        $active = !empty( $expected[ 'cluster_details' ][ $name ][ 'active' ] );
+    } elseif ( $action === 'edit' ) {
+        if ( !is_array( $clusters[ $name ] ?? null ) ) {
+            error_exit( "global_config.php has no '$name' entry" );
+        }
+        $new   = $gc_text;
+        $keys  = [];
+        foreach ( $set as $key => $value ) {
+            if ( array_key_exists( $key, $clusters[ $name ] ) && json_encode( $clusters[ $name ][ $key ] ) === json_encode( $value ) ) {
+                echo "'$name' already has $key " . cluster_value_text( $value ) . "\n";
+                continue;
+            }
+            $new = array_entry_key_set( $new, 'cluster_details', $name, $key, $value, $why );
+            if ( $new === null ) {
+                error_exit( "cannot change '$name' in $gc_file: $why" );
+            }
+            $expected[ 'cluster_details' ][ $name ][ $key ] = $value;
+            $keys[] = $key;
+        }
+        if ( $keys ) {
+            $changes[] = planned_change( $gc_file, $gc_text, $new, $expected, 'cluster_details',
+                                         "set " . implode( ', ', $keys ) . " in '$name'" );
+        }
         $active = !empty( $expected[ 'cluster_details' ][ $name ][ 'active' ] );
     } else {
         if ( !is_array( $clusters[ $name ] ?? null ) ) {
@@ -1259,7 +1294,7 @@ function run_cluster_edit( $wwwpath, $us3lims, $action, $name, $source, $from_te
     }
     if ( !$apply ) {
         echo "\ndry run: nothing was changed; add --apply to make the changes above"
-           . ( $action !== 'deactivate' ? ", and to run cluster_status.php as us3 for the entry's status row" : '' ) . "\n";
+           . ( $action !== 'deactivate' && $active ? ", and to run cluster_status.php as us3 for the entry's status row" : '' ) . "\n";
         exit( 0 );
     }
 
@@ -1292,10 +1327,10 @@ function run_cluster_edit( $wwwpath, $us3lims, $action, $name, $source, $from_te
         echo "done: {$change['file']}: {$change['what']} (original in $saved)\n";
     }
     echo "log: $log\n";
-    if ( $action !== 'deactivate' ) {
-        if ( $active ) {
-            run_cluster_status( $us3lims );
-        }
+    if ( $action !== 'deactivate' && $active ) {
+        run_cluster_status( $us3lims );
+    }
+    if ( $action === 'add' || $action === 'activate' ) {
         echo "\nUsers can submit to '$name' once it is active in global_config.php, on in their instance's"
            . " cluster_config.php list" . ( $in_lists ? '' : ' (--in-lists)' ) . ", and in their clusterAuthorizations"
            . " (gridctl's set_cluster_authorizations.php <db> sets an instance's default; with updatepeople it"

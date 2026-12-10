@@ -122,9 +122,11 @@ has $work/out "'bad name' is not a cluster name" "a name with a space is refused
 tool --add new1
 has $work/out "--add requires --from or --from-template" "--add needs a source"
 tool --activate quiet --set maxproc=1
-has $work/out "--from, --from-template and --set go with --add only" "--set goes with --add only"
+has $work/out "--set goes with --add or --edit only" "--set goes with --add or --edit only"
+tool --activate quiet --from over
+has $work/out "--from and --from-template go with --add only" "--from goes with --add only"
 tool --apply
-has $work/out "go with --add, --activate, --deactivate, --slurm-memory-on or --slurm-memory-off" "--apply alone is refused"
+has $work/out "go with --add, --edit, --activate, --deactivate, --slurm-memory-on or --slurm-memory-off" "--apply alone is refused"
 tool --add new1 --from us3iab-node0 --compare
 has $work/out "can't be combined with --compare" "an edit with a report is refused"
 
@@ -148,6 +150,37 @@ tool --activate quiet --apply
 has $work/out "it exited 1; run it again as us3: sudo -u us3 php /home/us3/lims/bin/cluster_status.php" "a failing cluster_status.php: the command to run"
 [ "$(rc)" = 0 ] && ok "and the edit itself still succeeds" || bad "failing status: exit $(rc)"
 status_stub
+
+# --edit changes keys of an existing entry: one in place, a new one on a line of its own.
+reset
+tool --edit us3iab-node0 --set maxproc=12 --set tier=local
+[ "$(rc)" = 0 ] && ok "--edit dry run exits 0" || { bad "--edit dry run exit $(rc)"; cat $work/out; }
+has $work/out "-         ,'maxproc'            => 16" "the dry run shows the old value"
+has $work/out "+         ,'maxproc'            => 12" "and the new one in its place"
+has $work/out "+         ,'tier'               => 'local'" "a new key on a line of its own, lined up"
+cmp -s $work/gc.php $gc && ok "an --edit dry run changes nothing" || bad "an --edit dry run changed global_config.php"
+tool --edit us3iab-node0 --set maxproc=12 --set tier=local --apply
+want=$(php -r 'include $argv[1]; $e = $cluster_details["us3iab-node0"]; $e["maxproc"] = 12; $e["tier"] = "local"; echo json_encode( $e );' $work/gc.php)
+[ "$(rc)" = 0 ] && [ "$(entry us3iab-node0)" = "$want" ] && ok "--edit --apply: the entry reads with the keys set" || { bad "--edit: $(entry us3iab-node0)"; cat $work/out; }
+for e in over quiet; do [ "$(entry $e)" = "$(php -r 'include $argv[1]; echo json_encode( $cluster_details[ $argv[2] ] );' $work/gc.php $e)" ] || bad "$e changed"; done; ok "the other entries read as before"
+has $work/out "done: $gc: set maxproc, tier in 'us3iab-node0'" "it says what it set"
+has $work/out "cluster_status.php:  stub run by us3" "an active entry's edit runs cluster_status.php"
+grep -q "Users can submit" $work/out && bad "--edit printed the add/activate advice" || ok "--edit prints no add/activate advice"
+tool --edit us3iab-node0 --set maxproc=12
+has $work/out "'us3iab-node0' already has maxproc 12" "a key already at that value is said so"
+has $work/out "nothing to change" "and nothing changes"
+tool --edit quiet --set maxproc=2 --apply
+grep -q "stub run by" $work/out && bad "an inactive entry's edit ran cluster_status.php" || ok "an inactive entry's edit runs no status"
+tool --edit nosuch --set maxproc=2
+has $work/out "global_config.php has no 'nosuch' entry" "--edit of a missing entry is refused"
+tool --edit quiet
+has $work/out "--edit requires at least one --set key=value" "--edit with no --set is refused"
+tool --edit quiet --set maxproc=2 --in-lists
+has $work/out "--in-lists goes with --add, --activate and --deactivate" "--edit with --in-lists is refused"
+reset
+tool --edit over --set active=false --apply
+has $work/out "27: \$cluster_details['over']['active'] = true;" "an --edit a later line would undo is refused, with the line named"
+cmp -s $work/gc.php $gc && ok "and changes nothing" || bad "edit over: changed"
 
 # --from-template copies the template's entry.
 reset
