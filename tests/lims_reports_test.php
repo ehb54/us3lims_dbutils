@@ -105,7 +105,7 @@ if ( !function_exists( 'report' ) ) {
 if ( !function_exists( 'reason' ) ) {
     function reason( $text ) { return $text; }
 }
-$migration = include "$repo/migrations/4.3.0_lims_reports.php";
+$migration = require_once "$repo/migrations/4.3.0_lims_reports.php";
 $run = function () use ( $migration, $conn, $db, $file ) {
     global $reports, $changes;
     $reports = [];
@@ -114,8 +114,12 @@ $run = function () use ( $migration, $conn, $db, $file ) {
     return $reports;
 };
 $tables = function () use ( $conn, $db ) {
-    $r = mysqli_query( $conn, "SELECT GROUP_CONCAT(TABLE_NAME ORDER BY TABLE_NAME) FROM information_schema.TABLES WHERE TABLE_SCHEMA = '$db'" );
-    return (string) mysqli_fetch_row( $r )[ 0 ];
+    $stmt = mysqli_prepare( $conn, "SELECT GROUP_CONCAT(TABLE_NAME ORDER BY TABLE_NAME) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ?" );
+    mysqli_stmt_bind_param( $stmt, "s", $db );
+    mysqli_stmt_execute( $stmt );
+    $row = mysqli_fetch_row( mysqli_stmt_get_result( $stmt ) );
+    mysqli_stmt_close( $stmt );
+    return (string) $row[ 0 ];
 };
 $q( "DROP TABLE limsReportRequest" );
 $q( "DROP TABLE limsReport" );
