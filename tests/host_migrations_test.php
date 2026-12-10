@@ -93,6 +93,12 @@ check( isset( $parsed[ 'gfac' ][ 'password' ] ) && $parsed[ 'gfac' ][ 'password'
 check( strpos( $text, 'HOSTONLY' ) === false && strpos( $text, 'ROOTONLY' ) === false && !isset( $parsed[ 'grants' ] ) && !isset( $parsed[ 'root' ] ),
        'web credentials: the grants and root sections stay out of the web file', $text );
 check( ( fileperms( $ini ) & 0777 ) === 0644, 'web credentials: the host file is left as it was (a documented operator step)' );
+if ( function_exists( 'posix_geteuid' ) && posix_geteuid() === 0 ) {
+    chown( $ini, 4242 );
+    unlink( $web );
+    run_it( 'host_web_credentials', true, $ctx );
+    check( fileowner( $web ) === 4242, 'web credentials: the file belongs to the host file\'s owner, as the roles make it', (string) fileowner( $web ) );
+}
 file_put_contents( $web, "marker\n" );
 run_it( 'host_web_credentials', true, $ctx );
 check( file_get_contents( $web ) === "marker\n" && strpos( report_text(), '[ok]' ) !== false, 'web credentials: a rerun leaves an existing file alone', report_text() );

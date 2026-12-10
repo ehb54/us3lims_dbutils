@@ -71,6 +71,7 @@ return [
             return;
         }
         @chmod( $web_ini, 0640 );
+        @chown( $web_ini, fileowner( $host_ini ) );
         if ( function_exists( 'posix_getgrnam' ) && posix_getgrnam( $web_group ) !== false ) {
             @chgrp( $web_ini, $web_group );
         }
