@@ -1525,6 +1525,48 @@ function token_account_password( $role, $db, $instance_password ) {
     return substr( hash_hmac( 'sha256', "us3-token-$role:$db", (string) $instance_password ), 0, 32 );
 }
 
+## The overlay values that point the issuer and the save executable at their accounts.
+function token_overlay_values( $db, $dbuser, $instance_password ) {
+    $names = token_account_names( $dbuser );
+    return [ 'lims_token_issuer_user'     => $names[ 'issuer' ],
+             'lims_token_issuer_password' => token_account_password( 'issuer', $db, $instance_password ),
+             'token_save_user'            => $names[ 'consumer' ],
+             'token_save_password'        => token_account_password( 'consumer', $db, $instance_password ) ];
+}
+
+## Puts those values in a base+overlay instance's overlay, mode 0640 at most; a legacy config.php gets a note.
+function token_overlay_step( $label, $db, $cfg, $context, $apply ) {
+    $path = $context[ 'instance_path' ] ?? null;
+    $contract = null;
+    if ( is_string( $path ) && is_file( $path ) && strpos( (string) file_get_contents( $path ), "'schema_version'" ) !== false ) {
+        $contract = ( function ( $file ) { return include $file; } )( $path );
+    }
+    if ( !is_array( $contract ) || !isset( $contract[ 'values' ] ) ) {
+        report( 'note', "$label ($db): its configuration is not a base+overlay one; add the token account credentials to it by hand"
+                      . " or migrate it with dbinst's tools/migrate_instance_config.php" );
+        return;
+    }
+    $want = token_overlay_values( $db, $cfg[ 'dbusername' ], $cfg[ 'dbpasswd' ] );
+    if ( array_intersect_key( $contract[ 'values' ], $want ) === $want && ( fileperms( $path ) & 0007 ) === 0 ) {
+        report( 'ok', "$label ($db): the overlay has the token account credentials" );
+        return;
+    }
+    report( 'todo', "$label ($db): put the token account credentials in the overlay" );
+    if ( !$apply ) {
+        return;
+    }
+    $contract[ 'values' ] = array_merge( $contract[ 'values' ], $want );
+    $source = "<?php\n"
+            . "/* Generated configuration; do not edit by hand (that means replacing this\n"
+            . " * file wholesale -- adding or changing one of the three allowlisted keys\n"
+            . " * in 'values' below is a normal, supported edit; see CONFIGURATION.md,\n"
+            . " * \"Turning PAM or GMP on for one instance\"). */\n"
+            . 'return ' . var_export( $contract, true ) . ";\n";
+    write_file( $path, $source );
+    chmod( $path, fileperms( $path ) & 0640 );
+    report( 'done', "$label ($db): the overlay has the token account credentials" );
+}
+
 ## The routines the save executable may call with a token. It cannot create a session.
 function token_consumer_routines() {
     return [ 'validate_user', 'get_user_info', 'solution_save_capabilities', 'save_solution', 'save_solution_in_import',

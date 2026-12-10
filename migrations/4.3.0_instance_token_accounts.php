@@ -3,7 +3,8 @@
 ## ('<dbuser>_tokiss', which may create a session and is registered in authSessionIssuer) and the consumer
 ## account ('<dbuser>_toksave', which may use a token but not create one). Passwords are derived from the
 ## instance account's, as the web account's are. Creating the accounts needs MariaDB root's password, read
-## from DBPW as for the web account. An instance rebuilt by stage2 gets the same there.
+## from DBPW as for the web account. An instance rebuilt by stage2 gets the same there. The overlay gets the
+## issuer's and the save account's credentials, which the pages and the save executable read.
 return [
     'id'            => 'instance_token_accounts',
     'since_version' => '4.3.0',
@@ -71,6 +72,7 @@ return [
         }
         if ( $marker === $want && $usable && !$missing ) {
             report( 'ok', "$label ($db): the token accounts {$names['issuer']} and {$names['consumer']} have this release's grants" );
+            token_overlay_step( $label, $db, $cfg, $context, $apply );
             return;
         }
         report( 'todo', "$label ($db): make the token accounts {$names['issuer']} and {$names['consumer']}, grant them"
@@ -100,5 +102,6 @@ return [
         mysqli_query( $conn, "INSERT INTO _dbutils_token_accounts ( checksum ) VALUES ( '$want' )" );
         $changes++;
         report( 'done', "$label ($db): made the token accounts {$names['issuer']} and {$names['consumer']}" );
+        token_overlay_step( $label, $db, $cfg, $context, true );
     },
 ];

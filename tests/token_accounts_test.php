@@ -243,6 +243,42 @@ must( $conn, "UPDATE _dbutils_token_accounts SET checksum = 'stale'" );
 $migration[ 'run' ]( $conn, $up, true, $context );
 check_accounts( $up, "{$tag}u_own", 'unregistered consumer' );
 
+## The overlay gets the accounts' credentials: written once, mode 0640, matching what the accounts accept, never reported
+$ovdir = sys_get_temp_dir() . "/$tag-overlay";
+@mkdir( $ovdir );
+$overlay = "$ovdir/$up.php";
+file_put_contents( $overlay, "<?php\nreturn " . var_export( [ 'schema_version' => 1, 'instance' => $up,
+    'values' => [ 'dbname' => $up, 'dbusername' => "{$tag}u_own", 'dbpasswd' => 'owner-pw' ] ], true ) . ";\n" );
+chmod( $overlay, 0644 );
+$ctx = $context + [ 'instance_path' => $overlay ];
+must( $conn, "UPDATE _dbutils_token_accounts SET checksum = 'stale'" );
+$reports = [];
+$migration[ 'run' ]( $conn, $up, false, $ctx );
+$dry = ( include $overlay )[ 'values' ];
+check( !isset( $dry[ 'token_save_password' ] ), 'a dry run leaves the overlay alone' );
+$reports = [];
+$migration[ 'run' ]( $conn, $up, true, $ctx );
+$ov = ( include $overlay )[ 'values' ];
+$want = token_overlay_values( $up, "{$tag}u_own", 'owner-pw' );
+check( array_intersect_key( $ov, $want ) === $want && $ov[ 'dbpasswd' ] === 'owner-pw', 'the overlay has the four values and keeps the rest', var_export( array_keys( $ov ), true ) );
+check( ( fileperms( $overlay ) & 0777 ) === 0640, 'the overlay is mode 0640', decoct( fileperms( $overlay ) & 0777 ) );
+$a = @mysqli_connect( '127.0.0.1', $ov[ 'lims_token_issuer_user' ], $ov[ 'lims_token_issuer_password' ], $up, $port );
+$b = @mysqli_connect( '127.0.0.1', $ov[ 'token_save_user' ], $ov[ 'token_save_password' ], $up, $port );
+check( (bool) $a && (bool) $b, 'the credentials in the overlay connect to the accounts' );
+check( strpos( report_text(), $want[ 'token_save_password' ] ) === false && strpos( report_text(), $want[ 'lims_token_issuer_password' ] ) === false
+       && strpos( report_text(), 'owner-pw' ) === false, 'the report carries no password' );
+$before = file_get_contents( $overlay );
+$reports = [];
+$migration[ 'run' ]( $conn, $up, true, $ctx );
+check( file_get_contents( $overlay ) === $before && !reports_with( 'todo' ), 'a rerun leaves the overlay as it is', report_text() );
+unlink( $overlay );
+file_put_contents( "$ovdir/legacy.php", "<?php\n\$dbname = 'x';\n" );
+$reports = [];
+$migration[ 'run' ]( $conn, $up, true, $ctx + [ 'instance_path' => "$ovdir/legacy.php" ] );
+check( !reports_with( 'FAIL' ) && strpos( report_text(), 'not a base+overlay' ) !== false, 'a legacy configuration gets a note', report_text() );
+@unlink( "$ovdir/legacy.php" );
+@rmdir( $ovdir );
+
 ## No root password: said, not guessed
 putenv( 'DBPW' );
 must( $conn, "UPDATE _dbutils_token_accounts SET checksum = 'stale'" );
