@@ -1207,7 +1207,7 @@ function squash($array, $prefix = '') {
 ## --only-extras export filter -- without this, each of those saw a
 ## migrated dbinstance as carrying an unexpected extra table.
 function dbutils_owned_tables() {
-    return [ '_dbutils_people_audit_utc_migrated', '_dbutils_people_audit_utc_boundary', '_dbutils_row_versions' ];
+    return [ '_dbutils_people_audit_utc_migrated', '_dbutils_people_audit_utc_boundary', '_dbutils_row_versions', '_dbutils_token_accounts' ];
 }
 
 ## Per-instance dispatch tables (us3_sql us3_dispatch.sql); a schema_rev#.sql
@@ -1507,6 +1507,81 @@ function procedure_load_blocker( $log_bin, $trust_creators, $has_super ) {
 ## newinst's makeconfig.php derive the same value, so nothing stores a second secret.
 function web_account_password( $db, $instance_password ) {
     return substr( hash_hmac( 'sha256', "us3-web:$db", (string) $instance_password ), 0, 32 );
+}
+
+## The sign-in session tables (us3_sql us3_sessions.sql), added in place by instance_token_accounts.
+function session_token_tables() {
+    return [ 'authSession', 'authSessionIssuer' ];
+}
+
+## The two database accounts of sign-in session tokens, named from the instance account's name.
+function token_account_names( $dbuser ) {
+    return [ 'issuer' => $dbuser . '_tokiss', 'consumer' => $dbuser . '_toksave' ];
+}
+
+## Their passwords: the first 32 hex digits of the HMAC-SHA256 of "us3-token-<role>:<database>" keyed with the
+## instance account's password, so nothing stores another secret. newinst's create_instance.php derives the same.
+function token_account_password( $role, $db, $instance_password ) {
+    return substr( hash_hmac( 'sha256', "us3-token-$role:$db", (string) $instance_password ), 0, 32 );
+}
+
+## The routines the save executable may call with a token. It cannot create a session.
+function token_consumer_routines() {
+    return [ 'validate_user', 'get_user_info', 'solution_save_capabilities', 'save_solution', 'save_solution_in_import',
+             'delete_buffer', 'delete_analyte', 'get_experiment_info_by_runID', 'new_experiment', 'get_experiment_info',
+             'delete_speedsteps', 'delete_rawData', 'delete_experiment_solutions', 'delete_cell_experiments',
+             'new_cell_experiment', 'new_rawData', 'upload_aucData', 'new_experiment_solution',
+             'renew_session', 'end_session', 'confirm_password' ];
+}
+
+## The statements that make the two accounts, grant them and register the issuer, each safe to run again.
+## $routines: the instance's routine names; a consumer routine the release lacks is left out.
+function token_account_statements( $db, $dbuser, $instance_password, array $routines ) {
+    $names  = token_account_names( $dbuser );
+    $out    = [];
+    $q      = function ( $v ) { return str_replace( [ '\\', "'" ], [ '\\\\', "''" ], (string) $v ); };
+    foreach ( [ 'issuer', 'consumer' ] as $role ) {
+        $pw = token_account_password( $role, $db, $instance_password );
+        foreach ( [ 'localhost', '%' ] as $host ) {
+            $acct   = "'" . $q( $names[ $role ] ) . "'@'$host'";
+            $out[]  = "CREATE USER IF NOT EXISTS $acct IDENTIFIED BY '$pw'";
+            $out[]  = "ALTER USER $acct IDENTIFIED BY '$pw'";
+            $grant  = $role === 'issuer' ? [ 'create_session_for', 'renew_session', 'end_session' ]
+                                         : array_intersect( token_consumer_routines(), $routines );
+            foreach ( $grant as $routine ) {
+                $out[] = "GRANT EXECUTE ON PROCEDURE `$db`.`$routine` TO $acct";
+            }
+        }
+    }
+    $out[] = "INSERT IGNORE INTO `$db`.authSessionIssuer ( dbUser ) VALUES ( '" . $q( $names[ 'issuer' ] ) . "' )";
+    $out[] = "DELETE FROM `$db`.authSessionIssuer WHERE dbUser = '" . $q( $names[ 'consumer' ] ) . "'";
+    return $out;
+}
+
+## Makes the accounts on a connection that may grant (MariaDB root). '' when done, else the failed statement
+## with its password hidden and the error number: the server's message can quote the password.
+function apply_token_accounts( $root, $db, $dbuser, $instance_password ) {
+    sql_identifier_or_die( $db );
+    $routines = [];
+    $res = mysqli_query( $root, "SELECT ROUTINE_NAME FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = '"
+                                . mysqli_real_escape_string( $root, $db ) . "' AND ROUTINE_TYPE = 'PROCEDURE'" );
+    while ( $res && ( $row = mysqli_fetch_row( $res ) ) ) {
+        $routines[] = $row[ 0 ];
+    }
+    if ( !in_array( 'create_session_for', $routines, true ) ) {
+        return "$db has no create_session_for procedure; load this release's procedures first";
+    }
+    foreach ( token_account_statements( $db, $dbuser, $instance_password, $routines ) as $statement ) {
+        try {
+            $ok = @mysqli_query( $root, $statement );
+        } catch ( mysqli_sql_exception $e ) {
+            $ok = false;
+        }
+        if ( !$ok ) {
+            return preg_replace( "/IDENTIFIED BY '[^']*'/", "IDENTIFIED BY '...'", $statement ) . " failed, error " . mysqli_errno( $root );
+        }
+    }
+    return '';
 }
 
 ## The tables the web account migration adds in place, which the schema check leaves to it.

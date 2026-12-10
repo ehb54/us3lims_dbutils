@@ -348,6 +348,13 @@ if ( get_yn_answer( "create dbinstances?" ) ) {
             }
         }
 
+        ## The token accounts and the issuer's registration went with the dropped database; make them again.
+        check_db();
+        $token_error = apply_token_accounts( $db_handle, $db, (string) $dbuser, (string) $dbpasswd );
+        if ( $token_error !== '' ) {
+            echo "ERROR: $db: the session token accounts: $token_error\n";
+        }
+
         # The writer's own zone, captured at export time (stage1), not
         # this (the importing) host's.
         # Missing for a package made before this file existed: null falls
