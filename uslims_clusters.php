@@ -34,6 +34,24 @@ Options
                         active entry request and get under them
 --wwwpath dir         : the web document root (default /srv/www/htdocs)
 
+--add name --from entry
+                      : add cluster entry 'name' to global_config.php, a copy of its entry 'entry'
+                        (its text: same keys, values and layout), placed after it
+--add name --from-template entry
+                      : the same, copied from global_config.php.template's entry 'entry'
+--set key=value       : with --add, set key in the new entry (repeatable). The value is read as
+                        JSON when it is JSON (true, 1900, "a\nb", ["#SBATCH --mem=4G"]), else as text
+--activate name       : set 'active' => true in global_config.php's entry 'name'
+--deactivate name     : set 'active' => false in it
+--in-lists            : also add or turn on (--deactivate: turn off) 'name' in the instances'
+                        cluster_config.php lists, uslims3_newlims's among them
+--apply               : make the changes; without it, they are only shown, as a diff
+
+--add, --activate and --deactivate change the array literal in place, check that the result parses
+and reads as intended (a later line that sets the entry is named rather than overridden), copy each
+file into ~us3/lims/etc/uslims_clusters-backup-<time>-pid<pid>/ before writing it, read it back after,
+and log what they did there. They are not part of uslims_upgrade.php.
+
 --compare and --slurm-memory only read, and need no db_config_file; with neither --list,
 --only-active nor --db given, the instance listing is not printed.
 
@@ -51,6 +69,13 @@ $onlyactive = false;
 $compare    = false;
 $slurm_memory = false;
 $listing    = false;   ## --list, --only-active or --db: the instance listing
+$edit_action = '';     ## add, activate or deactivate
+$edit_name  = '';
+$edit_from  = null;
+$edit_from_template = false;
+$edit_set   = [];
+$in_lists   = false;
+$apply      = false;
 
 while( count( $u_argv ) && substr( $u_argv[ 0 ], 0, 1 ) == "-" ) {
     $anyargs = true;
@@ -87,6 +112,47 @@ while( count( $u_argv ) && substr( $u_argv[ 0 ], 0, 1 ) == "-" ) {
             $slurm_memory = true;
             break;
         }
+        case "--add":
+        case "--activate":
+        case "--deactivate": {
+            if ( $edit_action !== '' ) {
+                error_exit( "\nOnly one of --add, --activate and --deactivate at a time\n\n$notes" );
+            }
+            $edit_action = substr( array_shift( $u_argv ), 2 );
+            $edit_name   = (string) array_shift( $u_argv );
+            if ( $edit_name === '' ) {
+                error_exit( "\nOption --$edit_action requires a cluster name\n\n$notes" );
+            }
+            break;
+        }
+        case "--from":
+        case "--from-template": {
+            if ( $edit_from !== null ) {
+                error_exit( "\nOnly one of --from and --from-template\n\n$notes" );
+            }
+            $edit_from_template = array_shift( $u_argv ) === '--from-template';
+            $edit_from = (string) array_shift( $u_argv );
+            break;
+        }
+        case "--set": {
+            array_shift( $u_argv );
+            $pair = cluster_set_option( (string) array_shift( $u_argv ) );
+            if ( $pair === null ) {
+                error_exit( "\nOption --set requires key=value\n\n$notes" );
+            }
+            $edit_set[ $pair[ 0 ] ] = $pair[ 1 ];
+            break;
+        }
+        case "--in-lists": {
+            array_shift( $u_argv );
+            $in_lists = true;
+            break;
+        }
+        case "--apply": {
+            array_shift( $u_argv );
+            $apply = true;
+            break;
+        }
         case "--wwwpath": {
             array_shift( $u_argv );
             $wwwpath = rtrim( (string) array_shift( $u_argv ), '/' );
@@ -111,6 +177,24 @@ if ( count( $u_argv ) ) {
 if ( !$anyargs || count( $u_argv ) ) {
     echo $notes;
     exit;
+}
+
+## --add, --activate, --deactivate: on their own, with what they need.
+if ( $edit_action !== '' ) {
+    if ( $compare || $slurm_memory || $listing ) {
+        error_exit( "\n--$edit_action can't be combined with --compare, --slurm-memory, --list, --only-active or --db\n\n$notes" );
+    }
+    if ( $edit_action === 'add' && ( $edit_from === null || $edit_from === '' ) ) {
+        error_exit( "\n--add requires --from or --from-template\n\n$notes" );
+    }
+    if ( $edit_action !== 'add' && ( $edit_from !== null || $edit_set ) ) {
+        error_exit( "\n--from, --from-template and --set go with --add only\n\n$notes" );
+    }
+    run_cluster_edit( $wwwpath, $us3lims, $edit_action, $edit_name, (string) $edit_from, $edit_from_template,
+                      $edit_set, $in_lists, $apply, $argv );
+}
+if ( $edit_from !== null || $edit_set || $in_lists || $apply ) {
+    error_exit( "\n--from, --from-template, --set, --in-lists and --apply go with --add, --activate or --deactivate\n\n$notes" );
 }
 
 ## --compare and --slurm-memory only read global_config.php, its template and Slurm, so they need no
@@ -502,6 +586,579 @@ function report_slurm_memory( $wwwpath ) {
         list( $fits, $text ) = entry_memory_verdict( $entry, $state, $def, $real );
         printf( "   %-20s queue %s: %s%s\n", $name, $queue, $fits ? '' : 'REFUSED: ', $text );
     }
+}
+
+### --add, --activate, --deactivate (ultrascan-tickets#1411)
+##
+## They change the array literal itself ($cluster_details in global_config.php, $cluster_configuration
+## in the instance lists), so the file stays one a person reads and edits: a new entry is the source
+## entry's own text, renamed, with --set's keys changed or added. Every result is linted and read back
+## in a separate process before it is written, and must define exactly what was intended.
+
+## The text of a token. Pure.
+function php_token_text( $token ) {
+    return is_array( $token ) ? $token[ 1 ] : $token;
+}
+
+## Whether a token is whitespace or a comment. Pure.
+function php_token_blank( $token ) {
+    return is_array( $token ) && in_array( $token[ 0 ], [ T_WHITESPACE, T_COMMENT, T_DOC_COMMENT ], true );
+}
+
+## The index of the next non-blank token after $i ($step -1: before it). Pure.
+function php_token_skip( array $tokens, $i, $step = 1 ) {
+    $count = count( $tokens );
+    for ( $i += $step; $i >= 0 && $i < $count && php_token_blank( $tokens[ $i ] ); $i += $step );
+    return $i;
+}
+
+## The index of the bracket that closes the '[' or '(' at $open, or null. Pure.
+function php_token_closing( array $tokens, $open ) {
+    $depth = 0;
+    for ( $i = $open, $count = count( $tokens ); $i < $count; $i++ ) {
+        $t = php_token_text( $tokens[ $i ] );
+        if ( $t === '[' || $t === '(' ) {
+            $depth++;
+        } elseif ( ( $t === ']' || $t === ')' ) && --$depth === 0 ) {
+            return $i;
+        }
+    }
+    return null;
+}
+
+## The opening bracket of the last top-level "$var = [ ... ]" (or "= array( ... )"), or null. Pure.
+function php_assigned_array( array $tokens, $var ) {
+    $found = null;
+    $depth = 0;
+    for ( $i = 0, $count = count( $tokens ); $i < $count; $i++ ) {
+        $t = php_token_text( $tokens[ $i ] );
+        if ( $t === '[' || $t === '(' || $t === '{' ) {
+            $depth++;
+            continue;
+        }
+        if ( $t === ']' || $t === ')' || $t === '}' ) {
+            $depth--;
+            continue;
+        }
+        if ( $depth !== 0 || !is_array( $tokens[ $i ] ) || $tokens[ $i ][ 0 ] !== T_VARIABLE || $t !== "\$$var" ) {
+            continue;
+        }
+        $eq = php_token_skip( $tokens, $i );
+        if ( $eq >= $count || php_token_text( $tokens[ $eq ] ) !== '=' ) {
+            continue;
+        }
+        $open = php_token_skip( $tokens, $eq );
+        if ( $open < $count && strtolower( php_token_text( $tokens[ $open ] ) ) === 'array' ) {
+            $open = php_token_skip( $tokens, $open );
+        }
+        if ( $open < $count && in_array( php_token_text( $tokens[ $open ] ), [ '[', '(' ], true ) ) {
+            $found = $open;
+        }
+    }
+    return $found;
+}
+
+## The value of a quoted PHP string literal with no variables in it ('...' or "..."). Pure.
+function php_string_value( $literal ) {
+    $body = substr( $literal, 1, -1 );
+    return $literal[ 0 ] === "'" ? strtr( $body, [ '\\\\' => '\\', "\\'" => "'" ] ) : stripcslashes( $body );
+}
+
+## The entries with a quoted key of the array literal opened at $open:
+## [ 'close' => index, 'entries' => [ key => [ 'key' => index, 'value' => index, 'end' => index ] ] ],
+## 'value' and 'end' being the first and last token of the value; or null. Pure.
+function php_array_entries( array $tokens, $open ) {
+    $close = php_token_closing( $tokens, $open );
+    if ( $close === null ) {
+        return null;
+    }
+    $entries = [];
+    $depth   = 0;
+    for ( $i = $open + 1; $i < $close; $i++ ) {
+        $t = php_token_text( $tokens[ $i ] );
+        if ( $t === '[' || $t === '(' ) {
+            $depth++;
+            continue;
+        }
+        if ( $t === ']' || $t === ')' ) {
+            $depth--;
+            continue;
+        }
+        if ( $depth !== 0 || !is_array( $tokens[ $i ] ) || $tokens[ $i ][ 0 ] !== T_CONSTANT_ENCAPSED_STRING ) {
+            continue;
+        }
+        $arrow = php_token_skip( $tokens, $i );
+        if ( $arrow >= $close || !is_array( $tokens[ $arrow ] ) || $tokens[ $arrow ][ 0 ] !== T_DOUBLE_ARROW ) {
+            continue;
+        }
+        $value = php_token_skip( $tokens, $arrow );
+        $end   = $value;
+        $inner = 0;
+        for ( $k = $value; $k < $close; $k++ ) {
+            $u = php_token_text( $tokens[ $k ] );
+            if ( $u === '[' || $u === '(' ) {
+                $inner++;
+            } elseif ( $u === ']' || $u === ')' ) {
+                $inner--;
+            } elseif ( $u === ',' && $inner === 0 ) {
+                break;
+            }
+            if ( !php_token_blank( $tokens[ $k ] ) ) {
+                $end = $k;
+            }
+        }
+        $entries[ php_string_value( $tokens[ $i ][ 1 ] ) ] = [ 'key' => $i, 'value' => $value, 'end' => $end ];
+        $i = $k - 1;
+    }
+    return [ 'close' => $close, 'entries' => $entries ];
+}
+
+## The text of tokens $from..$to. Pure.
+function php_tokens_text( array $tokens, $from, $to ) {
+    $text = '';
+    for ( $i = $from; $i <= $to; $i++ ) {
+        $text .= php_token_text( $tokens[ $i ] );
+    }
+    return $text;
+}
+
+## $tokens as text again, each [ from, to, text ] edit replacing tokens from..to by text; to = from - 1
+## inserts the text before token from. Edits must not overlap. Pure.
+function php_tokens_edited( array $tokens, array $edits ) {
+    $at = [];
+    foreach ( $edits as $edit ) {
+        $at[ $edit[ 0 ] ][] = $edit;
+    }
+    $out  = '';
+    $skip = -1;
+    for ( $i = 0, $count = count( $tokens ); $i <= $count; $i++ ) {
+        foreach ( $at[ $i ] ?? [] as $edit ) {
+            $out .= $edit[ 2 ];
+            $skip = max( $skip, $edit[ 1 ] );
+        }
+        if ( $i < $count && $i > $skip ) {
+            $out .= php_token_text( $tokens[ $i ] );
+        }
+    }
+    return $out;
+}
+
+## The spaces and tabs that start the line token $i is on, a leading ',' not counted. Pure.
+function php_token_line_indent( array $tokens, $i ) {
+    $text = '';
+    for ( $k = $i - 1; $k >= 0; $k-- ) {
+        $t  = php_token_text( $tokens[ $k ] );
+        $nl = strrpos( $t, "\n" );
+        if ( $nl !== false ) {
+            $text = substr( $t, $nl + 1 ) . $text;
+            break;
+        }
+        $text = $t . $text;
+    }
+    preg_match( '/^[ \t]*/', $text, $m );
+    return $m[ 0 ];
+}
+
+## A PHP literal for $value: true/false, a number, a string (in double quotes when it has a line
+## break or tab), or [ ... ] for an array. Pure.
+function php_value_text( $value ) {
+    if ( is_bool( $value ) ) {
+        return $value ? 'true' : 'false';
+    }
+    if ( $value === null ) {
+        return 'null';
+    }
+    if ( is_int( $value ) || is_float( $value ) ) {
+        return var_export( $value, true );
+    }
+    if ( is_array( $value ) ) {
+        if ( !$value ) {
+            return '[]';
+        }
+        $list  = array_keys( $value ) === range( 0, count( $value ) - 1 );
+        $items = [];
+        foreach ( $value as $k => $v ) {
+            $items[] = ( $list ? '' : php_value_text( $k ) . ' => ' ) . php_value_text( $v );
+        }
+        return '[ ' . implode( ', ', $items ) . ' ]';
+    }
+    $s = (string) $value;
+    return strpbrk( $s, "\n\r\t" ) !== false ? '"' . addcslashes( $s, "\\\"\$\n\r\t" ) . '"' : var_export( $s, true );
+}
+
+## $key as a PHP string literal in the quotes of $like, another key's literal. Pure.
+function php_key_like( $key, $like ) {
+    return substr( (string) $like, 0, 1 ) === '"' ? '"' . addcslashes( (string) $key, "\\\"\$\n\r\t" ) . '"'
+                                                  : var_export( (string) $key, true );
+}
+
+## Edits that make key $key of the array opened at $open hold the PHP text $value_text: its value
+## replaced, or "'key' => value" added on a line of its own after the last element, lined up with it.
+## Pure.
+function php_array_set_edits( array $tokens, $open, $key, $value_text ) {
+    $array = php_array_entries( $tokens, $open );
+    if ( isset( $array[ 'entries' ][ $key ] ) ) {
+        $e = $array[ 'entries' ][ $key ];
+        return [ [ $e[ 'value' ], $e[ 'end' ], $value_text ] ];
+    }
+    if ( !$array[ 'entries' ] ) {
+        return [ [ $open + 1, $open, ' ' . php_value_text( $key ) . ' => ' . $value_text . ' ' ] ];
+    }
+    $last  = end( $array[ 'entries' ] );
+    $arrow = php_token_skip( $tokens, $last[ 'key' ] );
+    $width = strlen( php_tokens_text( $tokens, $last[ 'key' ], $arrow - 1 ) );
+    $name  = php_key_like( $key, php_token_text( $tokens[ $last[ 'key' ] ] ) );
+    return [ [ $last[ 'end' ] + 1, $last[ 'end' ], "\n" . php_token_line_indent( $tokens, $last[ 'key' ] ) . ','
+               . $name . str_repeat( ' ', max( 1, $width - strlen( $name ) ) ) . '=> ' . $value_text ] ];
+}
+
+## Entry $source's text in $text's $var array, as "'name' => value", renamed to $name and with $set's
+## keys changed or added; or null with $why. Pure.
+function array_entry_copy( $text, $var, $source, $name, array $set, &$why = null ) {
+    $tokens = token_get_all( $text );
+    $open   = php_assigned_array( $tokens, $var );
+    $array  = $open === null ? null : php_array_entries( $tokens, $open );
+    if ( !isset( $array[ 'entries' ][ $source ] ) ) {
+        $why = "no '$source' entry in the \$$var array";
+        return null;
+    }
+    $e     = $array[ 'entries' ][ $source ];
+    $entry = php_tokens_text( $tokens, $e[ 'key' ], $e[ 'end' ] );
+    ## The copy on its own, so its keys can be edited with the same functions.
+    $prefix = "<?php\n\$copy = [\n";
+    $copy   = token_get_all( $prefix . $entry . "\n];\n" );
+    $outer  = php_array_entries( $copy, php_assigned_array( $copy, 'copy' ) );
+    $item   = reset( $outer[ 'entries' ] );
+    $edits  = [ [ $item[ 'key' ], $item[ 'key' ], php_key_like( $name, php_token_text( $copy[ $item[ 'key' ] ] ) ) ] ];
+    if ( $set ) {
+        if ( !in_array( php_token_text( $copy[ $item[ 'value' ] ] ), [ '[', 'array' ], true ) ) {
+            $why = "'$source' is not an array literal, so --set cannot change its keys";
+            return null;
+        }
+        $value_open = php_token_text( $copy[ $item[ 'value' ] ] ) === 'array'
+                    ? php_token_skip( $copy, $item[ 'value' ] ) : $item[ 'value' ];
+        foreach ( $set as $key => $value ) {
+            $edits = array_merge( $edits, php_array_set_edits( $copy, $value_open, $key, php_value_text( $value ) ) );
+        }
+    }
+    $out = php_tokens_edited( $copy, $edits );
+    $why = '';
+    return substr( $out, strlen( $prefix ), -strlen( "\n];\n" ) );
+}
+
+## $text with $entry_text ("'name' => value") added to its $var array: after entry $after when it has
+## one, else after the last entry, on a line of its own like theirs. Null with $why. Pure.
+function array_entry_added( $text, $var, $entry_text, $after = null, &$why = null ) {
+    $tokens = token_get_all( $text );
+    $open   = php_assigned_array( $tokens, $var );
+    if ( $open === null ) {
+        $why = "no \$$var array";
+        return null;
+    }
+    $array = php_array_entries( $tokens, $open );
+    $prev  = $after !== null && isset( $array[ 'entries' ][ $after ] ) ? $array[ 'entries' ][ $after ] : end( $array[ 'entries' ] );
+    $why   = '';
+    if ( $prev === false ) {
+        return php_tokens_edited( $tokens, [ [ $open + 1, $open, "\n" . $entry_text . "\n" ] ] );
+    }
+    return php_tokens_edited( $tokens, [ [ $prev[ 'end' ] + 1, $prev[ 'end' ],
+                                           "\n" . php_token_line_indent( $tokens, $prev[ 'key' ] ) . ',' . $entry_text ] ] );
+}
+
+## $text with key $key of entry $name in its $var array set to $value. Null with $why. Pure.
+function array_entry_key_set( $text, $var, $name, $key, $value, &$why = null ) {
+    $tokens = token_get_all( $text );
+    $open   = php_assigned_array( $tokens, $var );
+    $array  = $open === null ? null : php_array_entries( $tokens, $open );
+    if ( !isset( $array[ 'entries' ][ $name ] ) ) {
+        $why = "no '$name' entry in the \$$var array";
+        return null;
+    }
+    $value_at = $array[ 'entries' ][ $name ][ 'value' ];
+    if ( strtolower( php_token_text( $tokens[ $value_at ] ) ) === 'array' ) {
+        $value_at = php_token_skip( $tokens, $value_at );
+    }
+    if ( php_token_text( $tokens[ $value_at ] ) !== '[' && php_token_text( $tokens[ $value_at ] ) !== '(' ) {
+        $why = "'$name' is not an array literal";
+        return null;
+    }
+    $why = '';
+    return php_tokens_edited( $tokens, php_array_set_edits( $tokens, $value_at, $key, php_value_text( $value ) ) );
+}
+
+## $value with every array's keys sorted, as JSON: two configs read the same when these match. Pure.
+function config_canonical( $value ) {
+    $sort = function ( $v ) use ( &$sort ) {
+        if ( !is_array( $v ) ) {
+            return $v;
+        }
+        ksort( $v );
+        return array_map( $sort, $v );
+    };
+    return json_encode( $sort( $value ) );
+}
+
+## What differs between two configs' variables, by variable and, inside $var, by entry. Pure.
+function config_differences( array $got, array $want, $var ) {
+    $names = [];
+    foreach ( array_unique( array_merge( array_keys( $got ), array_keys( $want ) ) ) as $k ) {
+        if ( config_canonical( $got[ $k ] ?? null ) === config_canonical( $want[ $k ] ?? null ) ) {
+            continue;
+        }
+        if ( $k === $var && is_array( $got[ $k ] ?? null ) && is_array( $want[ $k ] ?? null ) ) {
+            foreach ( array_unique( array_merge( array_keys( $got[ $k ] ), array_keys( $want[ $k ] ) ) ) as $e ) {
+                if ( config_canonical( $got[ $k ][ $e ] ?? null ) !== config_canonical( $want[ $k ][ $e ] ?? null ) ) {
+                    $names[] = "\${$k}['$e']";
+                }
+            }
+        } else {
+            $names[] = "\$$k";
+        }
+    }
+    return $names;
+}
+
+## The lines of $text that assign to $var[ '$name' ] after the array literal: what can override an edit
+## of the literal. Pure.
+function later_assignments( $text, $var, $name ) {
+    $lines = [];
+    foreach ( preg_split( '/\r?\n/', $text ) as $n => $line ) {
+        if ( preg_match( '/^\s*\$' . preg_quote( $var, '/' ) . '\s*\[\s*([\'"])' . preg_quote( $name, '/' )
+                         . '\1\s*\].*[^=!<>]=[^=>]/', $line ) ) {
+            $lines[] = ( $n + 1 ) . ': ' . trim( $line );
+        }
+    }
+    return $lines;
+}
+
+## Why the PHP config $text would not define exactly $expected, read as a file the way the web code
+## reads it: it doesn't parse, can't be read, or reads otherwise. '' when it does.
+function config_text_problem( $text, array $expected, $var ) {
+    $tmp = tempnam( sys_get_temp_dir(), 'usclusters' );
+    if ( $tmp === false || file_put_contents( $tmp, $text ) === false ) {
+        return "could not write a temporary file to check the result";
+    }
+    list( $out, $err, $rc ) = capture( escapeshellarg( PHP_BINARY ) . ' -l ' . escapeshellarg( $tmp ) );
+    if ( $rc !== 0 ) {
+        @unlink( $tmp );
+        return "the result does not parse: " . trim( $err !== '' ? $err : $out );
+    }
+    $got = config_vars( $tmp, $why );
+    @unlink( $tmp );
+    if ( $got === null ) {
+        return "the result could not be read: $why";
+    }
+    $differ = config_differences( $got, $expected, $var );
+    return $differ ? "the result does not read as intended: " . implode( ', ', $differ ) . " would differ" : '';
+}
+
+## The instance lists of clusters under $wwwpath: the site's uslims3/cluster_config.php and each
+## instance's (uslims3_newlims's among them), which dbinst reads in that order of preference.
+function instance_list_files( $wwwpath ) {
+    $files = array_merge( glob( "$wwwpath/uslims3/cluster_config.php" ) ?: [],
+                          glob( "$wwwpath/uslims3/*/cluster_config.php" ) ?: [] );
+    sort( $files );
+    return $files;
+}
+
+## A --set key=value: [ key, value ], the value read as JSON when it is one (true, 1900,
+## "a\nb", ["#SBATCH --mem=4G"]), else as the text itself; null when it isn't key=value. Pure.
+function cluster_set_option( $arg ) {
+    $eq = strpos( (string) $arg, '=' );
+    if ( $eq === false || !preg_match( '/^[A-Za-z_][A-Za-z0-9_]*$/', substr( $arg, 0, $eq ) ) ) {
+        return null;
+    }
+    $raw   = substr( $arg, $eq + 1 );
+    $value = json_decode( $raw, true );
+    if ( $raw === '' || json_last_error() !== JSON_ERROR_NONE ) {
+        $value = $raw;
+    }
+    return [ substr( $arg, 0, $eq ), $value ];
+}
+
+## One planned change to a config file: its path, its text now and after, and what it must then read as.
+function planned_change( $file, $old, $new, array $expected, $var, $what ) {
+    return [ 'file' => $file, 'old' => $old, 'new' => $new, 'expected' => $expected, 'var' => $var, 'what' => $what ];
+}
+
+## The changes --add, --activate or --deactivate make: global_config.php's, then (--in-lists) each
+## instance list's. Exits with the reason when one can't be made.
+function plan_cluster_edit( $wwwpath, $action, $name, $source, $from_template, array $set, $in_lists ) {
+    $gc_file = "$wwwpath/common/global_config.php";
+    $gc_text = @file_get_contents( $gc_file );
+    $gc_vars = $gc_text === false ? null : config_vars( $gc_file, $why );
+    if ( $gc_vars === null || !is_array( $gc_vars[ 'cluster_details' ] ?? null ) ) {
+        error_exit( "cannot read the cluster entries of $gc_file" . ( isset( $why ) && $why !== '' ? ": $why" : '' ) );
+    }
+    $clusters = $gc_vars[ 'cluster_details' ];
+    $changes  = [];
+    $expected = $gc_vars;
+
+    if ( $action === 'add' ) {
+        if ( array_key_exists( $name, $clusters ) ) {
+            error_exit( "global_config.php already has a '$name' entry" );
+        }
+        $from_file = $from_template ? "$wwwpath/common/global_config.php.template" : $gc_file;
+        $from_text = $from_template ? @file_get_contents( $from_file ) : $gc_text;
+        $from_vars = $from_template ? ( $from_text === false ? null : config_vars( $from_file, $why ) ) : $gc_vars;
+        if ( !is_array( $from_vars[ 'cluster_details' ][ $source ] ?? null ) ) {
+            error_exit( "$from_file has no '$source' entry to copy" );
+        }
+        $entry_text = array_entry_copy( $from_text, 'cluster_details', $source, $name, $set, $why );
+        if ( $entry_text === null ) {
+            error_exit( "cannot copy '$source' from $from_file: $why" );
+        }
+        $new = array_entry_added( $gc_text, 'cluster_details', $entry_text, $from_template ? null : $source, $why );
+        if ( $new === null ) {
+            error_exit( "cannot add '$name' to $gc_file: $why" );
+        }
+        $expected[ 'cluster_details' ][ $name ] = array_merge( $from_vars[ 'cluster_details' ][ $source ], $set );
+        $changes[] = planned_change( $gc_file, $gc_text, $new, $expected, 'cluster_details',
+                                     "add '$name', copied from '$source'" . ( $from_template ? ' in the template' : '' )
+                                     . ( $set ? ', with ' . implode( ', ', array_keys( $set ) ) . ' set' : '' ) );
+        $active = !empty( $expected[ 'cluster_details' ][ $name ][ 'active' ] );
+    } else {
+        if ( !is_array( $clusters[ $name ] ?? null ) ) {
+            error_exit( "global_config.php has no '$name' entry" );
+        }
+        $active = $action === 'activate';
+        if ( ( $clusters[ $name ][ 'active' ] ?? null ) === $active ) {
+            echo "'$name' is already " . ( $active ? 'active' : 'inactive' ) . " in $gc_file\n";
+        } else {
+            $new = array_entry_key_set( $gc_text, 'cluster_details', $name, 'active', $active, $why );
+            if ( $new === null ) {
+                error_exit( "cannot change '$name' in $gc_file: $why" );
+            }
+            $expected[ 'cluster_details' ][ $name ][ 'active' ] = $active;
+            $changes[] = planned_change( $gc_file, $gc_text, $new, $expected, 'cluster_details',
+                                         ( $active ? 'activate' : 'deactivate' ) . " '$name'" );
+        }
+    }
+
+    if ( $in_lists ) {
+        $files = instance_list_files( $wwwpath );
+        if ( !$files ) {
+            echo "no instance list (cluster_config.php) under $wwwpath/uslims3\n";
+        }
+        foreach ( $files as $file ) {
+            $text = (string) @file_get_contents( $file );
+            $vars = config_vars( $file, $why );
+            if ( $vars === null || !is_array( $vars[ 'cluster_configuration' ] ?? null ) ) {
+                echo "$file: no readable \$cluster_configuration array; left as it is\n";
+                continue;
+            }
+            $list = $vars[ 'cluster_configuration' ];
+            $want = $vars;
+            if ( $action === 'add' || ( $active && !array_key_exists( $name, $list ) ) ) {
+                if ( array_key_exists( $name, $list ) ) {
+                    echo "$file already lists '$name'; left as it is\n";
+                    continue;
+                }
+                $copy_of = $action === 'add' && array_key_exists( $source, $list ) ? $source : null;
+                $quote   = strpos( $text, '"active"' ) !== false ? '"' : "'";   ## the list's own key quotes
+                $entry_text = $copy_of !== null
+                            ? array_entry_copy( $text, 'cluster_configuration', $copy_of, $name, [ 'active' => $active ], $why )
+                            : php_key_like( $name, $quote ) . ' => [ ' . php_key_like( 'active', $quote ) . ' => ' . php_value_text( $active ) . ' ]';
+                $new = $entry_text === null ? null : array_entry_added( $text, 'cluster_configuration', $entry_text, $copy_of, $why );
+                $want[ 'cluster_configuration' ][ $name ] = $copy_of !== null
+                    ? array_merge( $list[ $copy_of ], [ 'active' => $active ] ) : [ 'active' => $active ];
+                $what = "list '$name' as " . ( $active ? 'active' : 'inactive' );
+            } elseif ( !array_key_exists( $name, $list ) || ( $list[ $name ][ 'active' ] ?? null ) === $active ) {
+                continue;
+            } else {
+                $new = array_entry_key_set( $text, 'cluster_configuration', $name, 'active', $active, $why );
+                $want[ 'cluster_configuration' ][ $name ][ 'active' ] = $active;
+                $what = ( $active ? 'activate' : 'deactivate' ) . " '$name'";
+            }
+            if ( $new === null ) {
+                error_exit( "cannot change $file: $why" );
+            }
+            $changes[] = planned_change( $file, $text, $new, $want, 'cluster_configuration', $what );
+        }
+    }
+    return $changes;
+}
+
+## A unified diff of a planned change, for the dry run.
+function planned_change_diff( array $change ) {
+    $a = tempnam( sys_get_temp_dir(), 'usclusters' );
+    $b = tempnam( sys_get_temp_dir(), 'usclusters' );
+    file_put_contents( $a, $change[ 'old' ] );
+    file_put_contents( $b, $change[ 'new' ] );
+    list( $out ) = capture( 'diff -U2 ' . escapeshellarg( $a ) . ' ' . escapeshellarg( $b ) );
+    @unlink( $a );
+    @unlink( $b );
+    return implode( "\n", array_slice( explode( "\n", $out ), 2 ) );
+}
+
+## --add, --activate, --deactivate: show the changes, and with --apply make them, each file backed up
+## first and read back after. Exits.
+function run_cluster_edit( $wwwpath, $us3lims, $action, $name, $source, $from_template, array $set, $in_lists, $apply, $argv ) {
+    if ( !preg_match( '/^[A-Za-z0-9._-]+$/', $name ) ) {
+        error_exit( "'$name' is not a cluster name: use letters, digits, '.', '_' and '-' only" );
+    }
+    $changes = plan_cluster_edit( $wwwpath, $action, $name, $source, $from_template, $set, $in_lists );
+    foreach ( $changes as $change ) {
+        $problem = config_text_problem( $change[ 'new' ], $change[ 'expected' ], $change[ 'var' ] );
+        if ( $problem !== '' ) {
+            $later = later_assignments( $change[ 'old' ], $change[ 'var' ], $name );
+            error_exit( "{$change['file']}: cannot {$change['what']}: $problem"
+                        . ( $later ? "\nthese lines after the array set it, and win; change them by hand:\n  " . implode( "\n  ", $later ) : '' ) );
+        }
+    }
+    if ( !$changes ) {
+        echo "nothing to change\n";
+        exit( 0 );
+    }
+    foreach ( $changes as $change ) {
+        echo "\n{$change['file']}: {$change['what']}\n" . planned_change_diff( $change ) . "\n";
+    }
+    $newlims_list = "$wwwpath/uslims3/uslims3_newlims/cluster_config.php";
+    if ( in_array( $newlims_list, array_column( $changes, 'file' ), true ) ) {
+        echo "\nnote: us3lims-roles' config-lims-lims copies a fixed $newlims_list on every play that sets"
+           . " submit_localonly or submit_remoteonly, which drops this change\n";
+    }
+    if ( !$apply ) {
+        echo "\ndry run: nothing was changed; add --apply to make the changes above\n";
+        exit( 0 );
+    }
+
+    foreach ( $changes as $change ) {
+        if ( !is_writable( $change[ 'file' ] ) ) {
+            error_exit( "cannot write {$change['file']}: run this as root or as its owner; nothing was changed" );
+        }
+    }
+    backup_dir_init( "$us3lims/etc/uslims_clusters-backup" );
+    global $util_backup_dir;
+    $log = "$util_backup_dir/uslims_clusters.log";
+    file_put_contents( $log, gmdate( 'Y-m-d H:i:s' ) . " UTC, run by " . ( function_exists( 'posix_getpwuid' ) ? posix_getpwuid( posix_geteuid() )[ 'name' ] : get_current_user() )
+                             . ": " . implode( ' ', array_map( 'escapeshellarg', $argv ) ) . "\n" );
+    chmod( $util_backup_dir, 0700 );
+    foreach ( $changes as $n => $change ) {
+        $saved = "$util_backup_dir/" . ( $n + 1 ) . '-' . str_replace( '/', '_', ltrim( $change[ 'file' ], '/' ) );
+        if ( !copy( $change[ 'file' ], $saved ) ) {
+            error_exit( "could not back up {$change['file']} to $saved; stopped" . ( $n ? ' after the changes above' : ', nothing was changed' ) );
+        }
+        chmod( $saved, 0600 );
+        if ( file_put_contents( $change[ 'file' ], $change[ 'new' ], LOCK_EX ) === false ) {
+            error_exit( "could not write {$change['file']}; its original is in $saved" );
+        }
+        $got = config_vars( $change[ 'file' ], $why );
+        if ( $got === null || config_differences( $got, $change[ 'expected' ], $change[ 'var' ] ) ) {
+            copy( $saved, $change[ 'file' ] );
+            error_exit( "{$change['file']} did not read back as intended, so its original was put back from $saved" );
+        }
+        file_put_contents( $log, "{$change['file']}: {$change['what']}; original in $saved\n", FILE_APPEND );
+        echo "done: {$change['file']}: {$change['what']} (original in $saved)\n";
+    }
+    echo "log: $log\n";
+    if ( $action !== 'deactivate' ) {
+        echo "\nUsers can submit to '$name' once it is active in global_config.php, on in their instance's"
+           . " cluster_config.php list" . ( $in_lists ? '' : ' (--in-lists)' ) . ", and in their clusterAuthorizations."
+           . " Run cluster_status.php as us3 so it gets a status row, and check the entry with --compare and"
+           . " --slurm-memory.\n";
+    }
+    exit( 0 );
 }
 
 ### check global configuration

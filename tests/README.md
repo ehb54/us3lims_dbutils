@@ -74,3 +74,18 @@ Runs as root in the same images. It runs `uslims_clusters.php --compare` and `--
 - with no `scontrol`, it says so and still lists the local entries;
 - `--compare` alone prints no instance listing, while `--compare --list` goes on to it;
 - `slurm_mem_mb()`, `slurm_records()` and `slurm_config_values()` read Slurm's sizes, `-o` records and `show config` lines.
+
+## clusters_edit_test.sh (ultrascan-tickets#1411)
+
+Runs as root in the same images. It runs `uslims_clusters.php --add`, `--activate` and `--deactivate` on a fixture document root: a `global_config.php` with a `$subport` reference and a later line that sets one entry, and a `uslims3_newlims` list with double-quoted keys. The tests check that:
+
+- a dry run shows the change as a diff, changes nothing and makes no backup directory;
+- `--add --from` copies the source entry's own text (`$subport` included), placed right after it. `--set` changes a key in place, or adds it on a line of its own, lined up with the others;
+- `--apply` writes a file that parses, and the new entry reads as the source with the `--set` keys. Every other entry reads as before. Owner and mode are kept. The original goes into a backup directory (mode 700, copies 600), with a log of the command and the change;
+- an existing name, a missing source, a name with a space, `--add` with no source, `--set` without `--add`, `--apply` alone and an edit with a report are refused;
+- `--set` reads a JSON array, a JSON string with a line break and plain text, and writes PHP literals. `--from-template` copies the template's entry;
+- `--activate` and `--deactivate` change `active` only, and with `--in-lists` do the same in the instance list. An entry already in that state is left alone;
+- `--add --in-lists` copies the source's list entry in the list's own quotes, backs the list up too, and warns that the roles may replace the `uslims3_newlims` list;
+- an edit that a later line would undo is refused, with that line named, and nothing is changed;
+- run as an account that can't write the file, it is refused before anything is written;
+- `php_value_text()`, `cluster_set_option()`, `php_string_value()` and `php_key_like()` give the expected results.
