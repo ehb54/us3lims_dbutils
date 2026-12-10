@@ -1517,7 +1517,7 @@ function web_account_added_objects() {
 ## The access administration tables (us3_sql us3.sql), created in place by instance_access_tables, in dependency order.
 function access_tables() {
     return [ 'access_entitlement', 'access_group', 'access_group_member', 'access_policy_baseline', 'access_policy_revision',
-             'access_policy_override', 'protocol_run_grant', 'run_delegation', 'component_reuse_grant', 'access_audit' ];
+             'access_policy_override', 'protocol_run_grant', 'run_delegation', 'component_reuse_grant', 'access_audit', 'access_accepted_run' ];
 }
 
 ## Loads one us3_sql file into $db with the instance's own account. [ ok, error text ].

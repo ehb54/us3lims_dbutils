@@ -165,12 +165,12 @@ function schema_shape( $db ) {
     global $root;
     $shape = [];
     foreach ( rows( $root, "SELECT TABLE_NAME t, COLUMN_NAME c, ORDINAL_POSITION p, COLUMN_TYPE ty, IS_NULLABLE n, COLUMN_DEFAULT d, EXTRA e
-                            FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = '$db' AND TABLE_NAME NOT LIKE '\\_dbutils%' AND TABLE_NAME <> 'account_session' AND TABLE_NAME NOT IN ( 'access_entitlement', 'access_group', 'access_group_member', 'access_policy_baseline', 'access_policy_revision', 'access_policy_override', 'protocol_run_grant', 'run_delegation', 'component_reuse_grant', 'access_audit' )
+                            FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = '$db' AND TABLE_NAME NOT LIKE '\\_dbutils%' AND TABLE_NAME <> 'account_session' AND TABLE_NAME NOT IN ( 'access_entitlement', 'access_group', 'access_group_member', 'access_policy_baseline', 'access_policy_revision', 'access_policy_override', 'protocol_run_grant', 'run_delegation', 'component_reuse_grant', 'access_audit', 'access_accepted_run' )
                             ORDER BY t, p" ) as $r ) {
         $shape[] = "column {$r['t']}.{$r['p']} {$r['c']} {$r['ty']} null={$r['n']} default={$r['d']} {$r['e']}";
     }
     foreach ( rows( $root, "SELECT TABLE_NAME t, INDEX_NAME i, NON_UNIQUE u, GROUP_CONCAT( COLUMN_NAME ORDER BY SEQ_IN_INDEX ) c
-                            FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = '$db' AND TABLE_NAME NOT LIKE '\\_dbutils%' AND TABLE_NAME <> 'account_session' AND TABLE_NAME NOT IN ( 'access_entitlement', 'access_group', 'access_group_member', 'access_policy_baseline', 'access_policy_revision', 'access_policy_override', 'protocol_run_grant', 'run_delegation', 'component_reuse_grant', 'access_audit' )
+                            FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = '$db' AND TABLE_NAME NOT LIKE '\\_dbutils%' AND TABLE_NAME <> 'account_session' AND TABLE_NAME NOT IN ( 'access_entitlement', 'access_group', 'access_group_member', 'access_policy_baseline', 'access_policy_revision', 'access_policy_override', 'protocol_run_grant', 'run_delegation', 'component_reuse_grant', 'access_audit', 'access_accepted_run' )
                             GROUP BY t, i, u ORDER BY t, i" ) as $r ) {
         $shape[] = "index {$r['t']}.{$r['i']} unique=" . ( $r[ 'u' ] ? 0 : 1 ) . " ({$r['c']})";
     }
