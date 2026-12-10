@@ -58,5 +58,6 @@ Runs as root in the same images. It takes `git_cmd()`, `git_update()`, `give_bac
 - an update through `git_update()` (a branch change that adds a directory, then a pull) leaves nothing root-owned, `.git` included, with the checkout's owner and group, and us3 can then change the branch itself;
 - an update that fails stops with git's error, and still hands back the root-owned files an earlier version left;
 - `give_back_root_files_cmd()` leaves a checkout inside the checkout to its own turn, and a checkout that root owns alone;
+- a root-owned symlink in the checkout that points outside it is handed back itself (`chown -h`), and its target stays root's, also after the `chown -R` the updates do;
 - git older than 2.38, which ignores `-c safe.directory`, gets one global entry per checkout not yet listed, and none when `*` is listed; the container's own git reads `-c`;
 - no git call in a checkout in `uslims_git_info.php` goes around `git_cmd()`.

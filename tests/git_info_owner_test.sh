@@ -69,6 +69,18 @@ eval "$(php_call "give_back_root_files_cmd( '$ck/inner' )")"
 [ "$(stat -c %U $ck/inner/rootfile)" = us3 ] && ok "the inner checkout's own turn hands its file back" || bad "the inner checkout's file is still root's"
 rm -rf $ck/inner
 
+# A root-owned symlink in the checkout that points outside it: the link is handed back, never
+# its target (chown -h). The chown -R that --update-branch and --update-pull do leaves it too.
+echo secret > "$work/outside"
+ln -s "$work/outside" $ck/link
+eval "$(php_call "give_back_root_files_cmd( '$ck' )")"
+[ "$(stat -c %U "$work/outside")" = root ] && ok "a symlink pointing outside: its target stays root's" || bad "the hand-back chowned the target outside the checkout to $(stat -c %U "$work/outside")"
+[ "$(stat -c %U $ck/link)" = us3 ] && ok "a symlink pointing outside: the link itself is handed back" || bad "the link is $(stat -c %U $ck/link)"
+chown -h root:root $ck/link "$work/outside"
+chown -R us3:us3 $ck
+[ "$(stat -c %U "$work/outside")" = root ] && ok "chown -R of the checkout leaves a link's target outside it alone" || bad "chown -R chowned the target outside the checkout"
+rm -f $ck/link
+
 # A checkout root owns gets nothing handed back.
 git clone -q -b main "$work/origin.git" "$work/rootck" 2>/dev/null
 [ -z "$(php_call "give_back_root_files_cmd( '$work/rootck' )")" ] && ok "give_back_root_files_cmd() leaves a root-owned checkout alone" || bad "give_back for a root-owned checkout"

@@ -350,6 +350,9 @@ function safe_directory_global_cmds( $version_line, $listed, $dirs ) {
 ## Files root owns in checkout $dir go back to the checkout's owner and group (us3 or usadmin; the
 ## group the checkout's directory has). A checkout inside this one (an instance under webinfo's
 ## uslims3/) is left to its own turn. Returns the command, or '' when the checkout is root's own.
+## chown -h: a symlink is changed itself, never the file it points to, which may be outside the
+## checkout. This walks the whole checkout on every update, which takes time on a large one; it
+## is what lets a host an earlier version left with root-owned files recover.
 function give_back_root_files_cmd( $dir ) {
     $owner = function_exists( 'posix_getpwuid' ) ? posix_getpwuid( (int) @fileowner( $dir ) ) : false;
     $group = function_exists( 'posix_getgrgid' ) ? posix_getgrgid( (int) @filegroup( $dir ) ) : false;
@@ -357,7 +360,7 @@ function give_back_root_files_cmd( $dir ) {
         return '';
     }
     return 'find ' . escapeshellarg( $dir ) . " -mindepth 1 \\( -type d -exec test -e '{}/.git' \\; -prune \\)"
-        . ' -o -user root -exec chown ' . escapeshellarg( $owner[ 'name' ] . ':' . $group[ 'name' ] ) . ' {} +';
+        . ' -o -user root -exec chown -h ' . escapeshellarg( $owner[ 'name' ] . ':' . $group[ 'name' ] ) . ' {} +';
 }
 
 ## A git command that writes in checkout $dir (a branch change, a pull), as root. Then everything
