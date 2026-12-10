@@ -451,13 +451,9 @@ $us3bin    = "$us3_home/lims/bin";
 
 ## The web code runs as the PHP-FPM pool user when there is one (us3 on
 ## Ansible-built hosts), else as the web server account.
+$pool_group = '';
 if ( $web_user === '' ) {
-    foreach ( array_merge( glob( '/etc/php-fpm.d/*.conf' ) ?: [], glob( '/etc/php/*/fpm/pool.d/*.conf' ) ?: [] ) as $pool ) {
-        if ( preg_match( '/^\s*user\s*=\s*(\S+)/m', (string) @file_get_contents( $pool ), $m ) ) {
-            $web_user = $m[ 1 ];
-            break;
-        }
-    }
+    [ $web_user, $pool_group ] = php_fpm_pool_account( array_merge( glob( '/etc/php-fpm.d/*.conf' ) ?: [], glob( '/etc/php/*/fpm/pool.d/*.conf' ) ?: [] ) );
 }
 if ( $web_user === '' ) {
     $web_user = posix_getpwnam( 'apache' ) ? 'apache' : 'www-data';
@@ -466,7 +462,7 @@ $web_entry = posix_getpwnam( $web_user );
 if ( !$web_entry ) {
     error_exit( "web account '$web_user' not found; use --web-user" );
 }
-$web_group = posix_getgrgid( $web_entry[ 'gid' ] )[ 'name' ];
+$web_group = $pool_group !== '' ? $pool_group : posix_getgrgid( $web_entry[ 'gid' ] )[ 'name' ];
 
 $listen_config = "$us3bin/listen-config.php";
 $gridctl_dir   = is_file( "$us3bin/gridctl/listen-config.php.template" ) ? "$us3bin/gridctl" : $us3bin;

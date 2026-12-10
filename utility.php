@@ -276,6 +276,18 @@ function capture( $cmd ) {
     return [ implode( "\n", $lines ), $err, $rc ];
 }
 
+## The account a PHP-FPM pool runs as, [ user, group ], from the first pool file that sets a user ('' for what it
+## leaves unset). The roles run user us3, group apache: the process holds the pool's group, not the user's primary one.
+function php_fpm_pool_account( array $pool_files ) {
+    foreach ( $pool_files as $pool ) {
+        $text = (string) @file_get_contents( $pool );
+        if ( preg_match( '/^[ \t]*user[ \t]*=[ \t]*(\S+)/m', $text, $u ) ) {
+            return [ $u[ 1 ], preg_match( '/^[ \t]*group[ \t]*=[ \t]*(\S+)/m', $text, $g ) ? $g[ 1 ] : '' ];
+        }
+    }
+    return [ '', '' ];
+}
+
 ## Variables a PHP config file defines, read in a separate process so that an
 ## old config's own helper functions cannot clash with utility.php's.
 ## $why is set to the reason when the file cannot be read.
