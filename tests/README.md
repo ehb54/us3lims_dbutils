@@ -34,3 +34,16 @@ Runs as root in the same images. It builds a stack of 4.3.0 checkouts whose grid
 - `--check` creates no backup directory;
 - `--apply` keeps `report-<time>-pid<pid>.log` (mode 600, owned by the sudo user) in its backup directory, named after that directory, with the command, the OS, PHP and MariaDB versions, step 0's lines, the error that stopped it, and how the run ended;
 - an `--apply` that its check pass refuses creates nothing.
+
+## extract_test.sh (uslims_extract.php)
+
+Runs as the image's user. It clones us3_sql from GitHub (set `US3_SQL_URL` for a local mirror, `EXTRACT=0` to skip) and builds source instances from three pinned commits (release-2023-Q4, before people.userNamePAM and people_audit; release-2026-Q3, 4.2.0; main, 4.3.0), each with a newly created main instance as the target, on one server whose zone is +05:00. The source holds eight people whose data cross-references: a chosen person's solution uses another's buffer, staff ran a model on a chosen person's data, a custom-grid model belongs to someone else's experiment, a rotor calibration names someone else's run, GMP e-sign and status JSON name a reviewer, a raw data row names a deleted solution. The target already has one of the chosen people (its administrator) and a staff member, under other IDs. The tests check that:
+
+- with no arguments it prints help only;
+- the export refuses an unknown email, an ID column it does not know, a table or column name that is not a plain identifier, and a job gfac still holds, notes a result left running with no job anywhere, and `--plan` writes nothing;
+- the package is mode 600 and the source is unchanged;
+- the import refuses a target with a trigger, rows larger than the server's max_allowed_packet, a package whose references do not resolve (rolled back, nothing changed), a manifest whose tables are not the data's, a second import, and a leftover staging database, which `--drop-staging` removes; `--plan` changes nothing;
+- every chosen row arrives with the same ID and bytes (blobs with every byte value, UTF-8 text, FLOAT columns), the other people's rows do not, people named in the data arrive without login or address, the Optima login is blanked;
+- the target's administrator and staff member take the source's IDs and GUIDs and keep their logins, the target's other rows that were in the way move and their references follow;
+- `--add` refuses a target no import of these people filled, a row of the target's own under an ID the package needs, and a row the source changed since; with new work in the source (an experiment with its data, a model owned by a newly named person, an analysis, a solution), `--plan` counts the new rows and changes nothing, the add brings exactly them, byte for byte, keeps the target's own change to a person, and a second `--add` of the same package adds nothing;
+- people_audit is converted from the source's zone to UTC, userNamePAM is set from email for a source older than it, and autoflow's next ID is past autoflowHistory's.
