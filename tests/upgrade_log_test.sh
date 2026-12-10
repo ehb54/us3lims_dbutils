@@ -117,10 +117,11 @@ grep -qF '[ok   ]' /var/tmp/check-quiet.out && bad "--check --quiet prints no [o
 [ "$(grep -c '0. Stack code' /var/tmp/check-quiet.out)" -le 1 ] && ok "--check --quiet prints step 0's header at most once" || bad "--check --quiet repeats step 0's header"
 # step() and report() themselves: a step with only [ok] lines prints nothing, the next one its header once.
 { echo '<?php'; awk '/^function (apply_log_text|step|report)\(/,/^}/' $UP; awk '/^function (headerline|echoline)\(/,/^}/' /repo/utility.php; } > /var/tmp/sr.php
-php -r 'require "/var/tmp/sr.php"; $quiet = true; $quiet_header = ""; $failures = $pending = $needs_input = 0;
-        step( "A. only ok" ); report( "ok", "a1" ); report( "ok", "a2" ); step( "B. has a note" ); report( "ok", "b1" ); report( "note", "b2" ); report( "todo", "b3" );' > /var/tmp/sr.out 2>&1
-! grep -q 'A. only ok' /var/tmp/sr.out && [ "$(grep -c 'B. has a note' /var/tmp/sr.out)" = 1 ] && ! grep -qF '[ok   ]' /var/tmp/sr.out && grep -qF '[note ] b2' /var/tmp/sr.out && grep -qF '[todo ] b3' /var/tmp/sr.out \
-    && ok "--quiet: a step with only [ok] lines prints nothing, another its header once and its other lines" || { bad "--quiet step()/report():"; cat /var/tmp/sr.out; }
+php -r 'require "/var/tmp/sr.php"; $quiet = true; $quiet_header = ""; $quiet_notes = 0; $failures = $pending = $needs_input = 0;
+        step( "A. only ok and a note" ); report( "ok", "a1" ); report( "note", "a2" ); step( "B. has a todo" ); report( "ok", "b1" ); report( "note", "b2" ); report( "todo", "b3" ); echo "notes=$quiet_notes\n";' > /var/tmp/sr.out 2>&1
+! grep -q 'A. only ok' /var/tmp/sr.out && [ "$(grep -cx '== B. has a todo' /var/tmp/sr.out)" = 1 ] && ! grep -qF '[ok   ]' /var/tmp/sr.out && ! grep -qF '[note ]' /var/tmp/sr.out \
+    && grep -qF '[todo ] b3' /var/tmp/sr.out && grep -qx 'notes=2' /var/tmp/sr.out && ! grep -q '^=====' /var/tmp/sr.out \
+    && ok "--quiet: no [ok] or [note] line, a one-line label only for a step with something else, and the notes counted" || { bad "--quiet step()/report():"; cat /var/tmp/sr.out; }
 has /var/tmp/check-quiet.out "gridctl is not the 4.3.0 contract" "--check --quiet still prints the error that stops the run"
 echo 4.2.0 > /srv/www/htdocs/common/VERSION
 php $UP --check --quiet --web-user us3 > /var/tmp/check-quiet2.out 2>&1

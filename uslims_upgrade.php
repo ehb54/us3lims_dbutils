@@ -204,9 +204,10 @@ Options
 --status                     : --check on a running host: step 1's idle checks are reported as
                                [busy] instead of stopping the run, so an upgraded host can be
                                checked for what is still open without stopping it
---quiet                      : leave out the [ok] lines, and the step headers of steps that have
-                               nothing else to show; every other line and the summary still print.
-                               An --apply's report file still has every line
+--quiet                      : leave out the [ok] and [note] lines, and give each step that has
+                               anything else to show a one-line label instead of its banner; the
+                               end says how many notes were left out. An --apply's report file
+                               still has every line
 --apply                      : make the changes (each changed file is backed up first)
 --yes                        : no longer needed: --apply makes the changes --check lists
                                without asking. Settings with no value to propose are reported
@@ -270,6 +271,8 @@ $assume_yes    = false;
 $quiet         = false;
 ## --quiet: the current step's header, until a line of that step is shown (step(), report()).
 $quiet_header  = '';
+## --quiet: the [note] lines left out, for the end of the run.
+$quiet_notes   = 0;
 ## Set by the roles' play, which idles /etc/crontab only: a LIMS job line in us3's crontab or /etc/cron.d doesn't stop this
 ## run, and one starting gridctl still does. In the environment, so a play can pass it to a script from before it.
 $cron_jobs_elsewhere_ok = getenv( 'LIMS_CRON_JOBS_ELSEWHERE_OK' ) === '1';
@@ -558,9 +561,10 @@ function step( $title ) {
         headerline( $title );
         return;
     }
-    ## --quiet: the report file gets the header now; the terminal gets it with the step's first line shown.
-    $quiet_header = "\n" . headerline( $title, "=", 80, false );
-    apply_log_text( $quiet_header );
+    ## --quiet: the report file gets the full header now; the terminal gets a one-line label with
+    ## the step's first line shown.
+    apply_log_text( "\n" . headerline( $title, "=", 80, false ) );
+    $quiet_header = "== $title\n";
 }
 
 ## 'input' is a todo this script cannot carry out itself, because the value has to
@@ -578,9 +582,11 @@ function report( $status, $msg ) {
         $needs_input++;
     }
     $line = sprintf( "  [%-5s] %s\n", $status, $msg );
-    global $quiet, $quiet_header;
+    global $quiet, $quiet_header, $quiet_notes;
     if ( !empty( $quiet ) ) {
-        if ( $status === 'ok' ) {
+        if ( $status === 'ok' || $status === 'note' ) {
+            ## Counted, so the end of the run can say how many notes were left out.
+            $quiet_notes += $status === 'note' ? 1 : 0;
             apply_log_text( $line );
             return;
         }
@@ -4465,6 +4471,10 @@ if ( $failures ) {
     }
 } else {
     echo "All checks passed.\n";
+}
+if ( $quiet && $quiet_notes ) {
+    echo "--quiet left out $quiet_notes [note] line(s); "
+       . ( $apply ? "the report file has them.\n" : "run without --quiet to see them.\n" );
 }
 if ( $apply && $changes ) {
     global $util_backup_dir;

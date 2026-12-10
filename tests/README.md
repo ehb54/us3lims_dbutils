@@ -47,4 +47,4 @@ Runs as root in the same images, against a server with `skip-name-resolve` and n
 - `gfac_grants_missing()` and `gfac_grants_host_matchable()` give the expected answers, and the remedy `uslims_upgrade.php` prints names the command, with no hand-typed gfac SQL left in it or in `migrations/`;
 - a server without a gfac account is reported, exit 1.
 
-The `--quiet` checks are in `upgrade_log_test.sh`: `--check --quiet` prints no `[ok]` line and no header for a step with only `[ok]` lines; with a stale checkout it prints step 0's header once, before the FAIL; `--apply --quiet` prints no `[ok]` line while its report file keeps them, the step headers and the error; and the check pass `--apply` runs drops `--quiet`.
+The `--quiet` checks are in `upgrade_log_test.sh`: `--check --quiet` prints no `[ok]` line; `step()` and `report()` print no `[ok]` or `[note]` line, a one-line label only for a step with anything else, and count the notes left out; with a stale checkout it prints step 0's header once, before the FAIL; `--apply --quiet` prints no `[ok]` line while its report file keeps them, the step headers and the error; and the check pass `--apply` runs drops `--quiet`.
