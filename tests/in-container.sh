@@ -38,4 +38,7 @@ SRC_SOCK=/var/tmp/source.sock DST_SOCK=/var/tmp/target.sock php /repo/tests/gran
 if [ -d /us3_sql ]; then
     SRC_SOCK=/var/tmp/source.sock US3_SQL_DIR=/us3_sql US3_SQL_BASE_DIR=/us3_sql_base php /repo/tests/row_versions_test.php || rc=1
 fi
+if [ -d /us3_sql ] && [ -x /us3_sql/tools/web_runtime_account.sh ]; then
+    SRC_SOCK=/var/tmp/source.sock US3_SQL_DIR=/us3_sql php /repo/tests/web_account_test.php || rc=1
+fi
 exit $rc

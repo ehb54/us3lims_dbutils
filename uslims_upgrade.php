@@ -4236,6 +4236,9 @@ if ( !$instance_configs ) {
         if ( $failures === $schema_mark && !in_array( 'us3.sql', $sql_missing, true ) ) {
             run_instance_migrations( $conn, $cfg[ 'dbname' ], $required_version, $apply, $context,
                                       [ 'instance_procedures' ] );
+            ## The sign-in table and the restricted web account the procedures' callers use
+            run_instance_migrations( $conn, $cfg[ 'dbname' ], $required_version, $apply, $context,
+                                      [ 'instance_web_account' ] );
         }
 
         mysqli_close( $conn );

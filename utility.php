@@ -1502,6 +1502,18 @@ function procedure_load_blocker( $log_bin, $trust_creators, $has_super ) {
          . " create functions; set log_bin_trust_function_creators=1 (SET GLOBAL and my.cnf), then rerun";
 }
 
+## The password of an instance's restricted web account: the first 32 hex digits of the HMAC-SHA256 of
+## "us3-web:<database>" keyed with the instance account's password. us3_sql's tools/web_runtime_account.sh and
+## newinst's makeconfig.php derive the same value, so nothing stores a second secret.
+function web_account_password( $db, $instance_password ) {
+    return substr( hash_hmac( 'sha256', "us3-web:$db", (string) $instance_password ), 0, 32 );
+}
+
+## The tables the web account migration adds in place, which the schema check leaves to it.
+function web_account_added_objects() {
+    return [ 'account_session' ];
+}
+
 ## Loads one us3_sql file into $db with the instance's own account. [ ok, error text ].
 function load_instance_sql_file( array $cfg, $sql_dir, $file, $client_options = '' ) {
     $db = $cfg[ 'dbname' ];

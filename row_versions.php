@@ -267,7 +267,8 @@ function row_version_preflight( $conn, $db, array $manifest, array $context ) {
         $schema = release_instance_schema( $context[ 'sql_dir' ] );
         $missing = $schema === null ? null
                  : instance_schema_mismatches( $conn, $db, $schema, array_merge( dispatch_tables_newer_than_schema_revs(),
-                                               row_version_added_objects(), [ 'people_audit.created_at_utc' ] ) );
+                                               row_version_added_objects(), web_account_added_objects(),
+                                               [ 'people_audit.created_at_utc' ] ) );
         if ( $missing === null ) {
             $problems[] = "could not compare $db with the release's us3.sql";
         } elseif ( $missing ) {
