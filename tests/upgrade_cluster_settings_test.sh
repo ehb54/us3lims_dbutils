@@ -164,7 +164,12 @@ printf '<?php\n$us3bin = exec( "ls -d ~us3/lims/bin" );\nrequire "$us3bin/cluste
 run --apply
 cmp cluster_config.before cluster_config.php || { echo "a file the installed cluster_status.php reads was moved"; cat output; exit 1; }
 grep -q "\[note \] $PWD/cluster_config.php stays: the installed $PWD/cluster_status.php still reads it" output || { echo "no note for a file still read"; cat output; exit 1; }
-rm cluster_config.php cluster_config.before cluster_status.php
+# Only a require or include line counts: a cluster_status.php that just names the file in a comment
+# doesn't read it, so the file is moved.
+printf '<?php\n## cluster_config.php is retired: the clusters come from global_config.php\n# require "$us3bin/cluster_config.php";\n' > cluster_status.php
+run --apply
+[ ! -e cluster_config.php ] && cmp cluster_config.before backups/lims-bin-cluster_config.php || { echo "a comment that names the file kept it in place"; cat output; exit 1; }
+rm backups/lims-bin-cluster_config.php cluster_config.before cluster_status.php
 
 # Unsupported sources reach the end of the check with an actionable input and no partial write.
 for definition in copy function include nested; do

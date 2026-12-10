@@ -778,17 +778,18 @@ function fatal( $msg ) {
                 . ( $changes ? "$changes change(s) were already made; see the backup directory." : "Nothing was changed." ) );
 }
 
+## Whether a cluster_status.php still loads ~us3/lims/bin/cluster_config.php, as releases before
+## 4.3.0 do with require "$us3bin/cluster_config.php";. Only a require or include line counts, not
+## a comment that names the file. A missing cluster_status.php loads nothing.
+function reads_old_probe_file( $cluster_status ) {
+    $code = is_file( $cluster_status ) ? (string) @file_get_contents( $cluster_status ) : '';
+    return preg_match( '/^\s*(?:require|include)(?:_once)?\b[^;\n]*cluster_config\.php/m', $code ) === 1;
+}
+
 ## Create this run's backup directory, once, in a known absolute place. Called
 ## before anything that backs a file up, so utility.php's relative default
 ## ("backup-<timestamp>-pid<pid>" in the current directory) is never the
 ## one used.
-## Whether a cluster_status.php still reads ~us3/lims/bin/cluster_config.php, as releases before
-## 4.3.0 do ("require "$us3bin/cluster_config.php""). A missing file reads nothing.
-function reads_old_probe_file( $cluster_status ) {
-    $code = is_file( $cluster_status ) ? (string) @file_get_contents( $cluster_status ) : '';
-    return strpos( $code, 'cluster_config.php' ) !== false;
-}
-
 function ensure_backup_dir() {
     global $util_backup_dir, $backup_prefix;
     if ( !isset( $util_backup_dir ) || !strlen( $util_backup_dir ) ) {
