@@ -4149,6 +4149,14 @@ run_host_migrations( null, $required_version, $apply,
                       [ 'wwwpath' => $wwwpath, 'us3_home' => $us3_home ],
                       [ 'dbinst_base_common_dir_backfill' ] );
 
+## The web credential file and the host operator list the 4.3.0 pages read.
+run_host_migrations( null, $required_version, $apply,
+                      [ 'wwwpath' => $wwwpath, 'us3_home' => $us3_home, 'web_group' => $web_group ],
+                      [ 'host_web_credentials' ] );
+run_host_migrations( null, $required_version, $apply,
+                      [ 'wwwpath' => $wwwpath, 'instance_configs' => $instance_configs ],
+                      [ 'host_operator_list' ] );
+
 ## us3_sql's checkout: the dispatch tables' definitions.
 $sql_dir = "$us3_home/lims/database/sql";
 ## uslims_daily_backup.php's dump directory, where row versions look for a backup of each instance.

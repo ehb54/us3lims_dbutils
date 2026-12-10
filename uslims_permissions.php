@@ -496,6 +496,20 @@ if ( $pam_check ) {
 
 check_pam();
 
+## A name a person's PAM account may have: the same shape as the LIMS accepts (us3_pam_name_ok), and no service account.
+function pam_name_usable( $name ) {
+    $name = (string) $name;
+    if ( !preg_match( '/^[A-Za-z0-9][A-Za-z0-9._@+|-]*$/', $name ) || strlen( $name ) > 63 ) {
+        return false;
+    }
+    $lower = strtolower( $name );
+    if ( in_array( $lower, [ 'root', 'mysql', 'mariadb.sys', 'us3php', 'gfac', 'lims3_admin', 'limsadmin', 'grants', 'superuser',
+                             'new_us3user', 'us3_notice', 'public' ], true ) ) {
+        return false;
+    }
+    return !preg_match( '/_(web|sec|user)$/', $lower ) && !is_system_user( $name );
+}
+
 function do_user_delete( $user ) {
     global $db_handle;
     return db_obj_result( $db_handle, "DROP USER '$user'" );
@@ -693,6 +707,14 @@ if ( count( $grant_integrity ) ) {
 
             $host = '%';
 
+            ## A name that is not a PAM account name (it could reach a service account) is never grant-checked or fixed.
+            if ( !pam_name_usable( $orow->userNamePAM ) ) {
+                if ( (string) $orow->userNamePAM !== '' ) {
+                    print sprintf( $fmt, $db, $orow->userNamePAM, $orow->userlevel, "-", "skipped: not a usable PAM account name" );
+                }
+                continue;
+            }
+
             $remaining_users = array_diff( $remaining_users, [ $orow->userNamePAM ] );
 
             $tofix = analyze_grants(
@@ -735,6 +757,10 @@ if ( count( $grant_integrity ) ) {
             }
         }
         foreach ( $remaining_users as $user ) {
+            if ( !pam_name_usable( $user ) ) {
+                print "not touching '$user': not a usable PAM account name\n";
+                continue;
+            }
             # these are not in the people table for the db
             # silently remove the grants
             $host = '%';

@@ -36,3 +36,14 @@ The `instance_web_account` migration on an instance with no sign-in table. The t
 - a rerun finds nothing to do, a changed grant set is granted again, a missing root password is reported, and a legacy configuration gets a note.
 
 It needs `US3_SQL_DIR` with `tools/web_runtime_account.sh`.
+
+## host_migrations_test.php
+
+The `host_web_credentials` and `host_operator_list` migrations, and the PAM name check in `uslims_permissions.php`. The tests check that:
+
+- the web credential file gets only `[gfac]` and `[globalstats]`, with mode 0640, and the host file is left as it was;
+- an existing web file and an operator-set `$host_operators` are never replaced, and a rerun changes nothing;
+- the operator list holds the level 5 emails of every instance, and is not written at all when an instance cannot be read;
+- a name that could reach a service account or carries a quote is refused for a grant check or fix.
+
+It needs `US3_SQL_DIR` only to decide whether to run its database part.
