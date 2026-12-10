@@ -61,9 +61,8 @@ upgraded separately, and the code must be upgraded first. README.md's "Upgrading
 gives the whole procedure, in this order:
 
     1. Let any dispatch request settle, then stop the web server and the gridctl services
-       ("systemctl stop us3-listen"; on a host without that unit, "php services.php stop" as us3,
-       while the host's installed copy can still read its own listen-config.php), and comment
-       out the LIMS cron entries.
+       ("systemctl stop us3-listen"; every LIMS host has that unit, and step 1 fails one without
+       it), and comment out the LIMS cron entries.
     2. Check each checkout for local changes: "php uslims_git_info.php". Record each checkout's
        commit, branch and local changes, and db_config.php, with README.md's command, which
        writes ~us3/lims/etc/pre-upgrade-checkouts.txt, pre-upgrade-changes/ and
@@ -621,26 +620,25 @@ function report_input( $msg, $asked_on_apply ) {
 }
 
 ## How to stop and start the gridctl services (ultrascan-tickets#1406): through the us3-listen
-## unit where it is installed. It is a oneshot unit that stays active after its start, so
-## services.php run by hand leaves it marked active, and a later "systemctl start" then does
-## nothing. Only a host without the unit runs services.php as us3, which also needs a
-## listen-config.php the installed code can read (gridctl_bootstrap.php refuses a pre-upgrade one).
+## unit, which every LIMS host must have (us3_listen_unit_user_outcome() fails a host without
+## it). It is a oneshot unit that stays active after its start, so services.php run by hand
+## leaves it marked active, and a later "systemctl start" then does nothing.
 function services_stop_hint( $unit_loaded, $listen_config_v2, $us3bin ) {
     if ( $unit_loaded ) {
         return "systemctl stop us3-listen";
     }
-    if ( $listen_config_v2 ) {
-        return "sudo -u us3 bash -c " . escapeshellarg( "cd $us3bin && php services.php stop" );
-    }
-    return "kill those processes as us3 (this host has no us3-listen unit, and services.php cannot run yet:"
-         . " listen-config.php is still the pre-upgrade format, which the new code refuses. Stopping the"
-         . " services before pulling the new code avoids this)";
+    ## Step 1 fails such a host for the missing unit too, but it still has to be made idle first.
+    return "systemctl stop us3-listen, once the us3-listen unit is installed (it is not: see below); until then, "
+         . ( $listen_config_v2
+             ? "sudo -u us3 bash -c " . escapeshellarg( "cd $us3bin && php services.php stop" )
+             : "kill those processes as us3 (services.php cannot run yet: listen-config.php is still the"
+               . " pre-upgrade format, which the new code refuses)" );
 }
 
-function services_start_hint( $unit_loaded, $unit_active, $us3bin ) {
+function services_start_hint( $unit_loaded, $unit_active ) {
     if ( !$unit_loaded ) {
-        return "start the services as us3 (this host has no us3-listen unit):   sudo -u us3 bash -c "
-             . escapeshellarg( "cd $us3bin && php services.php start" );
+        return "install the us3-listen unit, which every LIMS host must have, then start the services:"
+             . "   systemctl start us3-listen";
     }
     if ( $unit_active ) {
         return "start the services:   systemctl restart us3-listen   (the unit still reads active, as after a"
@@ -1000,14 +998,17 @@ function systemctl_show_properties( $output ) {
 ## which cannot be thrown off by any ordering systemd chooses on any
 ## version, past or future.
 function us3_listen_unit_user_outcome( $rc, $loadState, $user ) {
+    ## Every LIMS host must run gridctl through the us3-listen unit (ultrascan-tickets#1406): a host
+    ## without it, or one where it can't be checked, fails, rather than being noted and passed.
     if ( $rc !== 0 ) {
-        return [ 'note', "could not query the us3-listen systemd unit (systemctl exited $rc);"
-                        . " skipping the User= check" ];
+        return [ 'FAIL', "could not query the us3-listen systemd unit (systemctl exited $rc); every LIMS"
+                        . " host must run gridctl through that unit, so this can't pass unchecked" ];
     }
 
     if ( $loadState !== 'loaded' ) {
-        return [ 'note', "us3-listen.service is not installed on this host ($loadState);"
-                        . " skipping the User= check" ];
+        return [ 'FAIL', "us3-listen.service is not installed on this host ($loadState); every LIMS host must"
+                        . " run gridctl through that unit (User=us3, as us3lims-roles' start-lims-services role"
+                        . " installs it): install it, systemctl daemon-reload, and rerun" ];
     }
 
     if ( $user === '' || $user === 'root' ) {
@@ -4528,7 +4529,7 @@ if ( $apply && $changes ) {
 ## run had finished cleanly.
 if ( $apply && !$failures && !$needs_input && !$declined ) {
     ## The preflight required an idle host, so this is a start (a restart only when the unit still
-    ## reads active), through the us3-listen unit where it is installed (services_start_hint()). The
+    ## reads active), through the us3-listen unit (services_start_hint()). The
     ## services run as us3, by the unit's User=us3 or sudo -u us3: as root they would leave root-owned state.
     $unit_loaded = us3_listen_unit_loaded( $unit_state );
     echo "\nFinish the upgrade in this order:\n"
@@ -4538,7 +4539,7 @@ if ( $apply && !$failures && !$needs_input && !$declined ) {
        . "     handle jobs. If the host has no dispatch heartbeat check yet (us3lims-roles\n"
        . "     adds it), add it to /etc/crontab:\n"
        . "     */5 * * * * us3 /usr/bin/php $us3bin/dispatch_heartbeat_check.php >/dev/null 2>&1\n"
-       . "  2. " . services_start_hint( $unit_loaded, $unit_state === 'active', $us3bin ) . "\n"
+       . "  2. " . services_start_hint( $unit_loaded, $unit_state === 'active' ) . "\n"
        . "  3. refresh the cluster health table once, so no cluster shows as stale:\n"
        . "     sudo -u us3 php $gridctl_dir/cluster_status.php\n"
        . "  4. verify that only the LIMS cron entries active before the upgrade were restored,\n"

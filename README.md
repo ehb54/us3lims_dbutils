@@ -20,10 +20,11 @@ the tools ask (the backup tool and stage2 ask y/n). The blocks call `command cp`
    a held one: that needs the web server and services running. Then stop the web server (or
    otherwise block access), so nothing can write to any LIMS database while the upgrade runs.
    Take the gridctl services out of service too, so nothing is submitted while the code
-   moves: `systemctl stop us3-listen` (on a host without that unit, `php services.php stop` as us3
-   in `~us3/lims/bin`; run by hand, it leaves the unit marked active, so a later
-   `systemctl start us3-listen` does nothing), then comment out the LIMS cron lines,
+   moves: `systemctl stop us3-listen`, then comment out the LIMS cron lines,
    wherever they are (`/etc/crontab`, us3's crontab or `/etc/cron.d`).
+   Every LIMS host runs gridctl through the us3-listen unit, and `uslims_upgrade.php` fails a host
+   without it. Don't run `services.php stop` or `start` by hand: the unit stays marked active after a
+   `services.php stop`, so a later `systemctl start us3-listen` does nothing.
 2. Check each checkout for local changes as root: `php uslims_git_info.php` (`--diff-report`
    shows them). Before resolving them, record as root each checkout's commit, branch and local
    changes, staged and not, and this repo's `db_config.php`, which "Backing out a failed upgrade"
@@ -108,7 +109,7 @@ the tools ask (the backup tool and stage2 ask y/n). The blocks call `command cp`
    step 1, except any leftover `gridctl.php`, `gridctl_pro.php` or `gridctl_dev.php` lines `--apply`
    removed (the others, such as `cluster_status.php` and the nightly backup, stay off until you do,
    and a later run of the roles' play leaves them off too), then start the services as it prints:
-   `systemctl start us3-listen`, or `php services.php start` as us3 on a host without that unit.
+   `systemctl start us3-listen`.
 10. Validate: restart the web server, confirm the host is actually serving again, and test
     (log in, submit a job, check queue_viewer.php) before considering the host upgraded.
 
@@ -165,8 +166,8 @@ the databases and every file `uslims_upgrade.php --apply` changed. Restoring the
 discards everything written since step 5 of "Upgrading a host", including any job submitted on
 the new release. Run it the way "Upgrading a host" says, from the same root login shell.
 
-1. Stop the web server and the gridctl services (`systemctl stop us3-listen`, or `php services.php
-   stop` as us3 in `~us3/lims/bin` on a host without that unit), and comment out the LIMS cron lines.
+1. Stop the web server and the gridctl services (`systemctl stop us3-listen`), and comment out the
+   LIMS cron lines.
 2. Put db_config.php back from the copy step 2 of "Upgrading a host" saved, and every checkout
    back as that step recorded it, at its commit with its local changes, staged and not, as root.
    Then the files git wrote are given to each checkout's owner, once all are back, since a
@@ -266,7 +267,7 @@ the new release. Run it the way "Upgrading a host" says, from the same root logi
    before step 1, and remove the dispatch heartbeat line if step 9 of the upgrade added one (the
    old gridctl doesn't have it). Then start the old release's services with `systemctl start us3-listen`
    (`systemctl restart us3-listen` if they were stopped with `services.php stop`, which leaves the
-   unit marked active), or `php services.php start` as us3 on a host without that unit. Start
+   unit marked active). Start
    the web server. Test as in step 10 of "Upgrading a host": log in, submit a job, and watch it
    finish in queue_viewer.php.
 
@@ -315,7 +316,7 @@ the new release. Run it the way "Upgrading a host" says, from the same root logi
    - moves an existing host to the Slurm submission contract; run as root at step 8 of "Upgrading a host" above, once the jobs are finished, every repo has moved and stage2 has rebuilt the instances
    - host configuration only: the stack code and the database schema are upgraded separately, and the code must be in place first
      0. checks that every stack checkout (us3_sql included) is at 4.3.0 or newer, read from each repository's VERSION, and refuses to go further while one is older (each instance docroot is its own dbinst clone, so each is checked on its own)
-     1. refuses to run unless the host is idle: none of listen, manage-us3-pipe, submitctl, dispatchone or esign running (however they were started, not only via the us3-listen unit), no jobmonitor and no unfinished gfac.analysis row, no unsettled dispatch request, no cleanup claim, an empty local Slurm queue, no node allocated, no other client on MariaDB, nobody else logged in, and the LIMS cron entries commented out; every failing check is reported before it stops. A login that has to stay, such as a console autologin or a monitor, is listed as a note instead when ```--allow-login user[,user]``` (or ```LIMS_ALLOW_LOGINS``` in the environment, comma-separated) names its user; any other login still fails the check
+     1. refuses to run unless the host is idle: none of listen, manage-us3-pipe, submitctl, dispatchone or esign running (however they were started, not only via the us3-listen unit), no jobmonitor and no unfinished gfac.analysis row, no unsettled dispatch request, no cleanup claim, an empty local Slurm queue, no node allocated, no other client on MariaDB, nobody else logged in, and the LIMS cron entries commented out; every failing check is reported before it stops. A login that has to stay, such as a console autologin or a monitor, is listed as a note instead when ```--allow-login user[,user]``` (or ```LIMS_ALLOW_LOGINS``` in the environment, comma-separated) names its user; any other login still fails the check. It also fails a host without the us3-listen unit, or one whose unit doesn't run as us3: every LIMS host runs gridctl through that unit
      2. rewrites listen-config.php from the gridctl template, carrying the site's values
      3. deactivates cluster entries the Slurm code cannot submit to (anything whose submittype is not slurm; a metascheduler pool stays active), or with --convert-http converts the national HPC entries left over from Airavata (active or not) to the template's SSH shape -- conversion leaves the entry inactive; set its env_script_lines and `active` in global_config.php by hand -- then sets the global_config.php settings the new code requires (initial stall-timer defaults, tenant scope, local cluster)
      4. records the host key for each active cluster, and checks ssh for us3 and the web account (the PHP-FPM pool user); authorizes an account's own key too, but only for the host's own local cluster -- a remote cluster still needs that account's key created if missing and authorized for login by hand

@@ -126,11 +126,16 @@ php -r 'require "/var/tmp/sr.php"; $quiet = true; $quiet_header = ""; $quiet_not
 { echo '<?php'; awk '/^function services_(stop|start)_hint\(/,/^}/' $UP; } > /var/tmp/sh.php
 hint() { php -r 'require "/var/tmp/sh.php"; $a = array_map( function ( $v ) { return $v === "1"; }, array_slice( $argv, 2 ) ); echo $argv[1] === "stop" ? services_stop_hint( $a[0], $a[1], "/u/bin" ) : services_start_hint( $a[0], $a[1], "/u/bin" );' "$@"; }
 [ "$(hint stop 1 0)" = "systemctl stop us3-listen" ] && [ "$(hint stop 1 1)" = "systemctl stop us3-listen" ] && ok "stop: systemctl stop us3-listen where the unit is installed" || bad "stop with the unit: $(hint stop 1 1)"
-hint stop 0 1 | grep -qF "sudo -u us3 bash -c 'cd /u/bin && php services.php stop'" && ok "stop: services.php as us3 without the unit" || bad "stop without the unit: $(hint stop 0 1)"
-hint stop 0 0 | grep -q "no us3-listen unit, and services.php cannot run yet" && ok "stop: no unit and an old listen-config says why services.php can't" || bad "stop, no unit, old config: $(hint stop 0 0)"
+hint stop 0 1 | grep -q "once the us3-listen unit is installed (it is not" && hint stop 0 1 | grep -qF "sudo -u us3 bash -c 'cd /u/bin && php services.php stop'" && ok "stop without the unit: install it; until then services.php as us3" || bad "stop without the unit: $(hint stop 0 1)"
+hint stop 0 0 | grep -q "kill those processes as us3 (services.php cannot run yet" && ok "stop: no unit and an old listen-config says why services.php can't" || bad "stop, no unit, old config: $(hint stop 0 0)"
 [ "$(hint start 1 0)" = "start the services:   systemctl start us3-listen" ] && ok "start: systemctl start us3-listen" || bad "start with the unit: $(hint start 1 0)"
 hint start 1 1 | grep -q "systemctl restart us3-listen" && ok "start: restart when the unit still reads active" || bad "start, unit active: $(hint start 1 1)"
-hint start 0 0 | grep -qF "sudo -u us3 bash -c 'cd /u/bin && php services.php start'" && ok "start: services.php as us3 without the unit" || bad "start without the unit: $(hint start 0 0)"
+hint start 0 0 | grep -q "install the us3-listen unit, which every LIMS host must have" && ! hint start 0 0 | grep -q "services.php" && ok "start without the unit: install it; no services.php" || bad "start without the unit: $(hint start 0 0)"
+# Every LIMS host must have the us3-listen unit: a missing one, or one systemctl can't show, is a FAIL.
+{ echo '<?php'; awk '/^function us3_listen_unit_user_outcome\(/,/^}/' $UP; } > /var/tmp/uo.php
+uo() { php -r 'require "/var/tmp/uo.php"; echo us3_listen_unit_user_outcome( (int) $argv[1], $argv[2], $argv[3] )[0];' "$@"; }
+[ "$(uo 0 not-found '')" = FAIL ] && [ "$(uo 1 '' '')" = FAIL ] && [ "$(uo 0 loaded us3)" = ok ] && [ "$(uo 0 loaded '')" = FAIL ] \
+    && ok "a missing or unreadable us3-listen unit is a FAIL; one running as us3 is ok" || bad "us3-listen unit outcomes: $(uo 0 not-found '') $(uo 1 '' '') $(uo 0 loaded us3) $(uo 0 loaded '')"
 { grep -nF "start the services as us3:   sudo -u us3 bash -c 'cd \$us3bin" $UP; grep -nF '? "cd $us3bin && php services.php stop"' $UP; } \
     && bad "uslims_upgrade.php still prints the old services.php advice" || ok "the old services.php start and stop advice is gone"
 has /var/tmp/check-quiet.out "gridctl is not the 4.3.0 contract" "--check --quiet still prints the error that stops the run"
