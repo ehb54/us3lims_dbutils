@@ -37,10 +37,11 @@ Runs as root in the same images. It builds a stack of 4.3.0 checkouts whose grid
 
 ## git_info_owner_test.sh (ultrascan-tickets#1407)
 
-Runs as root in the same images. It takes `git_cmd()` and `give_back_root_files_cmd()` from `uslims_git_info.php`, and runs the commands they build on a checkout that us3 owns, cloned from an origin with two branches. The second branch changes a file and adds a directory, as a release does. root's git config is unreadable to us3. The tests check that:
+Runs as root in the same images. It takes `git_cmd()`, `git_update()`, `give_back_root_files_cmd()` and the safe.directory functions from `uslims_git_info.php` (and `run_cmd()`/`error_exit()` from `utility.php`). It runs them on a checkout that us3 owns, cloned from an origin with two branches; the second changes a file and adds a directory, as a release does. root's global git config trusts no checkout. The tests check that:
 
-- `git_cmd()` runs git as the checkout's owner, with the owner's HOME; a status works and leaves `.git/index` alone;
-- after git as root has left root-owned files (what an earlier version did), `give_back_root_files_cmd()` hands them back with the checkout's group, and leaves a checkout inside it to its own turn;
-- a checkout, or a branch change that adds a directory, as the owner leaves nothing root-owned, and us3 can then change the branch itself;
-- a checkout that root owns runs plain git and gets nothing handed back;
-- no git call in a checkout in `uslims_git_info.php` still runs as root.
+- `git_cmd()` runs git as root with `-c safe.directory` for that checkout only; a status works, leaves `.git/index` alone, and adds nothing to root's global config;
+- an update through `git_update()` (a branch change that adds a directory, then a pull) leaves nothing root-owned, `.git` included, with the checkout's owner and group, and us3 can then change the branch itself;
+- an update that fails stops with git's error, and still hands back the root-owned files an earlier version left;
+- `give_back_root_files_cmd()` leaves a checkout inside the checkout to its own turn, and a checkout that root owns alone;
+- git older than 2.38, which ignores `-c safe.directory`, gets one global entry per checkout not yet listed, and none when `*` is listed; the container's own git reads `-c`;
+- no git call in a checkout in `uslims_git_info.php` goes around `git_cmd()`.

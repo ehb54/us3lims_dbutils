@@ -1,7 +1,7 @@
 #!/bin/bash
 # Regression tests for the GRANTS export (grants_export.php), the instance grants
-# (instance_grants.php), uslims_upgrade.php's --apply log and uslims_git_info.php's git as each
-# checkout's owner, in throwaway containers:
+# (instance_grants.php), uslims_upgrade.php's --apply log and uslims_git_info.php's checkout
+# ownership, in throwaway containers:
 #   el8:  OL8,  MariaDB 10.3,  PHP 7.4
 #   el10: OL10, MariaDB 10.11, PHP 8.3
 # usage: tests/run.sh [el8|el10]...      (default: both)

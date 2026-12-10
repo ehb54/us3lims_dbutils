@@ -313,33 +313,43 @@ if ( !is_array( $repo_branches ) ) {
 
 # utility routines
 
-## git in checkout $dir, as the account that owns it (ultrascan-tickets#1407). This runs as root,
-## and git run as root in us3's (or usadmin's) checkout left every file it wrote -- a branch
-## change, a pull, a refreshed index -- owned by root, so the owner could no longer update it.
-## HOME is the owner's, since root's git config is not the owner's to read. --no-optional-locks:
-## a status or a log doesn't rewrite the index.
+## git in checkout $dir, as root, as uslims_git_info.php has always run it (ultrascan-tickets#1407):
+## root's git setup (a proxy, credentials) is what updates use. git_update() hands back what an
+## update writes. --no-optional-locks: a status or a log doesn't rewrite .git/index as root.
+## -c safe.directory trusts this checkout for this call only: git 2.35.2 and later refuse root in a
+## checkout another account owns, and 2.38 and later read safe.directory from -c (older git: see
+## safe_directory_global_cmds()).
 function git_cmd( $dir, $args ) {
-    ## safe.directory for this checkout only: on a host an earlier version left with a root-owned
-    ## .git, the owner's read-only calls (which run before give_back_root_files_cmd()) still work.
-    $git   = 'git --no-optional-locks -c safe.directory=' . escapeshellarg( $dir ) . ' -C ' . escapeshellarg( $dir ) . ' ' . $args;
-    $owner = function_exists( 'posix_getpwuid' ) ? posix_getpwuid( (int) @fileowner( $dir ) ) : false;
-    if ( !function_exists( 'posix_geteuid' ) || posix_geteuid() !== 0 || !$owner || (int) $owner[ 'uid' ] === 0 ) {
-        return $git;
-    }
-    $runuser = 'runuser';
-    foreach ( [ '/usr/sbin/runuser', '/sbin/runuser' ] as $candidate ) {
-        if ( is_executable( $candidate ) ) {
-            $runuser = $candidate;
-            break;
-        }
-    }
-    return "$runuser -u " . escapeshellarg( $owner[ 'name' ] ) . ' -- env HOME=' . escapeshellarg( $owner[ 'dir' ] ) . " $git";
+    return 'git --no-optional-locks -c safe.directory=' . escapeshellarg( $dir ) . ' -C ' . escapeshellarg( $dir ) . ' ' . $args;
 }
 
-## Before an update: files an earlier run left to root (git ran as root before
-## ultrascan-tickets#1407) go back to the checkout's owner and group, or git run as the owner
-## couldn't replace them. A checkout inside this one (an instance under webinfo's uslims3/) is
-## left to its own turn. Returns the command, or '' when the checkout is root's own.
+## Whether this git reads safe.directory from -c, from the output of git --version.
+function git_reads_safe_directory_from_c( $version_line ) {
+    if ( !preg_match( '/(\d+)\.(\d+)(?:\.(\d+))?/', $version_line, $m ) ) {
+        return false;
+    }
+    return version_compare( $m[ 1 ] . '.' . $m[ 2 ] . '.' . ( isset( $m[ 3 ] ) ? $m[ 3 ] : '0' ), '2.38.0', '>=' );
+}
+
+## For a git older than 2.38, which reads safe.directory only from a system or global config: the
+## commands that add each checkout not yet in root's global config ($listed), once, so repeated
+## runs add nothing more. None for a newer git.
+function safe_directory_global_cmds( $version_line, $listed, $dirs ) {
+    if ( git_reads_safe_directory_from_c( $version_line ) || in_array( '*', $listed, true ) ) {
+        return [];
+    }
+    $cmds = [];
+    foreach ( array_unique( $dirs ) as $dir ) {
+        if ( !in_array( $dir, $listed, true ) ) {
+            $cmds[] = 'git config --global --add safe.directory ' . escapeshellarg( $dir );
+        }
+    }
+    return $cmds;
+}
+
+## Files root owns in checkout $dir go back to the checkout's owner and group (us3 or usadmin; the
+## group the checkout's directory has). A checkout inside this one (an instance under webinfo's
+## uslims3/) is left to its own turn. Returns the command, or '' when the checkout is root's own.
 function give_back_root_files_cmd( $dir ) {
     $owner = function_exists( 'posix_getpwuid' ) ? posix_getpwuid( (int) @fileowner( $dir ) ) : false;
     $group = function_exists( 'posix_getgrgid' ) ? posix_getgrgid( (int) @filegroup( $dir ) ) : false;
@@ -348,6 +358,25 @@ function give_back_root_files_cmd( $dir ) {
     }
     return 'find ' . escapeshellarg( $dir ) . " -mindepth 1 \\( -type d -exec test -e '{}/.git' \\; -prune \\)"
         . ' -o -user root -exec chown ' . escapeshellarg( $owner[ 'name' ] . ':' . $group[ 'name' ] ) . ' {} +';
+}
+
+## A git command that writes in checkout $dir (a branch change, a pull), as root. Then everything
+## root owns there -- what git wrote, and what an earlier version left -- goes back to the
+## checkout's owner, also when git fails, so the owner can still update its own checkout.
+function git_update( $dir, $args ) {
+    global $debug;
+    $cmd = git_cmd( $dir, $args );
+    if ( isset( $debug ) && $debug ) {
+        echo "$cmd\n";
+    }
+    exec( "$cmd 2>&1", $res, $res_code );
+    if ( ( $give_back = give_back_root_files_cmd( $dir ) ) !== '' ) {
+        run_cmd( $give_back );
+    }
+    if ( $res_code ) {
+        error_exit( "shell command '$cmd' returned result:\n" . implode( "\n", $res ) . "\nand with exit status '$res_code'" );
+    }
+    return implode( "\n", $res ) . "\n";
 }
 
 function svn_repo( $path ) {
@@ -483,6 +512,12 @@ foreach ( $repodirs as $k => $v ) {
 }
             
 $repos = (object)[];
+
+foreach ( safe_directory_global_cmds( trim( run_cmd( 'git --version' ) )
+                                      ,run_cmd( 'git config --global --get-all safe.directory', false, true )
+                                      ,$repodirs ) as $cmd ) {
+    run_cmd( $cmd );
+}
 
 foreach ( $repodirs as $v ) {
     $repos->{ $v } = (object)[];
@@ -649,13 +684,9 @@ if ( $update_branch ) {
                 $warnings .= "WARNING: repo in $k branch not updated, local changes exist. Clear them manually\n";
             } else {
                 $newbranch = $known_repos[ $k ][ 'git' ][ 'branch' ];
-                if ( ( $give_back = give_back_root_files_cmd( $k ) ) !== '' ) {
-                    run_cmd( $give_back );
-                }
-                run_cmd( git_cmd( $k, "checkout " . escapeshellarg( $newbranch ) ) );
+                git_update( $k, "checkout " . escapeshellarg( $newbranch ) );
                 echo "UPDATED: $k branch from $v->branch to $newbranch \n";
-                ## As --update-pull does (ultrascan-tickets#1407): files new on the branch get the
-                ## checkout's own group (us3:apache for the web checkouts), not the owner's primary one.
+                ## As --update-pull does (ultrascan-tickets#1407).
                 if ( isset( $known_repos[ $k ][ 'own' ] ) ) {
                     run_cmd( "chown -R " . $known_repos[ $k ][ 'own' ] . " " . escapeshellarg( $k ) );
                 }
@@ -719,10 +750,7 @@ if ( $update_pull ) {
         echoline();
         echo "Updating: pull in $k\n";
         $branch = $repos->{$k}->{'branch'};
-        if ( ( $give_back = give_back_root_files_cmd( $k ) ) !== '' ) {
-            run_cmd( $give_back );
-        }
-        run_cmd( git_cmd( $k, "pull" ) );
+        git_update( $k, "pull" );
         if ( $update_pull_build &&
              isset( $known_repos[ $k ][ 'buildable' ] ) ) {
             echo "Updating: build in $k, this may take a while\n";
