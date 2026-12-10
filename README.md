@@ -291,6 +291,11 @@ the new release. Run it the way "Upgrading a host" says, from the same root logi
  - uslims_db_variables.php
    - lists global mysqld variables of interest
    - also lists status of Threads_connected & Max_used_connections
+ - uslims_clusters.php
+   - lists the cluster entries of `global_config.php` and of each instance's `cluster_config.php` list (`--list`, `--only-active`, `--db`)
+   - `--compare` shows how each `global_config.php` entry differs from its entry in `global_config.php.template` (values, keys only one side has, entries only one side has). With common at 4.3.0 or later, it also checks each active entry against 4.3.0's submission rules: `env_script_lines` set, `status_script` on a remote entry, no `mempercore` that `sbatch_directives` override, and common's own `jobsubmit::site_directive_error()`
+   - `--slurm-memory` reports whether this host's Slurm holds jobs to their memory (`SelectTypeParameters` with `_MEMORY`, each node's `RealMemory`, `task/cgroup`, `ConstrainRAMSpace=yes`), and what the largest job of each active entry (`maxproc` tasks) asks for and gets under that, or why Slurm refuses it
+   - both only read, and need no `db_config.php`; `--wwwpath dir` points them at another document root
  - uslims_dbs.php
    - lists all dbs with names like 'uslims3_%' except 'uslims3_global'
    - optionally lists times of last update - both from database and the innodb files themselves (see --help for details) 

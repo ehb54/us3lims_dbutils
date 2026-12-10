@@ -61,3 +61,16 @@ Runs as root in the same images. It takes `git_cmd()`, `git_update()`, `give_bac
 - a root-owned symlink in the checkout that points outside it is handed back itself (`chown -h`), and its target stays root's, also after the `chown -R` the updates do;
 - a checkout reached through a symlink (`/opt/ultrascan3` -> `/home/<someone>/ultrascan3`) behaves like a real one: it's trusted by its real path, so a status as root works on git 2.43; an update leaves nothing root-owned; and the hand-back and `own_checkout_cmd()` (the `chown -R` the updates do) change the checkout, not only the link;
 - no git call in a checkout in `uslims_git_info.php` goes around `git_cmd()`.
+
+## clusters_test.sh (ultrascan-tickets#1411)
+
+Runs as root in the same images. It runs `uslims_clusters.php --compare` and `--slurm-memory` on a fixture document root (a `global_config.php`, its template, common's `VERSION` and a stand-in for `jobsubmit::site_directive_error()`), with no `db_config.php`. A stand-in `scontrol` prints `fixtures/slurm/{off,on}-*.txt`. These were cut from a Slurm 26.05.5 host before and after us3lims-roles' `upgrade-lims-slurm` turned its memory limits on (`RealMemory` 15809, `DefMemPerCPU` 988). The tests check that:
+
+- `--compare` shows a value that differs, keys and entries only one side has, and not what is the same;
+- with common at 4.3.0-dev, an active entry gets a problem line for no `env_script_lines`, a remote entry for no `status_script`, a `mempercore` that `sbatch_directives` override, and what `site_directive_error()` refuses; an inactive entry gets none;
+- with common at 4.2.0, the entries are still compared, with no problem lines, and a note says why;
+- `--slurm-memory` with the limits off names what is missing, says a job with no memory request has no limit, and says Slurm refuses one that asks for memory;
+- with the limits on, a job with no request is held to `DefMemPerCPU` times its tasks, a `mempercore` past `RealMemory` is refused, and a `--mem=4G` directive is read as 4096 MB;
+- with no `scontrol`, it says so and still lists the local entries;
+- `--compare` alone prints no instance listing, while `--compare --list` goes on to it;
+- `slurm_mem_mb()`, `slurm_records()` and `slurm_config_values()` read Slurm's sizes, `-o` records and `show config` lines.
