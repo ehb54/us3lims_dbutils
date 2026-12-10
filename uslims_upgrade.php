@@ -204,6 +204,9 @@ Options
 --status                     : --check on a running host: step 1's idle checks are reported as
                                [busy] instead of stopping the run, so an upgraded host can be
                                checked for what is still open without stopping it
+--quiet                      : leave out the [ok] lines, and the step headers of steps that have
+                               nothing else to show; every other line and the summary still print.
+                               An --apply's report file still has every line
 --apply                      : make the changes (each changed file is backed up first)
 --yes                        : no longer needed: --apply makes the changes --check lists
                                without asking. Settings with no value to propose are reported
@@ -264,6 +267,9 @@ function opt_value( &$argv, $opt ) {
 
 $apply         = false;
 $assume_yes    = false;
+$quiet         = false;
+## --quiet: the current step's header, until a line of that step is shown (step(), report()).
+$quiet_header  = '';
 ## Set by the roles' play, which idles /etc/crontab only: a LIMS job line in us3's crontab or /etc/cron.d doesn't stop this
 ## run, and one starting gridctl still does. In the environment, so a play can pass it to a script from before it.
 $cron_jobs_elsewhere_ok = getenv( 'LIMS_CRON_JOBS_ELSEWHERE_OK' ) === '1';
@@ -311,6 +317,9 @@ while ( count( $u_argv ) && substr( $u_argv[ 0 ], 0, 1 ) == "-" ) {
             break;
         case "--status":
             $status_mode = true;
+            break;
+        case "--quiet":
+            $quiet = true;
             break;
         case "--apply":
             $apply = true;
@@ -534,9 +543,24 @@ function apply_log_close() {
     fclose( $apply_log );
 }
 
+## Text for the --apply report file only, never the terminal: what --quiet leaves out still goes there.
+function apply_log_text( $text ) {
+    global $apply_log;
+    if ( isset( $apply_log ) && is_resource( $apply_log ) ) {
+        fwrite( $apply_log, $text );
+    }
+}
+
 function step( $title ) {
-    echo "\n";
-    headerline( $title );
+    global $quiet, $quiet_header;
+    if ( empty( $quiet ) ) {
+        echo "\n";
+        headerline( $title );
+        return;
+    }
+    ## --quiet: the report file gets the header now; the terminal gets it with the step's first line shown.
+    $quiet_header = "\n" . headerline( $title, "=", 80, false );
+    apply_log_text( $quiet_header );
 }
 
 ## 'input' is a todo this script cannot carry out itself, because the value has to
@@ -553,7 +577,21 @@ function report( $status, $msg ) {
         $pending++;
         $needs_input++;
     }
-    printf( "  [%-5s] %s\n", $status, $msg );
+    $line = sprintf( "  [%-5s] %s\n", $status, $msg );
+    global $quiet, $quiet_header;
+    if ( !empty( $quiet ) ) {
+        if ( $status === 'ok' ) {
+            apply_log_text( $line );
+            return;
+        }
+        if ( $quiet_header !== '' ) {
+            ## Straight to the terminal: the report file already has the header (step()). Everything
+            ## printed before is already out, since --apply's output buffer flushes on every write.
+            fwrite( STDOUT, $quiet_header );
+            $quiet_header = '';
+        }
+    }
+    echo $line;
 }
 
 ## A step 1 FAIL that only says the host is in use: under --status a running host is expected.
@@ -576,8 +614,11 @@ function report_input( $msg, $asked_on_apply ) {
 ## whether the apply after it can ask at a terminal.
 function apply_check_command( $php, $self, array $args, $interactive ) {
     ## --check, not no options: a bare --apply's check pass otherwise printed the help.
+    ## Not --quiet either: the report file keeps the check pass whole, and the terminal never shows it.
     $args = array_merge( array( '--check' ),
-                         array_values( array_filter( $args, function ( $a ) { return $a !== '--apply' && $a !== '--check'; } ) ) );
+                         array_values( array_filter( $args, function ( $a ) {
+                             return $a !== '--apply' && $a !== '--check' && $a !== '--quiet';
+                         } ) ) );
     return 'USLIMS_UPGRADE_PREFLIGHT=' . ( $interactive ? 'interactive' : 'batch' ) . ' '
          . escapeshellarg( $php ) . ' ' . escapeshellarg( $self )
          . ( count( $args ) ? ' ' . implode( ' ', array_map( 'escapeshellarg', $args ) ) : '' );
@@ -3437,8 +3478,8 @@ function runtime_advisory_installs( array $plan, array $gc, $group_ok, $group, $
     }
     if ( !$table_ready ) {
         return [ [], true, [ 'FAIL', "--runtime-advisory: gfac.runtime_prediction doesn't exist and the gfac account"
-                                   . " can't create it, so the advisory would record nothing; nothing is installed."
-                                   . " An account with CREATE on gfac can create it (mysql gfac < $pilot_sql); then rerun" ] ];
+                                   . " can't create it, so the advisory would record nothing; nothing is installed; "
+                                   . gfac_grants_remedy() ] ];
     }
     return [ array_values( array_filter( array_column( $plan, 3 ) ) ), false, null ];
 }
@@ -3511,15 +3552,12 @@ function runtime_prediction_create_outcome( $create_sql, $create_ok, $create_err
     if ( in_array( (int) $create_errno, [ 1142, 1044 ], true ) ) {
         ## 1142 (command denied) / 1044 (access denied to database): the gfac
         ## account lacking CREATE is an expected, optional gap for this
-        ## pilot-scoped table, not an upgrade failure. An account that does
-        ## have CREATE on gfac can still create it by hand with the same file.
-        ## Absolute path: a relative path here fails for an
-        ## operator running the suggested command from anywhere but the
-        ## dbutils checkout itself.
+        ## pilot-scoped table, not an upgrade failure. uslims_permissions.php
+        ## grants the account CREATE, and the next run creates the table
+        ## (ultrascan-tickets#1406: a tool, not hand-typed SQL).
         return runtime_pilot_gap( "gfac account lacks privilege to create the optional runtime advisory"
                         . " pilot table: " . reason( (string) $create_error )
-                        . "; an account with CREATE on gfac can run it by hand:"
-                        . " mysql gfac < $runtime_table_sql", $advisory_on );
+                        . "; " . gfac_grants_remedy(), $advisory_on );
     }
     return [ 'FAIL', "could not create gfac.runtime_prediction: " . reason( (string) $create_error ) ];
 }
@@ -3542,8 +3580,7 @@ function runtime_prediction_alter_outcome( $alter_sql, $alter_ok, $alter_errno, 
         return runtime_pilot_gap( "gfac account lacks privilege to add the optional runtime advisory"
                         . " pilot table's prediction_cluster and maxwall_reference_seconds columns, so every record will fail until they exist: "
                         . reason( (string) $alter_error )
-                        . "; an account with ALTER on gfac can run it by hand:"
-                        . " mysql gfac < $runtime_table_alter_sql", $advisory_on );
+                        . "; " . gfac_grants_remedy(), $advisory_on );
     }
     return [ 'FAIL', "could not add gfac.runtime_prediction's prediction_cluster and maxwall_reference_seconds columns: "
                     . reason( (string) $alter_error ) ];
@@ -3609,6 +3646,14 @@ function gfac_runtime_table_alter_privileged( array $grants ) {
     return false;
 }
 
+## What the gfac checks here and in migrations/ tell root to run where the gfac account lacks
+## CREATE or ALTER on gfac: a tool, reading MariaDB root from db_config.php, not hand-typed SQL
+## (ultrascan-tickets#1406). With those privileges the next run makes each change itself.
+function gfac_grants_remedy() {
+    return "as root, in " . __DIR__ . ", run php uslims_permissions.php --gfac-grants --gfac-grants-fix"
+        . " (it grants the gfac account CREATE, ALTER and INDEX on gfac), then rerun";
+}
+
 ## SHOW GRANTS rows for the connected account, as plain strings. Separated
 ## from gfac_runtime_table_create_privileged() so that function stays pure
 ## and testable without a database.
@@ -3666,8 +3711,8 @@ if ( !is_file( $runtime_table_sql ) ) {
             ## neither, so without this, --check would report this as a
             ## pending change forever that --apply could never actually make.
             list( $status, $message ) = runtime_pilot_gap( "gfac account lacks privilege to add the optional runtime advisory"
-                  . " pilot table's prediction_cluster and maxwall_reference_seconds columns, so every record will fail until they exist; an account with ALTER"
-                  . " on gfac can run it by hand: mysql gfac < $runtime_table_alter_sql", $advisory_on_after );
+                  . " pilot table's prediction_cluster and maxwall_reference_seconds columns, so every record will fail until they exist; "
+                  . gfac_grants_remedy(), $advisory_on_after );
             report( $status, $message );
         } else {
             report( 'todo', "add gfac.runtime_prediction.prediction_cluster[_source] and maxwall_reference_seconds columns"
@@ -3702,8 +3747,7 @@ if ( !is_file( $runtime_table_sql ) ) {
         ## reliable enough for --check alone to depend on, so it is
         ## reliable enough for --apply to skip the doomed attempt on too.
         list( $status, $message ) = runtime_pilot_gap( "gfac account lacks privilege to create the optional runtime advisory"
-              . " pilot table; an account with CREATE on gfac can run it by hand:"
-              . " mysql gfac < $runtime_table_sql", $advisory_on_after );
+              . " pilot table; " . gfac_grants_remedy(), $advisory_on_after );
         report( $status, $message );
     } else {
         report( 'todo', "create gfac.runtime_prediction (runtime advisory pilot)" );

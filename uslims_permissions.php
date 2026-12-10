@@ -49,7 +49,12 @@ Options
 --grant-integrity dbname      : checks grant integrity for the specified db (can be included multiple times)
 --grant-integrity-fix         : fixes grant integrity for the specified dbs (requires --grant-integrity)
 
---debug                       : increase debug output (can be used multiple times)
+--gfac-grants                 : checks that each gfac account has CREATE, ALTER and INDEX on gfac, which 4.3.0's
+                                uslims_upgrade.php and gridctl need (us3lims-roles grants them); exits 1 if one lacks any
+--gfac-grants-fix             : grants what --gfac-grants finds missing (requires --gfac-grants)
+                                neither needs PAM; an account at a host name, which MariaDB ignores, is skipped
+
+--debug                      : increase debug output (can be used multiple times)
 
 
 __EOD;
@@ -76,6 +81,9 @@ $remove_db            = [];
 
 $grant_integrity      = [];
 $grant_integrity_fix  = false;
+
+$gfac_grants          = false;
+$gfac_grants_fix      = false;
 
 $debug                = 0;
 
@@ -187,6 +195,16 @@ while( count( $u_argv ) && substr( $u_argv[ 0 ], 0, 1 ) == "-" ) {
             $grant_integrity_fix = true;
             break;
         }
+        case "--gfac-grants": {
+            array_shift( $u_argv );
+            $gfac_grants = true;
+            break;
+        }
+        case "--gfac-grants-fix": {
+            array_shift( $u_argv );
+            $gfac_grants_fix = true;
+            break;
+        }
 
       default:
         error_exit( "\nUnknown option '$u_argv[0]'\n\n$notes" );
@@ -241,6 +259,16 @@ if ( $grant_integrity && $system_users ) {
     error_exit( "--grant-integrity can not be run with --system-users\n\n$notes" );
 }
 
+if ( $gfac_grants_fix && !$gfac_grants ) {
+    error_exit( "--gfac-grants-fix requires --gfac-grants\n\n$notes" );
+}
+
+if ( $gfac_grants
+     && ( $list || $pam_check || $pam_activate || $pam_disable || $user_add || $user_delete
+          || $add_db || $remove_db || $grant_integrity ) ) {
+    error_exit( "--gfac-grants can not be combined with other actions\n\n$notes" );
+}
+
 if ( $user_add && !count( $add_db ) ) {
     print "WARNING: no dbs specified, added users will have no access to any databases\n";
 }
@@ -251,7 +279,7 @@ if ( !file_exists( $use_config_file ) ) {
 
             to fix:
 
-            cp ${config_file}.template $use_config_file
+            cp {$config_file}.template $use_config_file
             and edit with appropriate values
             ")
         ;
@@ -490,6 +518,99 @@ if ( $pam_check ) {
         print  "The PAM module is NOT loaded\n";
         exit(-1);
     }
+}
+
+## The gfac account's privileges on gfac (gfac_grants.php, ultrascan-tickets#1406). Before
+## check_pam(): a host without PAM needs them as much as one with it.
+
+## The SHOW GRANTS rows for one account, as plain strings; null if the server refuses.
+function gfac_grant_rows( $account, $host ) {
+    global $db_handle;
+    $a   = mysqli_real_escape_string( $db_handle, $account );
+    $h   = mysqli_real_escape_string( $db_handle, $host );
+    $res = mysqli_query( $db_handle, "SHOW GRANTS FOR '$a'@'$h'" );
+    if ( !$res ) {
+        return null;
+    }
+    $rows = [];
+    while ( $row = mysqli_fetch_row( $res ) ) {
+        $rows[] = $row[ 0 ];
+    }
+    return $rows;
+}
+
+## Checks every gfac account the server can match and, with $fix, grants what it lacks.
+## Returns the exit code: 0 when every such account has them, otherwise 1.
+function do_gfac_grants( $fix, $account = 'gfac', $db = 'gfac' ) {
+    global $db_handle;
+
+    $wanted = gfac_grants_wanted();
+    $a      = mysqli_real_escape_string( $db_handle, $account );
+    $res    = mysqli_query( $db_handle, "SELECT host FROM mysql.user WHERE user = '$a' ORDER BY host" );
+    if ( !$res ) {
+        print "ERROR: could not list the '$account' accounts: " . mysqli_error( $db_handle ) . "\n";
+        return 1;
+    }
+    $hosts = [];
+    while ( $row = mysqli_fetch_row( $res ) ) {
+        $hosts[] = $row[ 0 ];
+    }
+    if ( !count( $hosts ) ) {
+        print "ERROR: there is no '$account' account on this server\n";
+        return 1;
+    }
+
+    $rc      = 0;
+    $matched = 0;
+    foreach ( $hosts as $host ) {
+        $who = "'$account'@'$host'";
+        if ( !gfac_grants_host_matchable( $host ) ) {
+            print "$who: skipped; a host name, which the server ignores under skip-name-resolve\n";
+            continue;
+        }
+        $matched++;
+        $rows = gfac_grant_rows( $account, $host );
+        if ( $rows === null ) {
+            print "ERROR: $who: could not read its grants: " . mysqli_error( $db_handle ) . "\n";
+            $rc = 1;
+            continue;
+        }
+        $missing = gfac_grants_missing( $rows, $db, $wanted );
+        if ( !count( $missing ) ) {
+            print "$who: has " . implode( ', ', $wanted ) . " on $db\n";
+            continue;
+        }
+        if ( !$fix ) {
+            print "$who: lacks " . implode( ', ', $missing ) . " on $db; --gfac-grants-fix grants them\n";
+            $rc = 1;
+            continue;
+        }
+        $h = mysqli_real_escape_string( $db_handle, $host );
+        if ( !mysqli_query( $db_handle, "GRANT " . implode( ', ', $missing ) . " ON `$db`.* TO '$a'@'$h'" ) ) {
+            print "ERROR: $who: could not grant " . implode( ', ', $missing ) . " on $db: "
+                . mysqli_error( $db_handle ) . "\n";
+            $rc = 1;
+            continue;
+        }
+        $rows  = gfac_grant_rows( $account, $host );
+        $still = $rows === null ? $missing : gfac_grants_missing( $rows, $db, $wanted );
+        if ( count( $still ) ) {
+            print "ERROR: $who: granted, but still lacks " . implode( ', ', $still ) . " on $db\n";
+            $rc = 1;
+            continue;
+        }
+        print "$who: granted " . implode( ', ', $missing ) . " on $db\n";
+    }
+    if ( !$matched ) {
+        print "ERROR: no '$account' account is at a host the server can match\n";
+        $rc = 1;
+    }
+    return $rc;
+}
+
+if ( $gfac_grants ) {
+    require_once __DIR__ . "/gfac_grants.php";
+    exit( do_gfac_grants( $gfac_grants_fix ) );
 }
 
 ## pam required functions below

@@ -110,6 +110,41 @@ else
     [ "$(ls $ETC/uslims_upgrade-backup-*/report-*.log | sort -u | wc -l)" = 2 ] && ok "a second --apply keeps a second, separate log" || bad "a second --apply keeps a second, separate log"
 fi
 
+# --quiet: no [ok] lines and no header for a step with nothing else to show, on the terminal; the
+# report file of an --apply still has both (ultrascan-tickets#1406).
+php $UP --check --quiet --web-user us3 > /var/tmp/check-quiet.out 2>&1
+grep -qF '[ok   ]' /var/tmp/check-quiet.out && bad "--check --quiet prints no [ok] line" || ok "--check --quiet prints no [ok] line"
+[ "$(grep -c '0. Stack code' /var/tmp/check-quiet.out)" -le 1 ] && ok "--check --quiet prints step 0's header at most once" || bad "--check --quiet repeats step 0's header"
+# step() and report() themselves: a step with only [ok] lines prints nothing, the next one its header once.
+{ echo '<?php'; awk '/^function (apply_log_text|step|report)\(/,/^}/' $UP; awk '/^function (headerline|echoline)\(/,/^}/' /repo/utility.php; } > /var/tmp/sr.php
+php -r 'require "/var/tmp/sr.php"; $quiet = true; $quiet_header = ""; $failures = $pending = $needs_input = 0;
+        step( "A. only ok" ); report( "ok", "a1" ); report( "ok", "a2" ); step( "B. has a note" ); report( "ok", "b1" ); report( "note", "b2" ); report( "todo", "b3" );' > /var/tmp/sr.out 2>&1
+! grep -q 'A. only ok' /var/tmp/sr.out && [ "$(grep -c 'B. has a note' /var/tmp/sr.out)" = 1 ] && ! grep -qF '[ok   ]' /var/tmp/sr.out && grep -qF '[note ] b2' /var/tmp/sr.out && grep -qF '[todo ] b3' /var/tmp/sr.out \
+    && ok "--quiet: a step with only [ok] lines prints nothing, another its header once and its other lines" || { bad "--quiet step()/report():"; cat /var/tmp/sr.out; }
+has /var/tmp/check-quiet.out "gridctl is not the 4.3.0 contract" "--check --quiet still prints the error that stops the run"
+echo 4.2.0 > /srv/www/htdocs/common/VERSION
+php $UP --check --quiet --web-user us3 > /var/tmp/check-quiet2.out 2>&1
+echo 4.3.0 > /srv/www/htdocs/common/VERSION
+[ "$(grep -c '0. Stack code' /var/tmp/check-quiet2.out)" = 1 ] && ok "--check --quiet prints a step's header once, for its FAIL" || { bad "--check --quiet header:"; cat /var/tmp/check-quiet2.out; }
+has /var/tmp/check-quiet2.out "[FAIL ] common (/srv/www/htdocs/common) is 4.2.0" "--check --quiet prints the FAIL"
+grep -qF '[ok   ]' /var/tmp/check-quiet2.out && bad "--check --quiet with a FAIL prints no [ok] line" || ok "--check --quiet with a FAIL prints no [ok] line"
+[ "$(grep -n '0. Stack code' /var/tmp/check-quiet2.out | cut -d: -f1)" -lt "$(grep -n 'FAIL ] common' /var/tmp/check-quiet2.out | cut -d: -f1)" ] \
+    && ok "--check --quiet prints the header before the FAIL" || bad "--check --quiet prints the header after the FAIL"
+rm -rf $ETC/uslims_upgrade-backup-*
+USLIMS_UPGRADE_PREFLIGHT=batch php $UP --apply --quiet --web-user us3 > /var/tmp/apply-quiet.out 2>&1
+grep -qF '[ok   ]' /var/tmp/apply-quiet.out && bad "--apply --quiet prints no [ok] line" || ok "--apply --quiet prints no [ok] line"
+qlog=$(ls $ETC/uslims_upgrade-backup-*/report-*.log 2>/dev/null | head -1)
+if [ -f "$qlog" ]; then
+    has "$qlog" "us3_sql is 4.3.0 ($SQL_COMMIT)" "--apply --quiet's report file keeps the [ok] lines"
+    has "$qlog" "0. Stack code" "--apply --quiet's report file keeps the step headers"
+    has "$qlog" "gridctl is not the 4.3.0 contract" "--apply --quiet's report file has the error"
+else
+    bad "--apply --quiet keeps a report file"
+fi
+{ echo "<?php"; awk "/^function apply_check_command\\(/,/^}/" $UP; } > /var/tmp/acc.php
+acc=$(php -r 'require "/var/tmp/acc.php"; echo apply_check_command( "php", "up.php", [ "--apply", "--quiet", "--web-user", "us3" ], false );')
+echo "$acc" | grep -q -- "--check" && ! echo "$acc" | grep -q -- "--quiet" && ok "--apply's check pass runs without --quiet" || bad "--apply's check pass: $acc"
+
 # --status only reports, so it refuses --apply before anything is created.
 rm -rf $ETC/uslims_upgrade-backup-*
 php $UP --status --apply --web-user us3 > /var/tmp/status.out 2>&1

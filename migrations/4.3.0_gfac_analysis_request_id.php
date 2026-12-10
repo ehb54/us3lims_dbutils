@@ -46,7 +46,8 @@ return [
         ## Checked in --check too, so --check reports what --apply would fail on.
         if ( !gfac_runtime_table_alter_privileged( mysqli_grant_rows( $gdb ) ) ) {
             ## An input, not a FAIL: --apply then changes nothing, since this release can't track a job without the column.
-            report_input( "the gfac account cannot alter $db.analysis; as an account with ALTER on gfac run: $alter", false );
+            ## A tool, not hand-typed SQL (ultrascan-tickets#1406); with ALTER, --apply adds the column.
+            report_input( "the gfac account cannot alter $db.analysis; " . gfac_grants_remedy(), false );
             return;
         }
         report( 'todo', "add $db.analysis.HPCAnalysisRequestID" );
