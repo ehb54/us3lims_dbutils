@@ -49,3 +49,15 @@ Runs as root in the same images, against a server with `skip-name-resolve` and n
 - a server without a gfac account is reported, exit 1.
 
 The `--quiet` checks are in `upgrade_log_test.sh`: `--check --quiet` prints no `[ok]` line; `step()` and `report()` print no `[ok]` or informational `[note]` line but still print a note that asks for action, give a one-line label only to a step with anything else, and count the notes left out; `services_stop_hint()` and `services_start_hint()` name `systemctl stop|start us3-listen` (`restart` when the unit still reads active), and for a host without the unit say to install it (stopping with `services.php` as us3 only until then); `us3_listen_unit_user_outcome()` fails a missing or unreadable unit; the old `services.php` advice is gone; and `uslims_domain_info.php` leaves the restart to root's `systemctl restart us3-listen`; with a stale checkout it prints step 0's header once, before the FAIL; `--apply --quiet` prints no `[ok]` line while its report file keeps them, the step headers and the error; and the check pass `--apply` runs drops `--quiet`.
+
+## git_info_owner_test.sh (ultrascan-tickets#1407)
+
+Runs as root in the same images. It takes `git_cmd()`, `git_update()`, `give_back_root_files_cmd()`, `own_checkout_cmd()` and `checkout_real_path()` from `uslims_git_info.php` (and `run_cmd()`/`error_exit()` from `utility.php`). It runs them on a checkout that us3 owns, cloned from an origin with two branches; the second changes a file and adds a directory, as a release does. root's global git config trusts no checkout. The tests check that:
+
+- `git_cmd()` runs git as root with `-c safe.directory` for that checkout only; a status works, leaves `.git/index` alone, and adds nothing to root's global config;
+- an update through `git_update()` (a branch change that adds a directory, then a pull) leaves nothing root-owned, `.git` included, with the checkout's owner and group, and us3 can then change the branch itself;
+- an update that fails stops with git's error, and still hands back the root-owned files an earlier version left;
+- `give_back_root_files_cmd()` leaves a checkout inside the checkout to its own turn, and a checkout that root owns alone;
+- a root-owned symlink in the checkout that points outside it is handed back itself (`chown -h`), and its target stays root's, also after the `chown -R` the updates do;
+- a checkout reached through a symlink (`/opt/ultrascan3` -> `/home/<someone>/ultrascan3`) behaves like a real one: it's trusted by its real path, so a status as root works on git 2.43; an update leaves nothing root-owned; and the hand-back and `own_checkout_cmd()` (the `chown -R` the updates do) change the checkout, not only the link;
+- no git call in a checkout in `uslims_git_info.php` goes around `git_cmd()`.

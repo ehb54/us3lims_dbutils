@@ -335,6 +335,7 @@ the new release. Run it the way "Upgrading a host" says, from the same root logi
    - for all expected and discovered repos, reports path, url, branch, use, rev#, rev date, local changes, and deltas
    - also allows updating to expected branches, git pull, and build (for gui & mpi)
    - optional "diff report" (see --help for details)
+   - runs git as root, trusting each checkout for that call only (`-c safe.directory`, by the checkout's real path), and after `--update-branch` or `--update-pull` hands what root wrote back to the checkout's owner and group. git older than 2.38 ignores that `-c`: it refuses a checkout another account owns ("detected dubious ownership") and names the `git config --global --add safe.directory <path>` to run. Run that as root and run `uslims_git_info.php` again, once for each checkout it refuses
  - uslims_jobs.php
    - reports on jobs
      - summary report for db
