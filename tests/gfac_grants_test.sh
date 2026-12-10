@@ -93,6 +93,18 @@ perm --gfac-grants; rc=$?
 [ $rc = 0 ] && has /var/tmp/perm.out "'gfac'@'localhost': has CREATE, ALTER, INDEX on gfac" "a second --gfac-grants finds them" || bad "a second --gfac-grants exited $rc"
 perm --gfac-grants --gfac-grants-fix; rc=$?
 [ $rc = 0 ] && ! grep -q 'granted' /var/tmp/perm.out && ok "a second --gfac-grants-fix grants nothing" || bad "a second --gfac-grants-fix: rc $rc"
+perm --gfac-grants --system-users; rc=$?
+[ $rc != 0 ] && grep -qF -- "can not be combined" /var/tmp/perm.out && ok "--gfac-grants with --system-users is refused" || bad "--gfac-grants --system-users: rc $rc"
+
+# A db_config.php login that can't grant: the error says it must be MariaDB root or hold GRANT OPTION.
+sql "REVOKE CREATE, ALTER, INDEX ON gfac.* FROM 'gfac'@'localhost'; CREATE USER 'weak'@'127.0.0.1' IDENTIFIED BY 'weak-pw'; GRANT SELECT ON mysql.* TO 'weak'@'127.0.0.1'" || exit 1
+cp -p "$fixture/db_config.php" "$fixture/db_config.root"
+printf '<?php\n$dbhost = %s;\n$user   = %s;\n$passwd = %s;\n' "'127.0.0.1'" "'weak'" "'weak-pw'" > "$fixture/db_config.php"
+perm --gfac-grants --gfac-grants-fix; rc=$?
+[ $rc = 1 ] && has /var/tmp/perm.out "This logs in as db_config.php's \$user ('weak'), which must be MariaDB root" "a refused grant names db_config.php's login and what it must be" \
+    || { bad "a refused grant: rc $rc"; cat /var/tmp/perm.out; }
+cp -p "$fixture/db_config.root" "$fixture/db_config.php"
+sql "GRANT CREATE, ALTER, INDEX ON gfac.* TO 'gfac'@'localhost'; DROP USER 'weak'@'127.0.0.1'" || exit 1
 
 # The pure functions, and the remedy uslims_upgrade.php prints.
 php -r 'require "/repo/gfac_grants.php";

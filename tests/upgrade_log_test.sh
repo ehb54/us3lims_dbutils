@@ -118,10 +118,21 @@ grep -qF '[ok   ]' /var/tmp/check-quiet.out && bad "--check --quiet prints no [o
 # step() and report() themselves: a step with only [ok] lines prints nothing, the next one its header once.
 { echo '<?php'; awk '/^function (apply_log_text|step|report)\(/,/^}/' $UP; awk '/^function (headerline|echoline)\(/,/^}/' /repo/utility.php; } > /var/tmp/sr.php
 php -r 'require "/var/tmp/sr.php"; $quiet = true; $quiet_header = ""; $quiet_notes = 0; $failures = $pending = $needs_input = 0;
-        step( "A. only ok and a note" ); report( "ok", "a1" ); report( "note", "a2" ); step( "B. has a todo" ); report( "ok", "b1" ); report( "note", "b2" ); report( "todo", "b3" ); echo "notes=$quiet_notes\n";' > /var/tmp/sr.out 2>&1
-! grep -q 'A. only ok' /var/tmp/sr.out && [ "$(grep -cx '== B. has a todo' /var/tmp/sr.out)" = 1 ] && ! grep -qF '[ok   ]' /var/tmp/sr.out && ! grep -qF '[note ]' /var/tmp/sr.out \
-    && grep -qF '[todo ] b3' /var/tmp/sr.out && grep -qx 'notes=2' /var/tmp/sr.out && ! grep -q '^=====' /var/tmp/sr.out \
-    && ok "--quiet: no [ok] or [note] line, a one-line label only for a step with something else, and the notes counted" || { bad "--quiet step()/report():"; cat /var/tmp/sr.out; }
+        step( "A. only ok and a note" ); report( "ok", "a1" ); report( "note", "a2" ); step( "B. has a todo" ); report( "ok", "b1" ); report( "note", "b2" ); report( "note", "b4 act", true ); report( "todo", "b3" ); echo "notes=$quiet_notes\n";' > /var/tmp/sr.out 2>&1
+! grep -q 'A. only ok' /var/tmp/sr.out && [ "$(grep -cx '== B. has a todo' /var/tmp/sr.out)" = 1 ] && ! grep -qF '[ok   ]' /var/tmp/sr.out && ! grep -qF '[note ] b2' /var/tmp/sr.out \
+    && grep -qF '[todo ] b3' /var/tmp/sr.out && grep -qF '[note ] b4 act' /var/tmp/sr.out && grep -qx 'notes=2' /var/tmp/sr.out && ! grep -q '^=====' /var/tmp/sr.out \
+    && ok "--quiet: no [ok] or informational [note] line, a note that asks for action still shown, a one-line label only for a step with something else, and the notes counted" || { bad "--quiet step()/report():"; cat /var/tmp/sr.out; }
+# How the services are stopped and started (ultrascan-tickets#1406): through the us3-listen unit when it is installed.
+{ echo '<?php'; awk '/^function services_(stop|start)_hint\(/,/^}/' $UP; } > /var/tmp/sh.php
+hint() { php -r 'require "/var/tmp/sh.php"; $a = array_map( function ( $v ) { return $v === "1"; }, array_slice( $argv, 2 ) ); echo $argv[1] === "stop" ? services_stop_hint( $a[0], $a[1], "/u/bin" ) : services_start_hint( $a[0], $a[1], "/u/bin" );' "$@"; }
+[ "$(hint stop 1 0)" = "systemctl stop us3-listen" ] && [ "$(hint stop 1 1)" = "systemctl stop us3-listen" ] && ok "stop: systemctl stop us3-listen where the unit is installed" || bad "stop with the unit: $(hint stop 1 1)"
+hint stop 0 1 | grep -qF "sudo -u us3 bash -c 'cd /u/bin && php services.php stop'" && ok "stop: services.php as us3 without the unit" || bad "stop without the unit: $(hint stop 0 1)"
+hint stop 0 0 | grep -q "no us3-listen unit, and services.php cannot run yet" && ok "stop: no unit and an old listen-config says why services.php can't" || bad "stop, no unit, old config: $(hint stop 0 0)"
+[ "$(hint start 1 0)" = "start the services:   systemctl start us3-listen" ] && ok "start: systemctl start us3-listen" || bad "start with the unit: $(hint start 1 0)"
+hint start 1 1 | grep -q "systemctl restart us3-listen" && ok "start: restart when the unit still reads active" || bad "start, unit active: $(hint start 1 1)"
+hint start 0 0 | grep -qF "sudo -u us3 bash -c 'cd /u/bin && php services.php start'" && ok "start: services.php as us3 without the unit" || bad "start without the unit: $(hint start 0 0)"
+{ grep -nF "start the services as us3:   sudo -u us3 bash -c 'cd \$us3bin" $UP; grep -nF '? "cd $us3bin && php services.php stop"' $UP; } \
+    && bad "uslims_upgrade.php still prints the old services.php advice" || ok "the old services.php start and stop advice is gone"
 has /var/tmp/check-quiet.out "gridctl is not the 4.3.0 contract" "--check --quiet still prints the error that stops the run"
 echo 4.2.0 > /srv/www/htdocs/common/VERSION
 php $UP --check --quiet --web-user us3 > /var/tmp/check-quiet2.out 2>&1

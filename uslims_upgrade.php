@@ -60,9 +60,10 @@ each dbinstance (see below). Otherwise, the stack code and the database schema a
 upgraded separately, and the code must be upgraded first. README.md's "Upgrading a host"
 gives the whole procedure, in this order:
 
-    1. Let any dispatch request settle, then stop the web server and the gridctl services ("php services.php stop", while the
-       host's installed copy can still read its own listen-config.php), and comment out
-       the LIMS cron entries.
+    1. Let any dispatch request settle, then stop the web server and the gridctl services
+       ("systemctl stop us3-listen"; on a host without that unit, "php services.php stop" as us3,
+       while the host's installed copy can still read its own listen-config.php), and comment
+       out the LIMS cron entries.
     2. Check each checkout for local changes: "php uslims_git_info.php". Record each checkout's
        commit, branch and local changes, and db_config.php, with README.md's command, which
        writes ~us3/lims/etc/pre-upgrade-checkouts.txt, pre-upgrade-changes/ and
@@ -83,8 +84,9 @@ gives the whole procedure, in this order:
     8. Run this as root. Step 0 refuses while any checkout is older.
     9. Finish as printed at the end, then validate.
 
-Once the new code is in place services.php refuses a pre-upgrade config, and the listener has
-to be stopped with "systemctl stop us3-listen" instead. Step 1 checks that the host is idle
+Stop and start the services through the us3-listen unit: run by hand, services.php leaves the
+unit marked active, so a later "systemctl start us3-listen" does nothing. Once the new code is
+in place, services.php also refuses a pre-upgrade config. Step 1 checks that the host is idle
 and refuses rather than work around a running system.
 
 The web server has to stay stopped until this has run, so
@@ -204,7 +206,8 @@ Options
 --status                     : --check on a running host: step 1's idle checks are reported as
                                [busy] instead of stopping the run, so an upgraded host can be
                                checked for what is still open without stopping it
---quiet                      : leave out the [ok] and [note] lines, and give each step that has
+--quiet                      : leave out the [ok] lines and the informational [note] lines (a note
+                               that asks for action still prints), and give each step that has
                                anything else to show a one-line label instead of its banner; the
                                end says how many notes were left out. An --apply's report file
                                still has every line
@@ -571,7 +574,8 @@ function step( $title ) {
 ## come from an option. It counts toward the dry run's pending total like any other
 ## todo, and separately toward $needs_input, which is the only thing that can still
 ## be outstanding after --apply: every other todo is applied on the way past.
-function report( $status, $msg ) {
+## $quiet_shows: a [note] that asks the operator to do something, which --quiet still prints.
+function report( $status, $msg, $quiet_shows = false ) {
     global $failures, $pending, $needs_input;
     if ( $status === 'FAIL' ) {
         $failures++;
@@ -584,7 +588,7 @@ function report( $status, $msg ) {
     $line = sprintf( "  [%-5s] %s\n", $status, $msg );
     global $quiet, $quiet_header, $quiet_notes;
     if ( !empty( $quiet ) ) {
-        if ( $status === 'ok' || $status === 'note' ) {
+        if ( $status === 'ok' || ( $status === 'note' && !$quiet_shows ) ) {
             ## Counted, so the end of the run can say how many notes were left out.
             $quiet_notes += $status === 'note' ? 1 : 0;
             apply_log_text( $line );
@@ -614,6 +618,46 @@ function report_input( $msg, $asked_on_apply ) {
     } else {
         report( 'input', $msg );
     }
+}
+
+## How to stop and start the gridctl services (ultrascan-tickets#1406): through the us3-listen
+## unit where it is installed. It is a oneshot unit that stays active after its start, so
+## services.php run by hand leaves it marked active, and a later "systemctl start" then does
+## nothing. Only a host without the unit runs services.php as us3, which also needs a
+## listen-config.php the installed code can read (gridctl_bootstrap.php refuses a pre-upgrade one).
+function services_stop_hint( $unit_loaded, $listen_config_v2, $us3bin ) {
+    if ( $unit_loaded ) {
+        return "systemctl stop us3-listen";
+    }
+    if ( $listen_config_v2 ) {
+        return "sudo -u us3 bash -c " . escapeshellarg( "cd $us3bin && php services.php stop" );
+    }
+    return "kill those processes as us3 (this host has no us3-listen unit, and services.php cannot run yet:"
+         . " listen-config.php is still the pre-upgrade format, which the new code refuses. Stopping the"
+         . " services before pulling the new code avoids this)";
+}
+
+function services_start_hint( $unit_loaded, $unit_active, $us3bin ) {
+    if ( !$unit_loaded ) {
+        return "start the services as us3 (this host has no us3-listen unit):   sudo -u us3 bash -c "
+             . escapeshellarg( "cd $us3bin && php services.php start" );
+    }
+    if ( $unit_active ) {
+        return "start the services:   systemctl restart us3-listen   (the unit still reads active, as after a"
+             . " services.php stop by hand, so a plain start would do nothing)";
+    }
+    return "start the services:   systemctl start us3-listen";
+}
+
+## Whether systemd has the us3-listen unit installed ($state: is-active's answer, when asked).
+function us3_listen_unit_loaded( &$state = null ) {
+    list( $out ) = capture( 'systemctl show -p LoadState us3-listen.service' );
+    if ( trim( (string) $out ) !== 'LoadState=loaded' ) {
+        return false;
+    }
+    list( $active ) = capture( 'systemctl is-active us3-listen.service' );
+    $state = trim( (string) $active );
+    return true;
 }
 
 ## The check pass --apply runs before changing anything: the same options without --apply, told
@@ -2153,17 +2197,8 @@ if ( $listeners === null ) {
     report( 'FAIL', "could not read the process list, so the host cannot be shown to be idle" );
     $busy[] = 'process list unreadable';
 } elseif ( $listeners ) {
-    ## services.php loads gridctl_bootstrap.php, which refuses a pre-upgrade
-    ## listen-config.php. So on a host that still has the old config - which is
-    ## every host reaching this point before step 2 has run - the obvious
-    ## instruction does not work, and the operator has to stop the listener
-    ## without it. Name the right one for the config actually on the host.
-    $how = ( (int) ( $old_listen[ 'listen_config_version' ] ?? 0 ) >= 2 )
-         ? "cd $us3bin && php services.php stop"
-         : "systemctl stop us3-listen   (services.php cannot run yet: this host's"
-           . " listen-config.php is still the pre-upgrade format, which the new"
-           . " code refuses. Stopping the services before pulling the new code"
-           . " avoids this entirely)";
+    $how = services_stop_hint( us3_listen_unit_loaded(),
+                               (int) ( $old_listen[ 'listen_config_version' ] ?? 0 ) >= 2, $us3bin );
     report_in_use( "a gridctl service is still running (pid "
                     . implode( ', ', array_keys( $listeners ) ) . "); stop it with: $how" );
     $busy[] = 'gridctl service running';
@@ -2215,7 +2250,7 @@ $other_risks = other_root_start_risks( $other_service_units, $cron_lines, $rc_lo
 ## so such an entry only fails at start; it is worth removing, not a reason to stop the upgrade.
 if ( $other_risks ) {
     foreach ( $other_risks as $risk ) {
-        report( 'note', "$risk; the daemon will refuse to run as that account" );
+        report( 'note', "$risk; the daemon will refuse to run as that account", true );
     }
 } else {
     report( 'ok', "no other systemd unit, cron entry or rc.local runs gridctl as an account other than us3" );
@@ -2275,7 +2310,7 @@ if ( $webservers === null ) {
     report( 'note', "a web server or php-fpm is running (pid " . implode( ', ', array_keys( $webservers ) )
                    . "). If this is this host's first --apply after pulling 4.3.0 code, stop it"
                    . " first (README: \"Upgrading a host\") -- nothing here can tell a first"
-                   . " transition apart from a routine re-run, so this is a note, not a failure." );
+                   . " transition apart from a routine re-run, so this is a note, not a failure.", true );
 } else {
     report( 'ok', "no web server or php-fpm (httpd, apache2, nginx) is running" );
 }
@@ -2691,7 +2726,7 @@ if ( $pools && is_file( $dispatch_policy_file ) ) {
             ## The pool refuses its own requests with this reason; the rest of the host converges.
             report( 'note', "metascheduler pool '$name' cannot dispatch and refuses new requests: "
                            . implode( '; ', $policy[ 'reasons' ] )
-                           . "; correct it or confirm it with a 'dispatch' key on the pool, or set it inactive" );
+                           . "; correct it or confirm it with a 'dispatch' key on the pool, or set it inactive", true );
         }
     }
 } elseif ( $pools ) {
@@ -2759,7 +2794,7 @@ foreach ( $active as $name => $c ) {
                         . "), left inactive" );
         $blockers = conversion_blockers( $want, $c );
         if ( $blockers ) {
-            report( 'note', "'$name' cannot be activated yet: " . implode( '; ', $blockers ) );
+            report( 'note', "'$name' cannot be activated yet: " . implode( '; ', $blockers ), true );
         }
         $converted[] = $name;
         unset( $active[ $name ] );
@@ -2804,7 +2839,7 @@ if ( $convert_http ) {
                         . "), left inactive" );
         $blockers = conversion_blockers( $want, $c );
         if ( $blockers ) {
-            report( 'note', "'$name' cannot be activated yet: " . implode( '; ', $blockers ) );
+            report( 'note', "'$name' cannot be activated yet: " . implode( '; ', $blockers ), true );
         }
         $converted[] = $name;
     }
@@ -2841,7 +2876,7 @@ if ( $site_admin_status === 'todo' ) {
                   . " $former_admin, the roles' former default, not necessarily this site's administrator", false );
 } elseif ( $site_admin_status === 'note' ) {
     report( 'note', "\$global_site_admin_email is $former_admin, the roles' former default; if this site's administrator"
-                  . " is someone else, rerun with --site-admin-email ADDRESS" );
+                  . " is someone else, rerun with --site-admin-email ADDRESS", true );
 } else {
     report( 'ok', "\$global_site_admin_email is set" );
 }
@@ -3053,9 +3088,9 @@ if ( $bridge_dir !== null && !$remove_retired ) {
 } elseif ( $bridge_dir !== null ) {
     list( $bridge_dirty, $bridge_git_err, $bridge_git_rc ) = capture( 'GIT_OPTIONAL_LOCKS=0 git -c safe.directory=* -C ' . escapeshellarg( $bridge_dir ) . ' status --porcelain' );
     if ( $bridge_git_rc !== 0 ) {
-        report( 'note', "$bridge_dir: git could not read its status, so --remove-retired left it in place: " . reason( $bridge_git_err ) );
+        report( 'note', "$bridge_dir: git could not read its status, so --remove-retired left it in place: " . reason( $bridge_git_err ), true );
     } elseif ( trim( $bridge_dirty ) !== '' ) {
-        report( 'note', "$bridge_dir has local changes, so --remove-retired left it in place" );
+        report( 'note', "$bridge_dir has local changes, so --remove-retired left it in place", true );
     } else {
         report( 'todo', "move the Airavata bridge $bridge_dir into the backup directory" );
         if ( $apply && confirm( "Move $bridge_dir into the backup directory?" ) ) {
@@ -4043,7 +4078,7 @@ if ( $apache === null ) {
         }
         list( $mods ) = capture( 'apachectl -M' );
         if ( strpos( $mods, 'headers_module' ) === false ) {
-            report( 'note', "mod_headers is not loaded, so Apache sends no CSP header; enable it" );
+            report( 'note', "mod_headers is not loaded, so Apache sends no CSP header; enable it", true );
         }
     }
 }
@@ -4442,7 +4477,7 @@ if ( $installation_checker === '' ) {
                                               . ' --quiet --dbinst-root=' . escapeshellarg( "$wwwpath/uslims3" ) );
     $installation_failures = installation_check_failures( $check_out );
     foreach ( $installation_failures as $failure ) {
-        report( 'note', "installation check: $failure" );
+        report( 'note', "installation check: $failure", true );
     }
     if ( !$installation_failures ) {
         report( 'ok', "dbinst's installation check reports no failure" );
@@ -4473,7 +4508,7 @@ if ( $failures ) {
     echo "All checks passed.\n";
 }
 if ( $quiet && $quiet_notes ) {
-    echo "--quiet left out $quiet_notes [note] line(s); "
+    echo "--quiet left out $quiet_notes informational [note] line(s) (those that ask for action are shown above); "
        . ( $apply ? "the report file has them.\n" : "run without --quiet to see them.\n" );
 }
 if ( $apply && $changes ) {
@@ -4492,8 +4527,10 @@ if ( $apply && $changes ) {
 ## still failing told the operator to bring the host back up as though the
 ## run had finished cleanly.
 if ( $apply && !$failures && !$needs_input && !$declined ) {
-    ## The preflight required an idle host, so this is a start, not a restart, and
-    ## it runs as us3: started as root the services would leave root-owned state.
+    ## The preflight required an idle host, so this is a start (a restart only when the unit still
+    ## reads active), through the us3-listen unit where it is installed (services_start_hint()). The
+    ## services run as us3, by the unit's User=us3 or sudo -u us3: as root they would leave root-owned state.
+    $unit_loaded = us3_listen_unit_loaded( $unit_state );
     echo "\nFinish the upgrade in this order:\n"
        . "  1. re-enable the LIMS cron entries that were commented out for the upgrade,\n"
        . "     except any leftover gridctl.php, gridctl_pro.php or gridctl_dev.php entries\n"
@@ -4501,7 +4538,7 @@ if ( $apply && !$failures && !$needs_input && !$declined ) {
        . "     handle jobs. If the host has no dispatch heartbeat check yet (us3lims-roles\n"
        . "     adds it), add it to /etc/crontab:\n"
        . "     */5 * * * * us3 /usr/bin/php $us3bin/dispatch_heartbeat_check.php >/dev/null 2>&1\n"
-       . "  2. start the services as us3:   sudo -u us3 bash -c 'cd $us3bin && php services.php start'\n"
+       . "  2. " . services_start_hint( $unit_loaded, $unit_state === 'active', $us3bin ) . "\n"
        . "  3. refresh the cluster health table once, so no cluster shows as stale:\n"
        . "     sudo -u us3 php $gridctl_dir/cluster_status.php\n"
        . "  4. verify that only the LIMS cron entries active before the upgrade were restored,\n"

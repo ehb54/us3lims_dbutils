@@ -15,6 +15,9 @@ function gfac_grants_wanted() {
 ## Of $wanted, the privileges that no row of $grant_rows (the SHOW GRANTS rows for one account)
 ## gives on $db.* or *.*, by name or through ALL PRIVILEGES. A privilege matches only as a whole
 ## comma-separated item: SHOW GRANTS also lists CREATE TEMPORARY TABLES, CREATE VIEW and so on.
+## A grant through a wildcard database (`g%`.*) or through a role is not seen, so such an account
+## reads as lacking the privilege and --gfac-grants-fix grants it directly; harmless, since the fix
+## reads the grants back. uslims_upgrade.php's own CREATE and ALTER checks see the same two scopes.
 function gfac_grants_missing( array $grant_rows, $db = 'gfac', $wanted = null ) {
     $wanted = $wanted === null ? gfac_grants_wanted() : $wanted;
     $have   = [];

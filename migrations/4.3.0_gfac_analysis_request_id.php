@@ -16,7 +16,7 @@ if ( !function_exists( 'gfac_analysis_report_rows_without_request' ) ) {
             report( 'note', "$db.analysis: " . count( $ids ) . " row(s) have no request, so no monitor acts on them:"
                           . " id " . implode( ', ', array_slice( $ids, 0, 20 ) )
                           . ( count( $ids ) > 20 ? ' and ' . ( count( $ids ) - 20 ) . ' more' : '' )
-                          . ". php uslims_jobs.php --close-job <id> as us3 lists any open result that could be its job, for you to choose." );
+                          . ". php uslims_jobs.php --close-job <id> as us3 lists any open result that could be its job, for you to choose.", true );
         }
     }
 }

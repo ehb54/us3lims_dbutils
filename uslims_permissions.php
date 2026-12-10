@@ -54,7 +54,7 @@ Options
 --gfac-grants-fix             : grants what --gfac-grants finds missing (requires --gfac-grants)
                                 neither needs PAM; an account at a host name, which MariaDB ignores, is skipped
 
---debug                      : increase debug output (can be used multiple times)
+--debug                       : increase debug output (can be used multiple times)
 
 
 __EOD;
@@ -265,7 +265,7 @@ if ( $gfac_grants_fix && !$gfac_grants ) {
 
 if ( $gfac_grants
      && ( $list || $pam_check || $pam_activate || $pam_disable || $user_add || $user_delete
-          || $add_db || $remove_db || $grant_integrity ) ) {
+          || $add_db || $remove_db || $grant_integrity || $system_users ) ) {
     error_exit( "--gfac-grants can not be combined with other actions\n\n$notes" );
 }
 
@@ -583,7 +583,10 @@ function gfac_grants_account( $account, $host, $db, $fix ) {
     }
     $grant = "GRANT " . implode( ', ', $missing ) . " ON `$db`.* TO " . gfac_account_spec( $account, $host );
     if ( !mysqli_query( $db_handle, $grant ) ) { // NOSONAR the privileges are gfac_grants_wanted()'s; db, account and host are checked by do_gfac_grants() and escaped; GRANT takes no placeholders
-        print "ERROR: $who: could not grant " . implode( ', ', $missing ) . " on $db: " . mysqli_error( $db_handle ) . "\n";
+        global $user;
+        print "ERROR: $who: could not grant " . implode( ', ', $missing ) . " on $db: " . mysqli_error( $db_handle ) . "\n"
+            . "       This logs in as db_config.php's \$user ('$user'), which must be MariaDB root, as the roles"
+            . " write it, or an account with GRANT OPTION on $db.\n";
         return false;
     }
     $rows  = gfac_grant_rows( $account, $host );

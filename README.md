@@ -20,7 +20,9 @@ the tools ask (the backup tool and stage2 ask y/n). The blocks call `command cp`
    a held one: that needs the web server and services running. Then stop the web server (or
    otherwise block access), so nothing can write to any LIMS database while the upgrade runs.
    Take the gridctl services out of service too, so nothing is submitted while the code
-   moves: `php services.php stop` in `~us3/lims/bin`, then comment out the LIMS cron lines,
+   moves: `systemctl stop us3-listen` (on a host without that unit, `php services.php stop` as us3
+   in `~us3/lims/bin`; run by hand, it leaves the unit marked active, so a later
+   `systemctl start us3-listen` does nothing), then comment out the LIMS cron lines,
    wherever they are (`/etc/crontab`, us3's crontab or `/etc/cron.d`).
 2. Check each checkout for local changes as root: `php uslims_git_info.php` (`--diff-report`
    shows them). Before resolving them, record as root each checkout's commit, branch and local
@@ -105,7 +107,8 @@ the tools ask (the backup tool and stage2 ask y/n). The blocks call `command cp`
 9. Finish as `--apply` prints at its end: uncomment the LIMS cron lines you commented out in
    step 1, except any leftover `gridctl.php`, `gridctl_pro.php` or `gridctl_dev.php` lines `--apply`
    removed (the others, such as `cluster_status.php` and the nightly backup, stay off until you do,
-   and a later run of the roles' play leaves them off too), then start the services as us3.
+   and a later run of the roles' play leaves them off too), then start the services as it prints:
+   `systemctl start us3-listen`, or `php services.php start` as us3 on a host without that unit.
 10. Validate: restart the web server, confirm the host is actually serving again, and test
     (log in, submit a job, check queue_viewer.php) before considering the host upgraded.
 
@@ -162,8 +165,8 @@ the databases and every file `uslims_upgrade.php --apply` changed. Restoring the
 discards everything written since step 5 of "Upgrading a host", including any job submitted on
 the new release. Run it the way "Upgrading a host" says, from the same root login shell.
 
-1. Stop the web server and the gridctl services (`php services.php stop` as us3 in
-   `~us3/lims/bin`, or `systemctl stop us3-listen`), and comment out the LIMS cron lines.
+1. Stop the web server and the gridctl services (`systemctl stop us3-listen`, or `php services.php
+   stop` as us3 in `~us3/lims/bin` on a host without that unit), and comment out the LIMS cron lines.
 2. Put db_config.php back from the copy step 2 of "Upgrading a host" saved, and every checkout
    back as that step recorded it, at its commit with its local changes, staged and not, as root.
    Then the files git wrote are given to each checkout's owner, once all are back, since a
@@ -261,9 +264,9 @@ the new release. Run it the way "Upgrading a host" says, from the same root logi
 7. Uncomment the LIMS cron lines you commented out in step 1 here and in step 1 of "Upgrading
    a host"; in us3's crontab, which step 4 restored, uncomment only the entries that were active
    before step 1, and remove the dispatch heartbeat line if step 9 of the upgrade added one (the
-   old gridctl doesn't have it). Then start the old release's services with
-   `systemctl restart us3-listen` (a plain start does nothing: the unit stays active after
-   `services.php stop`), or `php services.php start` as us3 on a host without that unit. Start
+   old gridctl doesn't have it). Then start the old release's services with `systemctl start us3-listen`
+   (`systemctl restart us3-listen` if they were stopped with `services.php stop`, which leaves the
+   unit marked active), or `php services.php start` as us3 on a host without that unit. Start
    the web server. Test as in step 10 of "Upgrading a host": log in, submit a job, and watch it
    finish in queue_viewer.php.
 
@@ -324,7 +327,7 @@ the new release. Run it the way "Upgrading a host" says, from the same root logi
      10. runs dbinst's read-only installation check (tools/check_installation.php) and reports what needs the operator
    - ```--site-admin-email address``` sets who receives the site's submission-failure and outage notices. Without it the address comes from listen-config.php's ```$admin_email```, except on a host built from the roles' main branch, whose listen-config.php still has their former default (us3-admin@biophysics.uleth.ca): that is reported as input to supply, and the given address replaces it in listen-config.php too. The idle check treats a host that global_config.php records as shared as shared, without ```--single-tenant no```
    - ```--runtime-advisory dir|off``` turns the runtime advisory pilot on or off in step 3. With a directory it checks each runtime_advisory_<family>.json there (2DSA, GA, PCSA) with common's own loader, installs it to ~us3/lims/etc as 0640, owned by us3 and the web account's primary group, when the installed file differs, and sets ```$global_runtime_advisory_enabled = true```. Nothing is installed and the switch is left alone while any artifact fails, or while gfac.runtime_prediction is missing and the gfac account can't create it (the FAIL names `php uslims_permissions.php --gfac-grants --gfac-grants-fix`, which grants the gfac account CREATE). ```off``` sets it false and leaves the files. Step 5 creates the table when the gfac account can; while the advisory is on, a table it can't create or complete is a FAIL
-   - ```--quiet``` leaves out the [ok] and [note] lines and gives each step that has anything else to show a one-line label instead of its banner; the end says how many notes were left out, and an --apply's report file still has every line
+   - ```--quiet``` leaves out the [ok] lines and the informational [note] lines (a note that asks for action still prints) and gives each step that has anything else to show a one-line label instead of its banner; the end says how many notes were left out, and an --apply's report file still has every line
    - dry run by default; ```php uslims_upgrade.php --apply``` makes the changes, backing up each file first; safe to rerun. See "Upgrading a host" above for the actual procedure this fits into, and "Backing out a failed upgrade" for the way back
  - uslims_git_info.php
    - for all expected and discovered repos, reports path, url, branch, use, rev#, rev date, local changes, and deltas
