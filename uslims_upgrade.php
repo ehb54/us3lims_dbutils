@@ -109,7 +109,8 @@ Steps
 2 : rewrites listen-config.php from gridctl's template, carrying the site's values
 3 : deactivates clusters the Slurm code cannot submit to, or with --convert-http converts
     the national HPC ones to SSH instead, then sets the global_config.php
-    settings the new code requires (queue time, tenant scope, local cluster)
+    settings the new code requires (queue time, tenant scope, local cluster), and moves
+    ~us3/lims/bin/cluster_config.php, which 4.3.0 no longer reads, into the backup directory
 4 : records the host key for each active cluster (and, for the host's own cluster,
     authorizes the key) and checks ssh for us3 and the web account
 5 : creates the shared circuit-breaker directory, the shared ssh-control directory
@@ -158,8 +159,10 @@ except db_config.php, which the backout put back from pre-upgrade-db_config.php:
   1. a copy is the original: put global_config.php, listen-config.php,
      dbinst-base.v1.php, runtime_advisory_<family>.json, known_hosts.<account>,
      authorized_keys.<account>, the cron files, us3.crontab and lims-common-alias.conf back,
-     and each config.<name> to the instance, webinfo or newinst config.php it came from, and
-     ultrascan-airavata-bridge to common/class/ (--remove-retired moved it there);
+     and each config.<name> to the instance, webinfo or newinst config.php it came from,
+     ultrascan-airavata-bridge to common/class/ (--remove-retired moved it there), and
+     lims-bin-cluster_config.php to ~us3/lims/bin/cluster_config.php (step 3 moved it
+     there; a release before 4.3.0 can't probe the clusters without it);
   2. a created.txt entry means the host didn't have it: delete it, including step 7's
      lims-csp.conf and lims-common-alias.conf (Debian: "a2disconf" each first);
   3. the circuit-breaker, dispatch spool and ssh-control directories, elog.txt and
@@ -779,6 +782,13 @@ function fatal( $msg ) {
 ## before anything that backs a file up, so utility.php's relative default
 ## ("backup-<timestamp>-pid<pid>" in the current directory) is never the
 ## one used.
+## Whether a cluster_status.php still reads ~us3/lims/bin/cluster_config.php, as releases before
+## 4.3.0 do ("require "$us3bin/cluster_config.php""). A missing file reads nothing.
+function reads_old_probe_file( $cluster_status ) {
+    $code = is_file( $cluster_status ) ? (string) @file_get_contents( $cluster_status ) : '';
+    return strpos( $code, 'cluster_config.php' ) !== false;
+}
+
 function ensure_backup_dir() {
     global $util_backup_dir, $backup_prefix;
     if ( !isset( $util_backup_dir ) || !strlen( $util_backup_dir ) ) {
@@ -3102,6 +3112,31 @@ if ( $bridge_dir !== null && !$remove_retired ) {
                 report( 'done', "$bridge_dir is in $bridge_to" );
             } else {
                 report( 'FAIL', "could not move $bridge_dir: " . reason( $bridge_err ) );
+            }
+        }
+    }
+}
+
+## ~us3/lims/bin/cluster_config.php, the status-probe list cluster_status.php read before 4.3.0
+## (ultrascan-tickets#1410). 4.3.0 probes the clusters global_config.php has active, through each
+## entry's status_script, and nothing reads the file; gridctl's .gitignore keeps it out of git, so
+## no pull removes it. --apply moves it into this run's backup directory, where a backout finds
+## it; its status lines show where gridctl's status/slurm is on each cluster, which step 8's
+## status_script needs. Left in place while the installed cluster_status.php still reads it.
+$old_probe_file = "$us3bin/cluster_config.php";
+if ( is_file( $old_probe_file ) || is_link( $old_probe_file ) ) {
+    if ( reads_old_probe_file( "$gridctl_dir/cluster_status.php" ) ) {
+        report( 'note', "$old_probe_file stays: the installed $gridctl_dir/cluster_status.php still reads it" );
+    } else {
+        report( 'todo', "move $old_probe_file, which 4.3.0 no longer reads, into the backup directory" );
+        if ( $apply && confirm( "Move $old_probe_file into the backup directory?" ) ) {
+            $probe_to = ensure_backup_dir() . '/lims-bin-cluster_config.php';
+            list( , $probe_err, $probe_rc ) = capture( 'mv ' . escapeshellarg( $old_probe_file ) . ' ' . escapeshellarg( $probe_to ) );
+            if ( $probe_rc === 0 ) {
+                $changes++;
+                report( 'done', "$old_probe_file is in $probe_to; its status lines show where gridctl's status/slurm is on each cluster, for step 8's status_script" );
+            } else {
+                report( 'FAIL', "could not move $old_probe_file: " . reason( $probe_err ) );
             }
         }
     }

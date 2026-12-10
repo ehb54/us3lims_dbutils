@@ -138,18 +138,33 @@ grep -q 'git could not read its status, so --remove-retired left it in place' ou
 [ -f $bridge/unread ] && [ ! -e backups/ultrascan-airavata-bridge/unread ] || { cat output; exit 1; }
 rm -rf $bridge
 
-# cluster_config.php (the status probes) is neither read nor changed: global_config.php's entries alone
-# define a cluster, and cluster_status.php probes the ones it has active.
+# ~us3/lims/bin/cluster_config.php, the status probes before 4.3.0 (ultrascan-tickets#1410): 4.3.0 no
+# longer reads it, so --check lists the move and --apply moves it into the backup directory, unchanged,
+# without editing a cluster; a host without it gets nothing reported. While the installed
+# cluster_status.php still reads it (a release before 4.3.0), it stays.
 cp base.php "$config"
 cat > cluster_config.php <<'PHP'
 <?php
 $cluster_configuration = [ 'remote' => [ 'active' => true, 'status' => 'ssh remote /x/status/slurm batch' ] ];
 PHP
 cp cluster_config.php cluster_config.before
-run --apply --remove-retired
-cmp cluster_config.before cluster_config.php || { echo "cluster_config.php was changed"; cat output; exit 1; }
+run --check
+grep -q "\[todo \] move $PWD/cluster_config.php, which 4.3.0 no longer reads, into the backup directory" output || { echo "--check did not list the move"; cat output; exit 1; }
+[ -f cluster_config.php ] || { echo "--check moved the file"; exit 1; }
+run --apply
+[ ! -e cluster_config.php ] || { echo "--apply left cluster_config.php"; cat output; exit 1; }
+cmp cluster_config.before backups/lims-bin-cluster_config.php || { echo "the backup copy differs"; cat output; exit 1; }
+grep -q "\[done \] $PWD/cluster_config.php is in $PWD/backups/lims-bin-cluster_config.php" output || { echo "--apply did not say where it went"; cat output; exit 1; }
 grep -qi 'probe' output && { echo "the upgrade reported on status probes"; cat output; exit 1; }
-rm cluster_config.php cluster_config.before
+run --check
+grep -q 'cluster_config.php' output && { echo "a host without the file got a report about it"; cat output; exit 1; }
+rm backups/lims-bin-cluster_config.php
+cp cluster_config.before cluster_config.php
+printf '<?php\n$us3bin = exec( "ls -d ~us3/lims/bin" );\nrequire "$us3bin/cluster_config.php";\n' > cluster_status.php
+run --apply
+cmp cluster_config.before cluster_config.php || { echo "a file the installed cluster_status.php reads was moved"; cat output; exit 1; }
+grep -q "\[note \] $PWD/cluster_config.php stays: the installed $PWD/cluster_status.php still reads it" output || { echo "no note for a file still read"; cat output; exit 1; }
+rm cluster_config.php cluster_config.before cluster_status.php
 
 # Unsupported sources reach the end of the check with an actionable input and no partial write.
 for definition in copy function include nested; do
