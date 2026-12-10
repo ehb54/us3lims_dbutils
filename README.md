@@ -48,7 +48,7 @@ the tools ask (the backup tool and stage2 ask y/n). The blocks call `command cp`
    release changes.
 3. Move this repo only to the new release, as us3: `git fetch`, `git checkout <release branch>`,
    then `git pull --ff-only`. This works from the release branch, another branch or a tag.
-   Keep a copy of this README outside the checkout (`cp README.md ~us3/lims/etc/upgrade-README.md`):
+   Keep a copy of this README outside the checkout (`command cp README.md ~us3/lims/etc/upgrade-README.md`, since root's `cp` may be aliased to ask before overwriting):
    once a backout's step 2 has run, this repo is the old release's, which has no backout section.
 4. Finish every job. `php uslims_jobs.php --busy` lists each one and what to do; repeat
    until it says idle. This has to come before gridctl and common move: this release's
@@ -103,7 +103,7 @@ the tools ask (the backup tool and stage2 ask y/n). The blocks call `command cp`
    gfac account can't create gfac's dispatch tables or alter gfac.analysis, `--check` prints
    the command for each, and root runs what it prints, then runs `--check` again. The first
    reads MariaDB root's password from `DBPW`; set it without echoing it first, with
-   `read -rsp 'MariaDB root password: ' DBPW; export DBPW`, and `unset DBPW` after. Run the
+   `read -rsp 'MariaDB root password: ' DBPW; export DBPW`, and `unset DBPW` after the gfac commands. `--apply` needs `DBPW` set again, to create each instance's restricted web account, and fails that step without it. Run the
    `ALTER TABLE` it prints with `mysql -u root -p -e '<the statement>'`.
 9. Finish as `--apply` prints at its end: uncomment the LIMS cron lines you commented out in
    step 1, except any leftover `gridctl.php`, `gridctl_pro.php` or `gridctl_dev.php` lines `--apply`
