@@ -21,7 +21,7 @@ foreach ( $calls[ 1 ] as $list ) {
     $run = array_merge( $run, $ids[ 1 ] );
 }
 foreach ( glob( "$repo/migrations/*.php" ) as $file ) {
-    $migration = include $file;
+    $migration = require_once $file;
     if ( ( $migration[ 'scope' ] ?? '' ) === 'instance' ) {
         check( in_array( $migration[ 'id' ], $run, true ), "uslims_upgrade.php runs the instance migration {$migration['id']}" );
     }
