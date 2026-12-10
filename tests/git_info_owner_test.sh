@@ -12,7 +12,7 @@ bad() { echo "FAIL $1"; fail=1; }
 useradd -m us3 2>/dev/null
 work=$(mktemp -d)
 chmod 755 "$work"
-fns='git_cmd|git_reads_safe_directory_from_c|safe_directory_global_cmds|give_back_root_files_cmd|git_update'
+fns='git_cmd|checkout_real_path|own_checkout_cmd|give_back_root_files_cmd|git_update'
 { echo '<?php'; echo '$STDERR = fopen( "php://stderr", "w" ); $debug = false;'
   awk '/^function (run_cmd|error_exit)\(/,/^}/' /repo/utility.php
   awk "/^function ($fns)\\(/,/^}/" /repo/uslims_git_info.php; } > "$work/f.php"
@@ -77,29 +77,36 @@ eval "$(php_call "give_back_root_files_cmd( '$ck' )")"
 [ "$(stat -c %U "$work/outside")" = root ] && ok "a symlink pointing outside: its target stays root's" || bad "the hand-back chowned the target outside the checkout to $(stat -c %U "$work/outside")"
 [ "$(stat -c %U $ck/link)" = us3 ] && ok "a symlink pointing outside: the link itself is handed back" || bad "the link is $(stat -c %U $ck/link)"
 chown -h root:root $ck/link "$work/outside"
-chown -R us3:us3 $ck
+eval "$(php_call "own_checkout_cmd( 'us3:us3', '$ck' )")"
 [ "$(stat -c %U "$work/outside")" = root ] && ok "chown -R of the checkout leaves a link's target outside it alone" || bad "chown -R chowned the target outside the checkout"
 rm -f $ck/link
+
+# A checkout that may be reached through a symlink, as on a host partitioned that way
+# (/opt/ultrascan3 -> /home/<someone>/ultrascan3): the same as a real directory.
+mkdir -p /home/xyz/real && chmod 755 /home/xyz && chown us3:us3 /home/xyz/real
+runuser -u us3 -- env HOME=/home/us3 git clone -q -b main "$work/origin.git" /home/xyz/real || { echo "clone failed"; exit 2; }
+ln -s /home/xyz/real /opt/linked
+[ "$(php_call "checkout_real_path( '/opt/linked' )")" = /home/xyz/real ] && ok "a symlinked checkout is trusted by its real path" || bad "checkout_real_path(): $(php_call "checkout_real_path( '/opt/linked' )")"
+[ "$(php_call "checkout_real_path( '$ck' )")" = $ck ] && ok "a real checkout is trusted by its own path" || bad "checkout_real_path() of a real checkout"
+out=$(eval "$(php_call "git_cmd( '/opt/linked', 'status -s' )")" 2>&1); rc=$?
+[ $rc = 0 ] && ok "a status as root through the symlink works, with no global safe.directory" || bad "status through the symlink: rc $rc: $out"
+out=$(php_call "git_update( '/opt/linked', 'checkout -q next' )" 2>&1); rc=$?
+[ $rc = 0 ] && [ -f /home/xyz/real/newdir/b ] && [ "$(roots /home/xyz/real)" = 0 ] && ok "an update through the symlink leaves nothing root-owned" || bad "update through the symlink: rc $rc: $out; $(roots /home/xyz/real) root-owned"
+touch /home/xyz/real/rootfile
+eval "$(php_call "give_back_root_files_cmd( '/opt/linked' )")"
+[ "$(stat -c %U /home/xyz/real/rootfile)" = us3 ] && ok "give_back_root_files_cmd() through the symlink hands back the checkout's files" || bad "hand-back through the symlink: rootfile is $(stat -c %U /home/xyz/real/rootfile)"
+chown root:root /home/xyz/real/rootfile
+out=$(eval "$(php_call "own_checkout_cmd( 'us3:us3', '/opt/linked' )")" 2>&1)
+[ "$(stat -c %U /home/xyz/real/rootfile)" = us3 ] && ok "own_checkout_cmd() through the symlink changes the checkout, not only the link" || bad "own_checkout_cmd() through the symlink: rootfile is $(stat -c %U /home/xyz/real/rootfile): $out"
+rm -f /opt/linked
 
 # A checkout root owns gets nothing handed back.
 git clone -q -b main "$work/origin.git" "$work/rootck" 2>/dev/null
 [ -z "$(php_call "give_back_root_files_cmd( '$work/rootck' )")" ] && ok "give_back_root_files_cmd() leaves a root-owned checkout alone" || bad "give_back for a root-owned checkout"
 
-# git older than 2.38 ignores -c safe.directory: the global entry, once per checkout.
-for v in 'git version 2.38.0' 'git version 2.43.5' 'git version 2.52.0'; do
-    [ -z "$(php_call "implode( '', safe_directory_global_cmds( '$v', [], [ '/a' ] ) )")" ] && ok "$v: no global entry" || bad "$v: global entry added"
-done
-r=$(php_call "safe_directory_global_cmds( 'git version 2.37.3', [ '/a' ], [ '/a', '/b', '/b', '/c d' ] )")
-[ "$r" = "git config --global --add safe.directory '/b'
-git config --global --add safe.directory '/c d'" ] && ok "git 2.37: adds only the checkouts not yet listed, each once" || bad "git 2.37: $r"
-[ -z "$(php_call "implode( '', safe_directory_global_cmds( 'git version 2.31.1', [ '*' ], [ '/a' ] ) )")" ] && ok "git 2.31 with '*' listed: nothing to add" || bad "'*' listed: entry added"
-[ -n "$(php_call "implode( '', safe_directory_global_cmds( 'not a version', [], [ '/a' ] ) )")" ] && ok "an unreadable version is treated as old git" || bad "unreadable version: no entry"
-gv=$(git --version)
-php_call "git_reads_safe_directory_from_c( '$gv' ) ? 'yes' : 'no'" | grep -qx yes && ok "this container's $gv reads -c" || bad "$gv read as old git"
-
-# Every git call in a checkout goes through git_cmd() or git_update(); no global entry every run.
+# Every git call in a checkout goes through git_cmd() or git_update(); no global entry on any run.
 # (get_rev()'s clone into its own temp directory is root's and stays so.)
-grep -nE '"cd \$[vk] && git|safe\.directory \$' /repo/uslims_git_info.php && bad "uslims_git_info.php still runs git in a checkout another way" || ok "every git call in a checkout goes through git_cmd()"
+grep -nE '"cd \$[vk] && git|^[^#]*config --global' /repo/uslims_git_info.php && bad "uslims_git_info.php still runs git in a checkout another way" || ok "every git call in a checkout goes through git_cmd()"
 
 [ $fail = 0 ] && echo "git info owner: all passed" || echo "git info owner: FAILURES"
 exit $fail

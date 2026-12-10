@@ -316,35 +316,26 @@ if ( !is_array( $repo_branches ) ) {
 ## git in checkout $dir, as root, as uslims_git_info.php has always run it (ultrascan-tickets#1407):
 ## root's git setup (a proxy, credentials) is what updates use. git_update() hands back what an
 ## update writes. --no-optional-locks: a status or a log doesn't rewrite .git/index as root.
-## -c safe.directory trusts this checkout for this call only: git 2.35.2 and later refuse root in a
-## checkout another account owns, and 2.38 and later read safe.directory from -c (older git: see
-## safe_directory_global_cmds()).
+## -c safe.directory trusts this checkout for this call only, by its real path, instead of adding
+## an entry to root's global git config on every run. git 2.35.2 and later refuse root in a
+## checkout another account owns; 2.38 and later read safe.directory from -c. An older git refuses
+## and says which "git config --global --add safe.directory" to run; run it and run this again.
 function git_cmd( $dir, $args ) {
-    return 'git --no-optional-locks -c safe.directory=' . escapeshellarg( $dir ) . ' -C ' . escapeshellarg( $dir ) . ' ' . $args;
+    return 'git --no-optional-locks -c safe.directory=' . escapeshellarg( checkout_real_path( $dir ) ) . ' -C ' . escapeshellarg( $dir ) . ' ' . $args;
 }
 
-## Whether this git reads safe.directory from -c, from the output of git --version.
-function git_reads_safe_directory_from_c( $version_line ) {
-    if ( !preg_match( '/(\d+)\.(\d+)(?:\.(\d+))?/', $version_line, $m ) ) {
-        return false;
-    }
-    return version_compare( $m[ 1 ] . '.' . $m[ 2 ] . '.' . ( isset( $m[ 3 ] ) ? $m[ 3 ] : '0' ), '2.38.0', '>=' );
+## Checkout $dir's real path. A checkout may be reached through a symlink (/opt/ultrascan3 ->
+## /home/<someone>/ultrascan3, on a host partitioned that way): git 2.43 trusts it only by its
+## real path (2.52 accepts either), and find and chown -R work on the link itself, not the checkout.
+function checkout_real_path( $dir ) {
+    $real = realpath( $dir );
+    return $real === false ? $dir : $real;
 }
 
-## For a git older than 2.38, which reads safe.directory only from a system or global config: the
-## commands that add each checkout not yet in root's global config ($listed), once, so repeated
-## runs add nothing more. None for a newer git.
-function safe_directory_global_cmds( $version_line, $listed, $dirs ) {
-    if ( git_reads_safe_directory_from_c( $version_line ) || in_array( '*', $listed, true ) ) {
-        return [];
-    }
-    $cmds = [];
-    foreach ( array_unique( $dirs ) as $dir ) {
-        if ( !in_array( $dir, $listed, true ) ) {
-            $cmds[] = 'git config --global --add safe.directory ' . escapeshellarg( $dir );
-        }
-    }
-    return $cmds;
+## chown -R of checkout $dir to $own ("us3:apache"), as $known_repos gives it, on its real path.
+## A symlink inside it is changed itself, never followed (chown -R's default).
+function own_checkout_cmd( $own, $dir ) {
+    return 'chown -R ' . escapeshellarg( $own ) . ' ' . escapeshellarg( checkout_real_path( $dir ) );
 }
 
 ## Files root owns in checkout $dir go back to the checkout's owner and group (us3 or usadmin; the
@@ -354,6 +345,7 @@ function safe_directory_global_cmds( $version_line, $listed, $dirs ) {
 ## checkout. This walks the whole checkout on every update, which takes time on a large one; it
 ## is what lets a host an earlier version left with root-owned files recover.
 function give_back_root_files_cmd( $dir ) {
+    $dir   = checkout_real_path( $dir );
     $owner = function_exists( 'posix_getpwuid' ) ? posix_getpwuid( (int) @fileowner( $dir ) ) : false;
     $group = function_exists( 'posix_getgrgid' ) ? posix_getgrgid( (int) @filegroup( $dir ) ) : false;
     if ( !$owner || (int) $owner[ 'uid' ] === 0 || !$group ) {
@@ -515,12 +507,6 @@ foreach ( $repodirs as $k => $v ) {
 }
             
 $repos = (object)[];
-
-foreach ( safe_directory_global_cmds( trim( run_cmd( 'git --version' ) )
-                                      ,run_cmd( 'git config --global --get-all safe.directory', false, true )
-                                      ,$repodirs ) as $cmd ) {
-    run_cmd( $cmd );
-}
 
 foreach ( $repodirs as $v ) {
     $repos->{ $v } = (object)[];
@@ -691,7 +677,7 @@ if ( $update_branch ) {
                 echo "UPDATED: $k branch from $v->branch to $newbranch \n";
                 ## As --update-pull does (ultrascan-tickets#1407).
                 if ( isset( $known_repos[ $k ][ 'own' ] ) ) {
-                    run_cmd( "chown -R " . $known_repos[ $k ][ 'own' ] . " " . escapeshellarg( $k ) );
+                    run_cmd( own_checkout_cmd( $known_repos[ $k ][ 'own' ], $k ) );
                 }
                 $updated++;
             }
@@ -768,7 +754,7 @@ if ( $update_pull ) {
         if ( isset( $known_repos[ $k ][ 'own' ] ) ) {
             $own = $known_repos[ $k ][ 'own' ];
             echo "Updating: permissions of $k to $own\n";
-            run_cmd( "chown -R $own $k" );
+            run_cmd( own_checkout_cmd( $own, $k ) );
             echo "Updating: permissions updated\n";
         }
     }
