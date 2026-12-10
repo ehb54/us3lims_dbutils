@@ -80,6 +80,7 @@ tool() { php /repo/uslims_clusters.php "$@" --wwwpath $www > $work/out 2>&1; ech
 php /repo/uslims_clusters.php --help > $work/out 2>&1
 has $work/out "--compare" "--help lists --compare"
 has $work/out "--slurm-memory" "--help lists --slurm-memory"
+has $work/out '(true, 1900, "a\nb", ["#SBATCH --mem=4G"]), else as text' "--help shows --set's \\n example as written, on one line"
 
 # --compare: entry by entry against the template, with submission's checks for the active ones.
 tool --compare

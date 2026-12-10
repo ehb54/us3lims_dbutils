@@ -41,7 +41,7 @@ Options
 --add name --from-template entry
                       : the same, copied from global_config.php.template's entry 'entry'
 --set key=value       : with --add, set key in the new entry (repeatable). The value is read as
-                        JSON when it is JSON (true, 1900, "a\nb", ["#SBATCH --mem=4G"]), else as text
+                        JSON when it is JSON (true, 1900, "a\\nb", ["#SBATCH --mem=4G"]), else as text
 --activate name       : set 'active' => true in global_config.php's entry 'name'
 --deactivate name     : set 'active' => false in it
 --in-lists            : also add or turn on (--deactivate: turn off) 'name' in the instances'
