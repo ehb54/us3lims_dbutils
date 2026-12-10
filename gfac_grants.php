@@ -39,11 +39,11 @@ function gfac_grants_missing( array $grant_rows, $db = 'gfac', $wanted = null ) 
 }
 
 ## Whether the server can match an account at $host under skip-name-resolve, which
-## config-lims-database sets: localhost, an IP address, or a pattern of IP addresses or '%'.
+## config-lims-database sets: localhost, an IPv4 or IPv6 address, or a pattern of them or '%'.
 ## It ignores an account at a host name, and MariaDB 10.11 refuses a grant to one, so none is
-## made (ultrascan-tickets#1290).
+## made (ultrascan-tickets#1290). Only these characters pass, so the host is safe to quote in SQL.
 function gfac_grants_host_matchable( $host ) {
     return $host === 'localhost'
         || (bool) preg_match( '/^[0-9.%_\/]+$/', $host )
-        || strpos( $host, ':' ) !== false;
+        || ( strpos( $host, ':' ) !== false && (bool) preg_match( '/^[0-9A-Fa-f:.%_\/]+$/', $host ) );
 }

@@ -3479,7 +3479,7 @@ function runtime_advisory_installs( array $plan, array $gc, $group_ok, $group, $
     if ( !$table_ready ) {
         return [ [], true, [ 'FAIL', "--runtime-advisory: gfac.runtime_prediction doesn't exist and the gfac account"
                                    . " can't create it, so the advisory would record nothing; nothing is installed; "
-                                   . gfac_grants_remedy() ] ];
+                                   . gfac_grants_remedy() . " (the table's SQL: $pilot_sql)" ] ];
     }
     return [ array_values( array_filter( array_column( $plan, 3 ) ) ), false, null ];
 }
@@ -3557,7 +3557,7 @@ function runtime_prediction_create_outcome( $create_sql, $create_ok, $create_err
         ## (ultrascan-tickets#1406: a tool, not hand-typed SQL).
         return runtime_pilot_gap( "gfac account lacks privilege to create the optional runtime advisory"
                         . " pilot table: " . reason( (string) $create_error )
-                        . "; " . gfac_grants_remedy(), $advisory_on );
+                        . "; " . gfac_grants_remedy() . " (the table's SQL: $runtime_table_sql)", $advisory_on );
     }
     return [ 'FAIL', "could not create gfac.runtime_prediction: " . reason( (string) $create_error ) ];
 }
@@ -3580,7 +3580,7 @@ function runtime_prediction_alter_outcome( $alter_sql, $alter_ok, $alter_errno, 
         return runtime_pilot_gap( "gfac account lacks privilege to add the optional runtime advisory"
                         . " pilot table's prediction_cluster and maxwall_reference_seconds columns, so every record will fail until they exist: "
                         . reason( (string) $alter_error )
-                        . "; " . gfac_grants_remedy(), $advisory_on );
+                        . "; " . gfac_grants_remedy() . " (the columns' SQL: $runtime_table_alter_sql)", $advisory_on );
     }
     return [ 'FAIL', "could not add gfac.runtime_prediction's prediction_cluster and maxwall_reference_seconds columns: "
                     . reason( (string) $alter_error ) ];

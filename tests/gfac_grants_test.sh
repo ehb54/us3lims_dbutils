@@ -106,7 +106,8 @@ php -r 'require "/repo/gfac_grants.php";
     $bad = 0;
     foreach ( $t as $i => $c ) { if ( gfac_grants_missing( $c[0] ) !== $c[1] ) { echo "case $i: " . json_encode( gfac_grants_missing( $c[0] ) ) . "\n"; $bad++; } }
     foreach ( [ "localhost" => true, "127.0.0.1" => true, "::1" => true, "%" => true, "192.168.%" => true,
-                "10.0.0.0/255.0.0.0" => true, "db.example.org" => false, "lims-host" => false ] as $h => $want ) {
+                "10.0.0.0/255.0.0.0" => true, "fe80::1%eth0" => false, "::ffff:127.0.0.1" => true,
+                "db.example.org" => false, "lims-host" => false, "x\x27:\x27y" => false, "1\x27 OR 1" => false ] as $h => $want ) {
         if ( gfac_grants_host_matchable( $h ) !== $want ) { echo "host $h\n"; $bad++; } }
     exit( $bad ? 1 : 0 );' && ok "gfac_grants_missing() and gfac_grants_host_matchable() cases" || bad "gfac_grants.php cases"
 { echo '<?php'; awk '/^function gfac_grants_remedy\(/,/^}/' "$fixture/uslims_upgrade.php"; } > /var/tmp/remedy.php

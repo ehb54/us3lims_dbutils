@@ -521,14 +521,36 @@ if ( $pam_check ) {
 }
 
 ## The gfac account's privileges on gfac (gfac_grants.php, ultrascan-tickets#1406). Before
-## check_pam(): a host without PAM needs them as much as one with it.
+## check_pam(): a host without PAM needs them as much as one with it. SHOW GRANTS and GRANT take
+## no placeholders, so the account and database names must pass is_sql_identifier() and the host
+## gfac_grants_host_matchable() (localhost or IP characters only) before they are escaped and quoted.
+
+## The hosts of the accounts named $account, from mysql.user; null if the server refuses.
+function gfac_account_hosts( $account ) {
+    global $db_handle;
+    $stmt = mysqli_prepare( $db_handle, "SELECT host FROM mysql.user WHERE user = ? ORDER BY host" );
+    if ( !$stmt || !mysqli_stmt_bind_param( $stmt, 's', $account ) || !mysqli_stmt_execute( $stmt ) ) {
+        return null;
+    }
+    $res   = mysqli_stmt_get_result( $stmt );
+    $hosts = [];
+    while ( $res && $row = mysqli_fetch_row( $res ) ) {
+        $hosts[] = $row[ 0 ];
+    }
+    return $res ? $hosts : null;
+}
+
+## 'user'@'host' for SHOW GRANTS and GRANT, from a checked account and host.
+function gfac_account_spec( $account, $host ) {
+    global $db_handle;
+    return "'" . mysqli_real_escape_string( $db_handle, $account ) . "'@'"
+        . mysqli_real_escape_string( $db_handle, $host ) . "'";
+}
 
 ## The SHOW GRANTS rows for one account, as plain strings; null if the server refuses.
 function gfac_grant_rows( $account, $host ) {
     global $db_handle;
-    $a   = mysqli_real_escape_string( $db_handle, $account );
-    $h   = mysqli_real_escape_string( $db_handle, $host );
-    $res = mysqli_query( $db_handle, "SHOW GRANTS FOR '$a'@'$h'" );
+    $res = mysqli_query( $db_handle, "SHOW GRANTS FOR " . gfac_account_spec( $account, $host ) ); // NOSONAR account and host are checked by do_gfac_grants() and escaped; SHOW GRANTS takes no placeholders
     if ( !$res ) {
         return null;
     }
@@ -539,67 +561,69 @@ function gfac_grant_rows( $account, $host ) {
     return $rows;
 }
 
+## One account: reports what it has on $db and, with $fix, grants what it lacks. True when it
+## has them all at the end.
+function gfac_grants_account( $account, $host, $db, $fix ) {
+    global $db_handle;
+    $who     = "'$account'@'$host'";
+    $wanted  = gfac_grants_wanted();
+    $rows    = gfac_grant_rows( $account, $host );
+    if ( $rows === null ) {
+        print "ERROR: $who: could not read its grants: " . mysqli_error( $db_handle ) . "\n";
+        return false;
+    }
+    $missing = gfac_grants_missing( $rows, $db, $wanted );
+    if ( !count( $missing ) ) {
+        print "$who: has " . implode( ', ', $wanted ) . " on $db\n";
+        return true;
+    }
+    if ( !$fix ) {
+        print "$who: lacks " . implode( ', ', $missing ) . " on $db; --gfac-grants-fix grants them\n";
+        return false;
+    }
+    $grant = "GRANT " . implode( ', ', $missing ) . " ON `$db`.* TO " . gfac_account_spec( $account, $host );
+    if ( !mysqli_query( $db_handle, $grant ) ) { // NOSONAR the privileges are gfac_grants_wanted()'s; db, account and host are checked by do_gfac_grants() and escaped; GRANT takes no placeholders
+        print "ERROR: $who: could not grant " . implode( ', ', $missing ) . " on $db: " . mysqli_error( $db_handle ) . "\n";
+        return false;
+    }
+    $rows  = gfac_grant_rows( $account, $host );
+    $still = $rows === null ? $missing : gfac_grants_missing( $rows, $db, $wanted );
+    if ( count( $still ) ) {
+        print "ERROR: $who: granted, but still lacks " . implode( ', ', $still ) . " on $db\n";
+        return false;
+    }
+    print "$who: granted " . implode( ', ', $missing ) . " on $db\n";
+    return true;
+}
+
 ## Checks every gfac account the server can match and, with $fix, grants what it lacks.
 ## Returns the exit code: 0 when every such account has them, otherwise 1.
 function do_gfac_grants( $fix, $account = 'gfac', $db = 'gfac' ) {
     global $db_handle;
-
-    $wanted = gfac_grants_wanted();
-    $a      = mysqli_real_escape_string( $db_handle, $account );
-    $res    = mysqli_query( $db_handle, "SELECT host FROM mysql.user WHERE user = '$a' ORDER BY host" );
-    if ( !$res ) {
-        print "ERROR: could not list the '$account' accounts: " . mysqli_error( $db_handle ) . "\n";
+    if ( !is_sql_identifier( $account ) || !is_sql_identifier( $db ) ) {
+        print "ERROR: not a valid account or database name: '$account', '$db'\n";
         return 1;
     }
-    $hosts = [];
-    while ( $row = mysqli_fetch_row( $res ) ) {
-        $hosts[] = $row[ 0 ];
+    $hosts = gfac_account_hosts( $account );
+    if ( $hosts === null ) {
+        print "ERROR: could not list the '$account' accounts: " . mysqli_error( $db_handle ) . "\n";
+        return 1;
     }
     if ( !count( $hosts ) ) {
         print "ERROR: there is no '$account' account on this server\n";
         return 1;
     }
-
     $rc      = 0;
     $matched = 0;
     foreach ( $hosts as $host ) {
-        $who = "'$account'@'$host'";
         if ( !gfac_grants_host_matchable( $host ) ) {
-            print "$who: skipped; a host name, which the server ignores under skip-name-resolve\n";
+            print "'$account'@'$host': skipped; a host name, which the server ignores under skip-name-resolve\n";
             continue;
         }
         $matched++;
-        $rows = gfac_grant_rows( $account, $host );
-        if ( $rows === null ) {
-            print "ERROR: $who: could not read its grants: " . mysqli_error( $db_handle ) . "\n";
+        if ( !gfac_grants_account( $account, $host, $db, $fix ) ) {
             $rc = 1;
-            continue;
         }
-        $missing = gfac_grants_missing( $rows, $db, $wanted );
-        if ( !count( $missing ) ) {
-            print "$who: has " . implode( ', ', $wanted ) . " on $db\n";
-            continue;
-        }
-        if ( !$fix ) {
-            print "$who: lacks " . implode( ', ', $missing ) . " on $db; --gfac-grants-fix grants them\n";
-            $rc = 1;
-            continue;
-        }
-        $h = mysqli_real_escape_string( $db_handle, $host );
-        if ( !mysqli_query( $db_handle, "GRANT " . implode( ', ', $missing ) . " ON `$db`.* TO '$a'@'$h'" ) ) {
-            print "ERROR: $who: could not grant " . implode( ', ', $missing ) . " on $db: "
-                . mysqli_error( $db_handle ) . "\n";
-            $rc = 1;
-            continue;
-        }
-        $rows  = gfac_grant_rows( $account, $host );
-        $still = $rows === null ? $missing : gfac_grants_missing( $rows, $db, $wanted );
-        if ( count( $still ) ) {
-            print "ERROR: $who: granted, but still lacks " . implode( ', ', $still ) . " on $db\n";
-            $rc = 1;
-            continue;
-        }
-        print "$who: granted " . implode( ', ', $missing ) . " on $db\n";
     }
     if ( !$matched ) {
         print "ERROR: no '$account' account is at a host the server can match\n";
