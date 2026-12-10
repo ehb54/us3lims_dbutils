@@ -75,7 +75,16 @@ $ctx = [ 'us3_home' => "$work/home", 'wwwpath' => "$work/www", 'web_group' => 'n
 
 run_it( 'host_web_credentials', false, $ctx );
 check( !is_file( $web ) && strpos( report_text(), '[todo]' ) !== false, 'web credentials: a dry run lists the work and writes nothing', report_text() );
+## A restorecon that records what it was asked to label, ahead of any real one
+$bin = "$work/bin";
+mkdir( $bin );
+file_put_contents( "$bin/restorecon", "#!/bin/sh\necho \"$*\" >> $work/restorecon.log\n" );
+chmod( "$bin/restorecon", 0755 );
+$path0 = getenv( 'PATH' );
+putenv( "PATH=$bin:$path0" );
 run_it( 'host_web_credentials', true, $ctx );
+putenv( "PATH=$path0" );
+check( trim( (string) @file_get_contents( "$work/restorecon.log" ) ) === $web, 'web credentials: the new file is given its SELinux file context', (string) @file_get_contents( "$work/restorecon.log" ) );
 $text = (string) @file_get_contents( $web );
 check( is_file( $web ) && ( fileperms( $web ) & 0777 ) === 0640, 'web credentials: the file is made with mode 0640', sprintf( '%o', @fileperms( $web ) ) );
 $parsed = parse_ini_file( $web, true );

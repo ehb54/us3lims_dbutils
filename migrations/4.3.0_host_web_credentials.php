@@ -74,6 +74,8 @@ return [
         if ( function_exists( 'posix_getgrnam' ) && posix_getgrnam( $web_group ) !== false ) {
             @chgrp( $web_ini, $web_group );
         }
+        ## Made in the account's home, the file has the home label until the host's file contexts apply to it, and the web tier cannot read that.
+        shell_exec( 'command -v restorecon >/dev/null 2>&1 && restorecon ' . escapeshellarg( $web_ini ) . ' >/dev/null 2>&1' );
         $changes++;
         report( 'done', "$web_ini made; mode of $host_ini is " . sprintf( '%04o', fileperms( $host_ini ) & 0777 )
                        . " (make it 0600 with chmod once the web tier reads the new file)" );
