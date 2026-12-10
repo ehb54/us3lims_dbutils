@@ -198,7 +198,7 @@ foreach ( $dbnames_used as $db => $val ) {
     run_cmd( $cmd );
 
     $dumpfile = "export-$use_dbhost-$db.sql";
-    $cmd = "mysqldump --defaults-file=../my.cnf -u root --no-create-info --complete-insert";
+    $cmd = "mysqldump --defaults-file=../my.cnf -u root --no-create-info --skip-triggers --complete-insert";
 
     $schema_file = "../../schema_rev_tmp_$db.sql";
     if ( !file_exists( $schema_file ) ) {

@@ -4293,7 +4293,7 @@ if ( !$instance_configs ) {
 } else {
     ## The release's instance SQL is checked once: missing, it is the host's failure, not each instance's.
     $sql_missing = [];
-    foreach ( [ 'us3.sql', 'us3_dispatch.sql', 'us3_procedures.sql' ] as $instance_sql ) {
+    foreach ( [ 'us3.sql', 'us3_dispatch.sql', 'us3_lims_reports.sql', 'us3_procedures.sql' ] as $instance_sql ) {
         if ( !is_readable( "$sql_dir/$instance_sql" ) ) {
             report( 'FAIL', "$sql_dir/$instance_sql cannot be read; update the us3_sql checkout first" );
             $sql_missing[] = $instance_sql;
@@ -4355,6 +4355,8 @@ if ( !$instance_configs ) {
                                   [ 'dispatch_instance_tables' ] );
         run_instance_migrations( $conn, $cfg[ 'dbname' ], $required_version, $apply, $context,
                                   [ 'gmp_report_results' ] );
+        run_instance_migrations( $conn, $cfg[ 'dbname' ], $required_version, $apply, $context,
+                                  [ 'lims_reports' ] );
         ## Procedures are loaded only onto the release's schema.
         $schema_mark = $failures;
         run_instance_migrations( $conn, $cfg[ 'dbname' ], $required_version, $apply, $context,

@@ -5,6 +5,7 @@
 #   el10: OL10, MariaDB 10.11, PHP 8.3
 # usage: tests/run.sh [el8|el10]...      (default: both)
 # ENGINE=docker|podman picks the container engine (default: docker if installed, else podman).
+# US3_SQL_DIR=a us3_sql checkout also runs tests/lims_reports_test.php (skipped without it).
 # Exits non-zero if any test fails.
 set -u
 cd "$(dirname "$0")/.."
@@ -18,7 +19,8 @@ for p in "$@"; do
     if ! $ENGINE build -q -t $img -f tests/containers/$p/Containerfile tests/containers/$p > /dev/null; then
         echo "FAIL $p: image build"; rc=1; continue
     fi
-    $ENGINE run --rm --security-opt label=disable -v "$PWD":/repo:ro $img bash /repo/tests/in-container.sh || rc=1
+    sqlmount=(); [ -n "${US3_SQL_DIR:-}" ] && sqlmount=(-v "$US3_SQL_DIR":/us3_sql:ro)
+    $ENGINE run --rm --security-opt label=disable -v "$PWD":/repo:ro "${sqlmount[@]}" $img bash /repo/tests/in-container.sh || rc=1
     $ENGINE run --rm --security-opt label=disable --user root -v "$PWD":/repo:ro $img bash /repo/tests/upgrade_log_test.sh || rc=1
 done
 [ $rc = 0 ] && echo "all passed" || echo "FAILURES"
