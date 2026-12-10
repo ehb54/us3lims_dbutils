@@ -53,7 +53,7 @@ return [
                 $carried_keys[] = $key;
             } else {
                 ## The template has no such setting, so the old value has nowhere to go.
-                report( 'note', "old setting \$$key has no place in the new template and will not be carried; review it" );
+                report( 'note', "old setting \$$key has no place in the new template and will not be carried; review it", true );
             }
         }
 
@@ -99,7 +99,7 @@ return [
         report( 'todo', "rewrite from the template, carrying " . implode( ', ', $carried_keys )
                         . ( $tz ? ", time zone $tz[2]" : '' ) . "; class_dir $class_dir" );
         foreach ( $unreviewed as $key ) {
-            report( 'note', "old setting \$$key is not in the new contract and will not be carried; review it" );
+            report( 'note', "old setting \$$key is not in the new contract and will not be carried; review it", true );
         }
 
         if ( $apply && confirm( "Rewrite $listen_config from the template?" ) ) {

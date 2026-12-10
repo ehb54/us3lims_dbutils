@@ -20,8 +20,11 @@ the tools ask (the backup tool and stage2 ask y/n). The blocks call `command cp`
    a held one: that needs the web server and services running. Then stop the web server (or
    otherwise block access), so nothing can write to any LIMS database while the upgrade runs.
    Take the gridctl services out of service too, so nothing is submitted while the code
-   moves: `php services.php stop` in `~us3/lims/bin`, then comment out the LIMS cron lines,
+   moves: `systemctl stop us3-listen`, then comment out the LIMS cron lines,
    wherever they are (`/etc/crontab`, us3's crontab or `/etc/cron.d`).
+   Every LIMS host runs gridctl through the us3-listen unit, and `uslims_upgrade.php` fails a host
+   without it. Don't run `services.php stop` or `start` by hand: the unit stays marked active after a
+   `services.php stop`, so a later `systemctl start us3-listen` does nothing.
 2. Check each checkout for local changes as root: `php uslims_git_info.php` (`--diff-report`
    shows them). Before resolving them, record as root each checkout's commit, branch and local
    changes, staged and not, and this repo's `db_config.php`, which "Backing out a failed upgrade"
@@ -96,15 +99,17 @@ the tools ask (the backup tool and stage2 ask y/n). The blocks call `command cp`
 8. `php uslims_upgrade.php --check` as root to see what it would do, then `--apply` to make
    the changes. Its step 9 refuses an instance that lacks anything us3.sql defines, naming
    stage1 and stage2: it adds only this release's own tables and columns in place. Where the
-   gfac account can't create gfac's dispatch tables or alter gfac.analysis, `--check` prints
-   the command for each, and root runs what it prints, then runs `--check` again. The first
-   reads MariaDB root's password from `DBPW`; set it without echoing it first, with
-   `read -rsp 'MariaDB root password: ' DBPW; export DBPW`, and `unset DBPW` after. Run the
-   `ALTER TABLE` it prints with `mysql -u root -p -e '<the statement>'`.
+   gfac account lacks CREATE, ALTER or INDEX on gfac (a host built before 4.3.0 has only
+   SELECT, INSERT, UPDATE and DELETE there), `--check` says so and names
+   `php uslims_permissions.php --gfac-grants --gfac-grants-fix`. Root runs that here, then
+   `--check` again. It reads MariaDB root from `db_config.php`, as uslims_permissions.php's
+   other options do, and needs no PAM. With those privileges, `--apply` creates gfac's
+   dispatch tables and adds gfac.analysis.HPCAnalysisRequestID itself.
 9. Finish as `--apply` prints at its end: uncomment the LIMS cron lines you commented out in
    step 1, except any leftover `gridctl.php`, `gridctl_pro.php` or `gridctl_dev.php` lines `--apply`
    removed (the others, such as `cluster_status.php` and the nightly backup, stay off until you do,
-   and a later run of the roles' play leaves them off too), then start the services as us3.
+   and a later run of the roles' play leaves them off too), then start the services as it prints:
+   `systemctl start us3-listen`.
 10. Validate: restart the web server, confirm the host is actually serving again, and test
     (log in, submit a job, check queue_viewer.php) before considering the host upgraded.
 
@@ -161,8 +166,8 @@ the databases and every file `uslims_upgrade.php --apply` changed. Restoring the
 discards everything written since step 5 of "Upgrading a host", including any job submitted on
 the new release. Run it the way "Upgrading a host" says, from the same root login shell.
 
-1. Stop the web server and the gridctl services (`php services.php stop` as us3 in
-   `~us3/lims/bin`, or `systemctl stop us3-listen`), and comment out the LIMS cron lines.
+1. Stop the web server and the gridctl services (`systemctl stop us3-listen`), and comment out the
+   LIMS cron lines.
 2. Put db_config.php back from the copy step 2 of "Upgrading a host" saved, and every checkout
    back as that step recorded it, at its commit with its local changes, staged and not, as root.
    Then the files git wrote are given to each checkout's owner, once all are back, since a
@@ -260,9 +265,9 @@ the new release. Run it the way "Upgrading a host" says, from the same root logi
 7. Uncomment the LIMS cron lines you commented out in step 1 here and in step 1 of "Upgrading
    a host"; in us3's crontab, which step 4 restored, uncomment only the entries that were active
    before step 1, and remove the dispatch heartbeat line if step 9 of the upgrade added one (the
-   old gridctl doesn't have it). Then start the old release's services with
-   `systemctl restart us3-listen` (a plain start does nothing: the unit stays active after
-   `services.php stop`), or `php services.php start` as us3 on a host without that unit. Start
+   old gridctl doesn't have it). Then start the old release's services with `systemctl start us3-listen`
+   (`systemctl restart us3-listen` if they were stopped with `services.php stop`, which leaves the
+   unit marked active). Start
    the web server. Test as in step 10 of "Upgrading a host": log in, submit a job, and watch it
    finish in queue_viewer.php.
 
@@ -298,6 +303,7 @@ the new release. Run it the way "Upgrading a host" says, from the same root logi
      6. checks listen-config.php
      7. checks httpd configs
    - optionally changes the domain name by updating the above appropriately and providing sudo commands to finalize change
+     - the sudo commands end by restarting httpd and the gridctl services (```systemctl restart us3-listen```), so they pick up the changed configs
      - includes support for both certbot and self-signed certs.
      - ```php uslims_domain_info.php --change old_domain_name new_domain_name```
        - old_domain_name is required for metadata & httpd config changes.
@@ -311,7 +317,7 @@ the new release. Run it the way "Upgrading a host" says, from the same root logi
    - moves an existing host to the Slurm submission contract; run as root at step 8 of "Upgrading a host" above, once the jobs are finished, every repo has moved and stage2 has rebuilt the instances
    - host configuration only: the stack code and the database schema are upgraded separately, and the code must be in place first
      0. checks that every stack checkout (us3_sql included) is at 4.3.0 or newer, read from each repository's VERSION, and refuses to go further while one is older (each instance docroot is its own dbinst clone, so each is checked on its own)
-     1. refuses to run unless the host is idle: none of listen, manage-us3-pipe, submitctl, dispatchone or esign running (however they were started, not only via the us3-listen unit), no jobmonitor and no unfinished gfac.analysis row, no unsettled dispatch request, no cleanup claim, an empty local Slurm queue, no node allocated, no other client on MariaDB, nobody else logged in, and the LIMS cron entries commented out; every failing check is reported before it stops. A login that has to stay, such as a console autologin or a monitor, is listed as a note instead when ```--allow-login user[,user]``` (or ```LIMS_ALLOW_LOGINS``` in the environment, comma-separated) names its user; any other login still fails the check
+     1. refuses to run unless the host is idle: none of listen, manage-us3-pipe, submitctl, dispatchone or esign running (however they were started, not only via the us3-listen unit), no jobmonitor and no unfinished gfac.analysis row, no unsettled dispatch request, no cleanup claim, an empty local Slurm queue, no node allocated, no other client on MariaDB, nobody else logged in, and the LIMS cron entries commented out; every failing check is reported before it stops. A login that has to stay, such as a console autologin or a monitor, is listed as a note instead when ```--allow-login user[,user]``` (or ```LIMS_ALLOW_LOGINS``` in the environment, comma-separated) names its user; any other login still fails the check. It also fails a host without the us3-listen unit, or one whose unit doesn't run as us3: every LIMS host runs gridctl through that unit
      2. rewrites listen-config.php from the gridctl template, carrying the site's values
      3. deactivates cluster entries the Slurm code cannot submit to (anything whose submittype is not slurm; a metascheduler pool stays active), or with --convert-http converts the national HPC entries left over from Airavata (active or not) to the template's SSH shape -- conversion leaves the entry inactive; set its env_script_lines and `active` in global_config.php by hand -- then sets the global_config.php settings the new code requires (initial stall-timer defaults, tenant scope, local cluster)
      4. records the host key for each active cluster, and checks ssh for us3 and the web account (the PHP-FPM pool user); authorizes an account's own key too, but only for the host's own local cluster -- a remote cluster still needs that account's key created if missing and authorized for login by hand
@@ -322,7 +328,8 @@ the new release. Run it the way "Upgrading a host" says, from the same root logi
      9. per instance: migrates people_audit.created_at to UTC if not already done, using the running config.php (or overlay) each instance already connects with -- idempotent, so a host dbupgrade/stage1+stage2 already migrated is reported 'ok' here, not migrated again; creates the dispatch tables; checks that the instance has every table, column and enum value us3.sql defines, and if not, FAILs it, naming stage1 and stage2, and loads no procedures there; loads the release's stored procedures. Host-level: the dbinst base (dbinst-base.v1.php) and `instances/` under `~us3/lims/etc/config` that newinst needs to make an instance, made from the instances' and newinst's configs as the roles make them, when the host has none (with no instance yet, dbinst's contract comes from a temporary clone at db_config.php's dbinst entry); db_config.php's `$repo_branches` dbinst entry, set to the branch or tag the instances run, since newinst clones a new instance from it; the gfac dispatch tables and gfac.analysis.HPCAnalysisRequestID. The idle check refuses a host with any row in gfac.analysis, since a finished cleanup deletes its row; a row without a request that reaches this step is listed and kept, and no monitor acts on it
      10. runs dbinst's read-only installation check (tools/check_installation.php) and reports what needs the operator
    - ```--site-admin-email address``` sets who receives the site's submission-failure and outage notices. Without it the address comes from listen-config.php's ```$admin_email```, except on a host built from the roles' main branch, whose listen-config.php still has their former default (us3-admin@biophysics.uleth.ca): that is reported as input to supply, and the given address replaces it in listen-config.php too. The idle check treats a host that global_config.php records as shared as shared, without ```--single-tenant no```
-   - ```--runtime-advisory dir|off``` turns the runtime advisory pilot on or off in step 3. With a directory it checks each runtime_advisory_<family>.json there (2DSA, GA, PCSA) with common's own loader, installs it to ~us3/lims/etc as 0640, owned by us3 and the web account's primary group, when the installed file differs, and sets ```$global_runtime_advisory_enabled = true```. Nothing is installed and the switch is left alone while any artifact fails, or while gfac.runtime_prediction is missing and the gfac account can't create it (the FAIL names the command to create it by hand). ```off``` sets it false and leaves the files. Step 5 creates the table when the gfac account can; while the advisory is on, a table it can't create or complete is a FAIL
+   - ```--runtime-advisory dir|off``` turns the runtime advisory pilot on or off in step 3. With a directory it checks each runtime_advisory_<family>.json there (2DSA, GA, PCSA) with common's own loader, installs it to ~us3/lims/etc as 0640, owned by us3 and the web account's primary group, when the installed file differs, and sets ```$global_runtime_advisory_enabled = true```. Nothing is installed and the switch is left alone while any artifact fails, or while gfac.runtime_prediction is missing and the gfac account can't create it (the FAIL names `php uslims_permissions.php --gfac-grants --gfac-grants-fix`, which grants the gfac account CREATE). ```off``` sets it false and leaves the files. Step 5 creates the table when the gfac account can; while the advisory is on, a table it can't create or complete is a FAIL
+   - ```--quiet``` leaves out the [ok] lines and the informational [note] lines (a note that asks for action still prints) and gives each step that has anything else to show a one-line label instead of its banner; the end says how many notes were left out, and an --apply's report file still has every line
    - dry run by default; ```php uslims_upgrade.php --apply``` makes the changes, backing up each file first; safe to rerun. See "Upgrading a host" above for the actual procedure this fits into, and "Backing out a failed upgrade" for the way back
  - uslims_git_info.php
    - for all expected and discovered repos, reports path, url, branch, use, rev#, rev date, local changes, and deltas

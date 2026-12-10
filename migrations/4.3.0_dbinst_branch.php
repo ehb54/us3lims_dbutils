@@ -25,7 +25,7 @@ return [
         $text   = @file_get_contents( $config );
         $entry  = '#("https://github\.com/ehb54/us3lims_dbinst\.git"\s*=>\s*")([^"]*)(")#';
         if ( $text === false || !preg_match( $entry, $text, $m ) ) {
-            report( 'note', "$config has no dbinst entry in \$repo_branches; newinst clones dbinst's default branch" );
+            report( 'note', "$config has no dbinst entry in \$repo_branches; newinst clones dbinst's default branch", true );
             return;
         }
         $refs = [];
@@ -37,7 +37,7 @@ return [
             if ( !in_array( $m[ 2 ], $refs, true ) ) {
                 report( 'note', "db_config.php's \$repo_branches names dbinst '{$m[2]}', and this host's instances don't run one"
                               . " branch or tag (" . ( $refs ? implode( ', ', array_map( function ( $r ) { return $r === '' ? '(none)' : $r; }, $refs ) ) : 'no instance' )
-                              . "); newinst clones dbinst from it, so set it in $config to this release's" );
+                              . "); newinst clones dbinst from it, so set it in $config to this release's", true );
             }
             return;
         }

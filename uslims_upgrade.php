@@ -60,9 +60,9 @@ each dbinstance (see below). Otherwise, the stack code and the database schema a
 upgraded separately, and the code must be upgraded first. README.md's "Upgrading a host"
 gives the whole procedure, in this order:
 
-    1. Let any dispatch request settle, then stop the web server and the gridctl services ("php services.php stop", while the
-       host's installed copy can still read its own listen-config.php), and comment out
-       the LIMS cron entries.
+    1. Let any dispatch request settle, then stop the web server and the gridctl services
+       ("systemctl stop us3-listen"; every LIMS host has that unit, and step 1 fails one without
+       it), and comment out the LIMS cron entries.
     2. Check each checkout for local changes: "php uslims_git_info.php". Record each checkout's
        commit, branch and local changes, and db_config.php, with README.md's command, which
        writes ~us3/lims/etc/pre-upgrade-checkouts.txt, pre-upgrade-changes/ and
@@ -83,8 +83,9 @@ gives the whole procedure, in this order:
     8. Run this as root. Step 0 refuses while any checkout is older.
     9. Finish as printed at the end, then validate.
 
-Once the new code is in place services.php refuses a pre-upgrade config, and the listener has
-to be stopped with "systemctl stop us3-listen" instead. Step 1 checks that the host is idle
+Stop and start the services through the us3-listen unit: run by hand, services.php leaves the
+unit marked active, so a later "systemctl start us3-listen" does nothing. Once the new code is
+in place, services.php also refuses a pre-upgrade config. Step 1 checks that the host is idle
 and refuses rather than work around a running system.
 
 The web server has to stay stopped until this has run, so
@@ -204,6 +205,11 @@ Options
 --status                     : --check on a running host: step 1's idle checks are reported as
                                [busy] instead of stopping the run, so an upgraded host can be
                                checked for what is still open without stopping it
+--quiet                      : leave out the [ok] lines and the informational [note] lines (a note
+                               that asks for action still prints), and give each step that has
+                               anything else to show a one-line label instead of its banner; the
+                               end says how many notes were left out. An --apply's report file
+                               still has every line
 --apply                      : make the changes (each changed file is backed up first)
 --yes                        : no longer needed: --apply makes the changes --check lists
                                without asking. Settings with no value to propose are reported
@@ -264,6 +270,11 @@ function opt_value( &$argv, $opt ) {
 
 $apply         = false;
 $assume_yes    = false;
+$quiet         = false;
+## --quiet: the current step's header, until a line of that step is shown (step(), report()).
+$quiet_header  = '';
+## --quiet: the [note] lines left out, for the end of the run.
+$quiet_notes   = 0;
 ## Set by the roles' play, which idles /etc/crontab only: a LIMS job line in us3's crontab or /etc/cron.d doesn't stop this
 ## run, and one starting gridctl still does. In the environment, so a play can pass it to a script from before it.
 $cron_jobs_elsewhere_ok = getenv( 'LIMS_CRON_JOBS_ELSEWHERE_OK' ) === '1';
@@ -311,6 +322,9 @@ while ( count( $u_argv ) && substr( $u_argv[ 0 ], 0, 1 ) == "-" ) {
             break;
         case "--status":
             $status_mode = true;
+            break;
+        case "--quiet":
+            $quiet = true;
             break;
         case "--apply":
             $apply = true;
@@ -534,16 +548,33 @@ function apply_log_close() {
     fclose( $apply_log );
 }
 
+## Text for the --apply report file only, never the terminal: what --quiet leaves out still goes there.
+function apply_log_text( $text ) {
+    global $apply_log;
+    if ( isset( $apply_log ) && is_resource( $apply_log ) ) {
+        fwrite( $apply_log, $text );
+    }
+}
+
 function step( $title ) {
-    echo "\n";
-    headerline( $title );
+    global $quiet, $quiet_header;
+    if ( empty( $quiet ) ) {
+        echo "\n";
+        headerline( $title );
+        return;
+    }
+    ## --quiet: the report file gets the full header now; the terminal gets a one-line label with
+    ## the step's first line shown.
+    apply_log_text( "\n" . headerline( $title, "=", 80, false ) );
+    $quiet_header = "== $title\n";
 }
 
 ## 'input' is a todo this script cannot carry out itself, because the value has to
 ## come from an option. It counts toward the dry run's pending total like any other
 ## todo, and separately toward $needs_input, which is the only thing that can still
 ## be outstanding after --apply: every other todo is applied on the way past.
-function report( $status, $msg ) {
+## $quiet_shows: a [note] that asks the operator to do something, which --quiet still prints.
+function report( $status, $msg, $quiet_shows = false ) {
     global $failures, $pending, $needs_input;
     if ( $status === 'FAIL' ) {
         $failures++;
@@ -553,7 +584,23 @@ function report( $status, $msg ) {
         $pending++;
         $needs_input++;
     }
-    printf( "  [%-5s] %s\n", $status, $msg );
+    $line = sprintf( "  [%-5s] %s\n", $status, $msg );
+    global $quiet, $quiet_header, $quiet_notes;
+    if ( !empty( $quiet ) ) {
+        if ( $status === 'ok' || ( $status === 'note' && !$quiet_shows ) ) {
+            ## Counted, so the end of the run can say how many notes were left out.
+            $quiet_notes += $status === 'note' ? 1 : 0;
+            apply_log_text( $line );
+            return;
+        }
+        if ( $quiet_header !== '' ) {
+            ## Straight to the terminal: the report file already has the header (step()). Everything
+            ## printed before is already out, since --apply's output buffer flushes on every write.
+            fwrite( STDOUT, $quiet_header );
+            $quiet_header = '';
+        }
+    }
+    echo $line;
 }
 
 ## A step 1 FAIL that only says the host is in use: under --status a running host is expected.
@@ -572,12 +619,54 @@ function report_input( $msg, $asked_on_apply ) {
     }
 }
 
+## How to stop and start the gridctl services (ultrascan-tickets#1406): through the us3-listen
+## unit, which every LIMS host must have (us3_listen_unit_user_outcome() fails a host without
+## it). It is a oneshot unit that stays active after its start, so services.php run by hand
+## leaves it marked active, and a later "systemctl start" then does nothing.
+function services_stop_hint( $unit_loaded, $listen_config_v2, $us3bin ) {
+    if ( $unit_loaded ) {
+        return "systemctl stop us3-listen";
+    }
+    ## Step 1 fails such a host for the missing unit too, but it still has to be made idle first.
+    return "systemctl stop us3-listen, once the us3-listen unit is installed (it is not: see below); until then, "
+         . ( $listen_config_v2
+             ? "sudo -u us3 bash -c " . escapeshellarg( "cd $us3bin && php services.php stop" )
+             : "kill those processes as us3 (services.php cannot run yet: listen-config.php is still the"
+               . " pre-upgrade format, which the new code refuses)" );
+}
+
+function services_start_hint( $unit_loaded, $unit_active ) {
+    if ( !$unit_loaded ) {
+        return "install the us3-listen unit, which every LIMS host must have, then start the services:"
+             . "   systemctl start us3-listen";
+    }
+    if ( $unit_active ) {
+        return "start the services:   systemctl restart us3-listen   (the unit still reads active, as after a"
+             . " services.php stop by hand, so a plain start would do nothing)";
+    }
+    return "start the services:   systemctl start us3-listen";
+}
+
+## Whether systemd has the us3-listen unit installed ($state: is-active's answer, when asked).
+function us3_listen_unit_loaded( &$state = null ) {
+    list( $out ) = capture( 'systemctl show -p LoadState us3-listen.service' );
+    if ( trim( (string) $out ) !== 'LoadState=loaded' ) {
+        return false;
+    }
+    list( $active ) = capture( 'systemctl is-active us3-listen.service' );
+    $state = trim( (string) $active );
+    return true;
+}
+
 ## The check pass --apply runs before changing anything: the same options without --apply, told
 ## whether the apply after it can ask at a terminal.
 function apply_check_command( $php, $self, array $args, $interactive ) {
     ## --check, not no options: a bare --apply's check pass otherwise printed the help.
+    ## Not --quiet either: the report file keeps the check pass whole, and the terminal never shows it.
     $args = array_merge( array( '--check' ),
-                         array_values( array_filter( $args, function ( $a ) { return $a !== '--apply' && $a !== '--check'; } ) ) );
+                         array_values( array_filter( $args, function ( $a ) {
+                             return $a !== '--apply' && $a !== '--check' && $a !== '--quiet';
+                         } ) ) );
     return 'USLIMS_UPGRADE_PREFLIGHT=' . ( $interactive ? 'interactive' : 'batch' ) . ' '
          . escapeshellarg( $php ) . ' ' . escapeshellarg( $self )
          . ( count( $args ) ? ' ' . implode( ' ', array_map( 'escapeshellarg', $args ) ) : '' );
@@ -909,14 +998,17 @@ function systemctl_show_properties( $output ) {
 ## which cannot be thrown off by any ordering systemd chooses on any
 ## version, past or future.
 function us3_listen_unit_user_outcome( $rc, $loadState, $user ) {
+    ## Every LIMS host must run gridctl through the us3-listen unit (ultrascan-tickets#1406): a host
+    ## without it, or one where it can't be checked, fails, rather than being noted and passed.
     if ( $rc !== 0 ) {
-        return [ 'note', "could not query the us3-listen systemd unit (systemctl exited $rc);"
-                        . " skipping the User= check" ];
+        return [ 'FAIL', "could not query the us3-listen systemd unit (systemctl exited $rc); every LIMS"
+                        . " host must run gridctl through that unit, so this can't pass unchecked" ];
     }
 
     if ( $loadState !== 'loaded' ) {
-        return [ 'note', "us3-listen.service is not installed on this host ($loadState);"
-                        . " skipping the User= check" ];
+        return [ 'FAIL', "us3-listen.service is not installed on this host ($loadState); every LIMS host must"
+                        . " run gridctl through that unit (User=us3, as us3lims-roles' start-lims-services role"
+                        . " installs it): install it, systemctl daemon-reload, and rerun" ];
     }
 
     if ( $user === '' || $user === 'root' ) {
@@ -2106,17 +2198,8 @@ if ( $listeners === null ) {
     report( 'FAIL', "could not read the process list, so the host cannot be shown to be idle" );
     $busy[] = 'process list unreadable';
 } elseif ( $listeners ) {
-    ## services.php loads gridctl_bootstrap.php, which refuses a pre-upgrade
-    ## listen-config.php. So on a host that still has the old config - which is
-    ## every host reaching this point before step 2 has run - the obvious
-    ## instruction does not work, and the operator has to stop the listener
-    ## without it. Name the right one for the config actually on the host.
-    $how = ( (int) ( $old_listen[ 'listen_config_version' ] ?? 0 ) >= 2 )
-         ? "cd $us3bin && php services.php stop"
-         : "systemctl stop us3-listen   (services.php cannot run yet: this host's"
-           . " listen-config.php is still the pre-upgrade format, which the new"
-           . " code refuses. Stopping the services before pulling the new code"
-           . " avoids this entirely)";
+    $how = services_stop_hint( us3_listen_unit_loaded(),
+                               (int) ( $old_listen[ 'listen_config_version' ] ?? 0 ) >= 2, $us3bin );
     report_in_use( "a gridctl service is still running (pid "
                     . implode( ', ', array_keys( $listeners ) ) . "); stop it with: $how" );
     $busy[] = 'gridctl service running';
@@ -2168,7 +2251,7 @@ $other_risks = other_root_start_risks( $other_service_units, $cron_lines, $rc_lo
 ## so such an entry only fails at start; it is worth removing, not a reason to stop the upgrade.
 if ( $other_risks ) {
     foreach ( $other_risks as $risk ) {
-        report( 'note', "$risk; the daemon will refuse to run as that account" );
+        report( 'note', "$risk; the daemon will refuse to run as that account", true );
     }
 } else {
     report( 'ok', "no other systemd unit, cron entry or rc.local runs gridctl as an account other than us3" );
@@ -2228,7 +2311,7 @@ if ( $webservers === null ) {
     report( 'note', "a web server or php-fpm is running (pid " . implode( ', ', array_keys( $webservers ) )
                    . "). If this is this host's first --apply after pulling 4.3.0 code, stop it"
                    . " first (README: \"Upgrading a host\") -- nothing here can tell a first"
-                   . " transition apart from a routine re-run, so this is a note, not a failure." );
+                   . " transition apart from a routine re-run, so this is a note, not a failure.", true );
 } else {
     report( 'ok', "no web server or php-fpm (httpd, apache2, nginx) is running" );
 }
@@ -2644,7 +2727,7 @@ if ( $pools && is_file( $dispatch_policy_file ) ) {
             ## The pool refuses its own requests with this reason; the rest of the host converges.
             report( 'note', "metascheduler pool '$name' cannot dispatch and refuses new requests: "
                            . implode( '; ', $policy[ 'reasons' ] )
-                           . "; correct it or confirm it with a 'dispatch' key on the pool, or set it inactive" );
+                           . "; correct it or confirm it with a 'dispatch' key on the pool, or set it inactive", true );
         }
     }
 } elseif ( $pools ) {
@@ -2712,7 +2795,7 @@ foreach ( $active as $name => $c ) {
                         . "), left inactive" );
         $blockers = conversion_blockers( $want, $c );
         if ( $blockers ) {
-            report( 'note', "'$name' cannot be activated yet: " . implode( '; ', $blockers ) );
+            report( 'note', "'$name' cannot be activated yet: " . implode( '; ', $blockers ), true );
         }
         $converted[] = $name;
         unset( $active[ $name ] );
@@ -2757,7 +2840,7 @@ if ( $convert_http ) {
                         . "), left inactive" );
         $blockers = conversion_blockers( $want, $c );
         if ( $blockers ) {
-            report( 'note', "'$name' cannot be activated yet: " . implode( '; ', $blockers ) );
+            report( 'note', "'$name' cannot be activated yet: " . implode( '; ', $blockers ), true );
         }
         $converted[] = $name;
     }
@@ -2794,7 +2877,7 @@ if ( $site_admin_status === 'todo' ) {
                   . " $former_admin, the roles' former default, not necessarily this site's administrator", false );
 } elseif ( $site_admin_status === 'note' ) {
     report( 'note', "\$global_site_admin_email is $former_admin, the roles' former default; if this site's administrator"
-                  . " is someone else, rerun with --site-admin-email ADDRESS" );
+                  . " is someone else, rerun with --site-admin-email ADDRESS", true );
 } else {
     report( 'ok', "\$global_site_admin_email is set" );
 }
@@ -3006,9 +3089,9 @@ if ( $bridge_dir !== null && !$remove_retired ) {
 } elseif ( $bridge_dir !== null ) {
     list( $bridge_dirty, $bridge_git_err, $bridge_git_rc ) = capture( 'GIT_OPTIONAL_LOCKS=0 git -c safe.directory=* -C ' . escapeshellarg( $bridge_dir ) . ' status --porcelain' );
     if ( $bridge_git_rc !== 0 ) {
-        report( 'note', "$bridge_dir: git could not read its status, so --remove-retired left it in place: " . reason( $bridge_git_err ) );
+        report( 'note', "$bridge_dir: git could not read its status, so --remove-retired left it in place: " . reason( $bridge_git_err ), true );
     } elseif ( trim( $bridge_dirty ) !== '' ) {
-        report( 'note', "$bridge_dir has local changes, so --remove-retired left it in place" );
+        report( 'note', "$bridge_dir has local changes, so --remove-retired left it in place", true );
     } else {
         report( 'todo', "move the Airavata bridge $bridge_dir into the backup directory" );
         if ( $apply && confirm( "Move $bridge_dir into the backup directory?" ) ) {
@@ -3437,8 +3520,8 @@ function runtime_advisory_installs( array $plan, array $gc, $group_ok, $group, $
     }
     if ( !$table_ready ) {
         return [ [], true, [ 'FAIL', "--runtime-advisory: gfac.runtime_prediction doesn't exist and the gfac account"
-                                   . " can't create it, so the advisory would record nothing; nothing is installed."
-                                   . " An account with CREATE on gfac can create it (mysql gfac < $pilot_sql); then rerun" ] ];
+                                   . " can't create it, so the advisory would record nothing; nothing is installed; "
+                                   . gfac_grants_remedy() . " (the table's SQL: $pilot_sql)" ] ];
     }
     return [ array_values( array_filter( array_column( $plan, 3 ) ) ), false, null ];
 }
@@ -3511,15 +3594,12 @@ function runtime_prediction_create_outcome( $create_sql, $create_ok, $create_err
     if ( in_array( (int) $create_errno, [ 1142, 1044 ], true ) ) {
         ## 1142 (command denied) / 1044 (access denied to database): the gfac
         ## account lacking CREATE is an expected, optional gap for this
-        ## pilot-scoped table, not an upgrade failure. An account that does
-        ## have CREATE on gfac can still create it by hand with the same file.
-        ## Absolute path: a relative path here fails for an
-        ## operator running the suggested command from anywhere but the
-        ## dbutils checkout itself.
+        ## pilot-scoped table, not an upgrade failure. uslims_permissions.php
+        ## grants the account CREATE, and the next run creates the table
+        ## (ultrascan-tickets#1406: a tool, not hand-typed SQL).
         return runtime_pilot_gap( "gfac account lacks privilege to create the optional runtime advisory"
                         . " pilot table: " . reason( (string) $create_error )
-                        . "; an account with CREATE on gfac can run it by hand:"
-                        . " mysql gfac < $runtime_table_sql", $advisory_on );
+                        . "; " . gfac_grants_remedy() . " (the table's SQL: $runtime_table_sql)", $advisory_on );
     }
     return [ 'FAIL', "could not create gfac.runtime_prediction: " . reason( (string) $create_error ) ];
 }
@@ -3542,8 +3622,7 @@ function runtime_prediction_alter_outcome( $alter_sql, $alter_ok, $alter_errno, 
         return runtime_pilot_gap( "gfac account lacks privilege to add the optional runtime advisory"
                         . " pilot table's prediction_cluster and maxwall_reference_seconds columns, so every record will fail until they exist: "
                         . reason( (string) $alter_error )
-                        . "; an account with ALTER on gfac can run it by hand:"
-                        . " mysql gfac < $runtime_table_alter_sql", $advisory_on );
+                        . "; " . gfac_grants_remedy() . " (the columns' SQL: $runtime_table_alter_sql)", $advisory_on );
     }
     return [ 'FAIL', "could not add gfac.runtime_prediction's prediction_cluster and maxwall_reference_seconds columns: "
                     . reason( (string) $alter_error ) ];
@@ -3609,6 +3688,14 @@ function gfac_runtime_table_alter_privileged( array $grants ) {
     return false;
 }
 
+## What the gfac checks here and in migrations/ tell root to run where the gfac account lacks
+## CREATE or ALTER on gfac: a tool, reading MariaDB root from db_config.php, not hand-typed SQL
+## (ultrascan-tickets#1406). With those privileges the next run makes each change itself.
+function gfac_grants_remedy() {
+    return "as root, in " . __DIR__ . ", run php uslims_permissions.php --gfac-grants --gfac-grants-fix"
+        . " (it grants the gfac account CREATE, ALTER and INDEX on gfac), then rerun";
+}
+
 ## SHOW GRANTS rows for the connected account, as plain strings. Separated
 ## from gfac_runtime_table_create_privileged() so that function stays pure
 ## and testable without a database.
@@ -3666,8 +3753,8 @@ if ( !is_file( $runtime_table_sql ) ) {
             ## neither, so without this, --check would report this as a
             ## pending change forever that --apply could never actually make.
             list( $status, $message ) = runtime_pilot_gap( "gfac account lacks privilege to add the optional runtime advisory"
-                  . " pilot table's prediction_cluster and maxwall_reference_seconds columns, so every record will fail until they exist; an account with ALTER"
-                  . " on gfac can run it by hand: mysql gfac < $runtime_table_alter_sql", $advisory_on_after );
+                  . " pilot table's prediction_cluster and maxwall_reference_seconds columns, so every record will fail until they exist; "
+                  . gfac_grants_remedy(), $advisory_on_after );
             report( $status, $message );
         } else {
             report( 'todo', "add gfac.runtime_prediction.prediction_cluster[_source] and maxwall_reference_seconds columns"
@@ -3702,8 +3789,7 @@ if ( !is_file( $runtime_table_sql ) ) {
         ## reliable enough for --check alone to depend on, so it is
         ## reliable enough for --apply to skip the doomed attempt on too.
         list( $status, $message ) = runtime_pilot_gap( "gfac account lacks privilege to create the optional runtime advisory"
-              . " pilot table; an account with CREATE on gfac can run it by hand:"
-              . " mysql gfac < $runtime_table_sql", $advisory_on_after );
+              . " pilot table; " . gfac_grants_remedy(), $advisory_on_after );
         report( $status, $message );
     } else {
         report( 'todo', "create gfac.runtime_prediction (runtime advisory pilot)" );
@@ -3993,7 +4079,7 @@ if ( $apache === null ) {
         }
         list( $mods ) = capture( 'apachectl -M' );
         if ( strpos( $mods, 'headers_module' ) === false ) {
-            report( 'note', "mod_headers is not loaded, so Apache sends no CSP header; enable it" );
+            report( 'note', "mod_headers is not loaded, so Apache sends no CSP header; enable it", true );
         }
     }
 }
@@ -4392,7 +4478,7 @@ if ( $installation_checker === '' ) {
                                               . ' --quiet --dbinst-root=' . escapeshellarg( "$wwwpath/uslims3" ) );
     $installation_failures = installation_check_failures( $check_out );
     foreach ( $installation_failures as $failure ) {
-        report( 'note', "installation check: $failure" );
+        report( 'note', "installation check: $failure", true );
     }
     if ( !$installation_failures ) {
         report( 'ok', "dbinst's installation check reports no failure" );
@@ -4422,6 +4508,10 @@ if ( $failures ) {
 } else {
     echo "All checks passed.\n";
 }
+if ( $quiet && $quiet_notes ) {
+    echo "--quiet left out $quiet_notes informational [note] line(s) (those that ask for action are shown above); "
+       . ( $apply ? "the report file has them.\n" : "run without --quiet to see them.\n" );
+}
 if ( $apply && $changes ) {
     global $util_backup_dir;
     if ( isset( $util_backup_dir ) && strlen( $util_backup_dir ) ) {
@@ -4438,8 +4528,10 @@ if ( $apply && $changes ) {
 ## still failing told the operator to bring the host back up as though the
 ## run had finished cleanly.
 if ( $apply && !$failures && !$needs_input && !$declined ) {
-    ## The preflight required an idle host, so this is a start, not a restart, and
-    ## it runs as us3: started as root the services would leave root-owned state.
+    ## The preflight required an idle host, so this is a start (a restart only when the unit still
+    ## reads active), through the us3-listen unit (services_start_hint()). The
+    ## services run as us3, by the unit's User=us3 or sudo -u us3: as root they would leave root-owned state.
+    $unit_loaded = us3_listen_unit_loaded( $unit_state );
     echo "\nFinish the upgrade in this order:\n"
        . "  1. re-enable the LIMS cron entries that were commented out for the upgrade,\n"
        . "     except any leftover gridctl.php, gridctl_pro.php or gridctl_dev.php entries\n"
@@ -4447,7 +4539,7 @@ if ( $apply && !$failures && !$needs_input && !$declined ) {
        . "     handle jobs. If the host has no dispatch heartbeat check yet (us3lims-roles\n"
        . "     adds it), add it to /etc/crontab:\n"
        . "     */5 * * * * us3 /usr/bin/php $us3bin/dispatch_heartbeat_check.php >/dev/null 2>&1\n"
-       . "  2. start the services as us3:   sudo -u us3 bash -c 'cd $us3bin && php services.php start'\n"
+       . "  2. " . services_start_hint( $unit_loaded, $unit_state === 'active' ) . "\n"
        . "  3. refresh the cluster health table once, so no cluster shows as stale:\n"
        . "     sudo -u us3 php $gridctl_dir/cluster_status.php\n"
        . "  4. verify that only the LIMS cron entries active before the upgrade were restored,\n"

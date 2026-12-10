@@ -34,3 +34,18 @@ Runs as root in the same images. It builds a stack of 4.3.0 checkouts whose grid
 - `--check` creates no backup directory;
 - `--apply` keeps `report-<time>-pid<pid>.log` (mode 600, owned by the sudo user) in its backup directory, named after that directory, with the command, the OS, PHP and MariaDB versions, step 0's lines, the error that stopped it, and how the run ended;
 - an `--apply` that its check pass refuses creates nothing.
+
+## gfac_grants_test.sh (ultrascan-tickets#1406)
+
+Runs as root in the same images, against a server with `skip-name-resolve` and no PAM. The gfac accounts at localhost, 127.0.0.1 and ::1 have only SELECT, INSERT, UPDATE and DELETE on gfac, as on a host the roles built before 4.3.0, and one more is at a host name. The tests check that:
+
+- `uslims_permissions.php --gfac-grants` names what each account lacks, skips the one at a host name, exits 1, changes nothing, and doesn't stop at the PAM check;
+- `--gfac-grants-fix` is refused without `--gfac-grants`, and `--gfac-grants` with another action;
+- `--gfac-grants --gfac-grants-fix` grants CREATE, ALTER and INDEX on gfac to the three accounts, keeps their grants and passwords, and leaves the one at a host name alone;
+- the gfac account can then create, alter and index a table in gfac, and `uslims_upgrade.php`'s own CREATE and ALTER probes (copied from it) see the privileges;
+- a second run finds them and grants nothing;
+- `--gfac-grants` with `--system-users` is refused, and a `db_config.php` login that can't grant gets an error naming that login and saying it must be MariaDB root or hold GRANT OPTION on gfac;
+- `gfac_grants_missing()` and `gfac_grants_host_matchable()` give the expected answers, and the remedy `uslims_upgrade.php` prints names the command, with no hand-typed gfac SQL left in it or in `migrations/`;
+- a server without a gfac account is reported, exit 1.
+
+The `--quiet` checks are in `upgrade_log_test.sh`: `--check --quiet` prints no `[ok]` line; `step()` and `report()` print no `[ok]` or informational `[note]` line but still print a note that asks for action, give a one-line label only to a step with anything else, and count the notes left out; `services_stop_hint()` and `services_start_hint()` name `systemctl stop|start us3-listen` (`restart` when the unit still reads active), and for a host without the unit say to install it (stopping with `services.php` as us3 only until then); `us3_listen_unit_user_outcome()` fails a missing or unreadable unit; the old `services.php` advice is gone; and `uslims_domain_info.php` leaves the restart to root's `systemctl restart us3-listen`; with a stale checkout it prints step 0's header once, before the FAIL; `--apply --quiet` prints no `[ok]` line while its report file keeps them, the step headers and the error; and the check pass `--apply` runs drops `--quiet`.
