@@ -10,6 +10,9 @@ hasnt() { grep -qF -- "$2" "$1" && { bad "$3"; sed 's/^/  | /' "$1"; } || ok "$3
 
 useradd -m us3 2>/dev/null
 mkdir -p ~us3/lims/bin ~us3/lims/etc && echo '<?php' > ~us3/lims/bin/listen-config.php
+# A stand-in for gridctl's cluster_status.php: it says who ran it, where, with which HOME.
+status_stub() { printf '<?php echo "cluster_status.php:  stub run by " . trim( shell_exec( "id -un" ) ) . " in " . getcwd() . " HOME=" . getenv( "HOME" ) . "\\n"; exit( %s );\n' "${1:-0}" > ~us3/lims/bin/cluster_status.php; }
+status_stub
 work=$(mktemp -d)
 chmod 755 $work
 www=$work/www
@@ -84,6 +87,7 @@ has $work/out "+         ,'httpport'           => \$subport" "the copy is the en
 has $work/out "+         ,'maxproc'            => 8" "a --set key the entry has is changed in place"
 has $work/out "+         ,'mempercore'         => 1900" "a --set key it lacks is added, lined up"
 has $work/out "dry run: nothing was changed" "the dry run says so"
+has $work/out "and to run cluster_status.php as us3 for the entry's status row" "the dry run says cluster_status.php will run"
 ls -d ~us3/lims/etc/uslims_clusters-backup-* >/dev/null 2>&1 && bad "a dry run made a backup directory" || ok "a dry run makes no backup directory"
 
 # --apply writes it, after the entry it was copied from, and keeps owner and mode.
@@ -105,6 +109,8 @@ cmp -s $b/1-*global_config.php $work/gc.php && ok "the original is in the backup
 has $b/uslims_clusters.log "--add' 'us3iab-node0-bigmem'" "the log has the command"
 has $b/uslims_clusters.log "add 'us3iab-node0-bigmem', copied from 'us3iab-node0', with mempercore, maxproc set; original in" "the log has the change"
 has $work/out "Users can submit to 'us3iab-node0-bigmem' once it is active in global_config.php, on in their instance's cluster_config.php list (--in-lists)" "it says what else a user needs"
+has $work/out "cluster_status.php, run as us3 for a status row now:" "--add --apply runs cluster_status.php"
+has $work/out "cluster_status.php:  stub run by us3 in /home/us3/lims/bin HOME=/home/us3" "as us3, from gridctl's directory, with us3's HOME"
 
 # What --add refuses.
 tool --add us3iab-node0 --from over
@@ -129,6 +135,20 @@ tool --add new2 --from quiet --set 'sbatch_directives=["#SBATCH --mem=4G"]' --se
     && ok "--set: a JSON array, a JSON string with a line break, and plain text" || { bad "--set values: $(entry new2)"; cat $work/out; }
 grep -qF "'sbatch_directives'" $gc && grep -qF '"module purge\nmodule load x"' $gc && ok "written as PHP literals" || bad "literals: $(grep -n new2 -A6 $gc)"
 
+# An entry added inactive gets no status run; a missing or failing cluster_status.php is said so.
+reset
+tool --add idle1 --from quiet --apply
+grep -q "stub run by" $work/out && bad "an inactive new entry ran cluster_status.php" || ok "an entry added inactive gets no status run"
+rm ~us3/lims/bin/cluster_status.php
+tool --activate quiet --apply
+has $work/out "no /home/us3/lims/bin/cluster_status.php, so no status row was written; run it as us3 when gridctl is there" "no cluster_status.php: said so"
+status_stub 1
+tool --deactivate quiet --apply
+tool --activate quiet --apply
+has $work/out "it exited 1; run it again as us3: sudo -u us3 php /home/us3/lims/bin/cluster_status.php" "a failing cluster_status.php: the command to run"
+[ "$(rc)" = 0 ] && ok "and the edit itself still succeeds" || bad "failing status: exit $(rc)"
+status_stub
+
 # --from-template copies the template's entry.
 reset
 tool --add anvil --from-template anvil --apply
@@ -138,10 +158,12 @@ tool --add anvil --from-template anvil --apply
 reset
 tool --activate quiet --in-lists --apply
 [ "$(entry quiet)" = '{"active":true,"queue":"batch"}' ] && ok "--activate sets active" || bad "activate: $(entry quiet)"
+has $work/out "cluster_status.php:  stub run by us3" "--activate --apply runs cluster_status.php"
 [ "$(listed quiet)" = '{"active":true}' ] && ok "--in-lists turns it on in the list" || { bad "list: $(listed quiet)"; cat $work/out; }
 tool --deactivate us3iab-node0 --in-lists --apply
 [ "$(entry us3iab-node0)" = "$(php -r 'include $argv[1]; $e = $cluster_details["us3iab-node0"]; $e["active"] = false; echo json_encode( $e );' $work/gc.php)" ] && ok "--deactivate sets active false, and nothing else" || bad "deactivate: $(entry us3iab-node0)"
 [ "$(listed us3iab-node0)" = '{"active":false,"type":"local"}' ] && ok "--in-lists turns it off in the list" || bad "list: $(listed us3iab-node0)"
+grep -q "stub run by" $work/out && bad "--deactivate ran cluster_status.php" || ok "--deactivate doesn't run cluster_status.php"
 tool --deactivate us3iab-node0
 has $work/out "'us3iab-node0' is already inactive" "an entry already inactive is said so"
 has $work/out "nothing to change" "and nothing is changed"

@@ -85,6 +85,7 @@ Runs as root in the same images. It runs `uslims_clusters.php --add`, `--activat
 - `--apply` writes a file that parses, and the new entry reads as the source with the `--set` keys. Every other entry reads as before. Owner and mode are kept. The original goes into a backup directory (mode 700, copies 600), with a log of the command and the change;
 - an existing name, a missing source, a name with a space, `--add` with no source, `--set` without `--add`, `--apply` alone and an edit with a report are refused;
 - `--set` reads a JSON array, a JSON string with a line break and plain text, and writes PHP literals. `--from-template` copies the template's entry;
+- after `--add` or `--activate --apply` leaves the entry active, a stand-in `cluster_status.php` runs as us3, from gridctl's directory, with us3's HOME. `--deactivate` and an entry added inactive don't run it. A missing one is said so, and a failing one gets the command to run by hand, while the edit still succeeds;
 - `--activate` and `--deactivate` change `active` only, and with `--in-lists` do the same in the instance list. An entry already in that state is left alone;
 - `--add --in-lists` copies the source's list entry in the list's own quotes, backs the list up too, and warns that the roles may replace the `uslims3_newlims` list;
 - an edit that a later line would undo is refused, with that line named, and nothing is changed;

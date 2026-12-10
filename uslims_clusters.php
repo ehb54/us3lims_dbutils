@@ -46,6 +46,8 @@ Options
 --deactivate name     : set 'active' => false in it
 --in-lists            : also add or turn on (--deactivate: turn off) 'name' in the instances'
                         cluster_config.php lists, uslims3_newlims's among them
+                        After --add or --activate --apply leaves the entry active, gridctl's
+                        cluster_status.php runs as us3, so it gets its status row at once
 --slurm-memory-on     : turn this host's Slurm memory limits on, as us3lims-roles' upgrade-lims-slurm
                         does: ProctrackType=proctrack/cgroup, TaskPlugin with task/cgroup,
                         SelectTypeParameters with _Memory, DefMemPerCPU and the node's RealMemory in
@@ -1118,8 +1120,9 @@ function planned_change( $file, $old, $new, array $expected, $var, $what ) {
 }
 
 ## The changes --add, --activate or --deactivate make: global_config.php's, then (--in-lists) each
-## instance list's. Exits with the reason when one can't be made.
-function plan_cluster_edit( $wwwpath, $action, $name, $source, $from_template, array $set, $in_lists ) {
+## instance list's, with $active set to whether the entry is active after them. Exits with the reason
+## when one can't be made.
+function plan_cluster_edit( $wwwpath, $action, $name, $source, $from_template, array $set, $in_lists, &$active = null ) {
     $gc_file = "$wwwpath/common/global_config.php";
     $gc_text = @file_get_contents( $gc_file );
     $gc_vars = $gc_text === false ? null : config_vars( $gc_file, $why );
@@ -1233,7 +1236,7 @@ function run_cluster_edit( $wwwpath, $us3lims, $action, $name, $source, $from_te
     if ( !preg_match( '/^[A-Za-z0-9._-]+$/', $name ) ) {
         error_exit( "'$name' is not a cluster name: use letters, digits, '.', '_' and '-' only" );
     }
-    $changes = plan_cluster_edit( $wwwpath, $action, $name, $source, $from_template, $set, $in_lists );
+    $changes = plan_cluster_edit( $wwwpath, $action, $name, $source, $from_template, $set, $in_lists, $active );
     foreach ( $changes as $change ) {
         $problem = config_text_problem( $change[ 'new' ], $change[ 'expected' ], $change[ 'var' ] );
         if ( $problem !== '' ) {
@@ -1255,7 +1258,8 @@ function run_cluster_edit( $wwwpath, $us3lims, $action, $name, $source, $from_te
            . " submit_localonly or submit_remoteonly, which drops this change\n";
     }
     if ( !$apply ) {
-        echo "\ndry run: nothing was changed; add --apply to make the changes above\n";
+        echo "\ndry run: nothing was changed; add --apply to make the changes above"
+           . ( $action !== 'deactivate' ? ", and to run cluster_status.php as us3 for the entry's status row" : '' ) . "\n";
         exit( 0 );
     }
 
@@ -1289,12 +1293,52 @@ function run_cluster_edit( $wwwpath, $us3lims, $action, $name, $source, $from_te
     }
     echo "log: $log\n";
     if ( $action !== 'deactivate' ) {
+        if ( $active ) {
+            run_cluster_status( $us3lims );
+        }
         echo "\nUsers can submit to '$name' once it is active in global_config.php, on in their instance's"
-           . " cluster_config.php list" . ( $in_lists ? '' : ' (--in-lists)' ) . ", and in their clusterAuthorizations."
-           . " Run cluster_status.php as us3 so it gets a status row, and check the entry with --compare and"
-           . " --slurm-memory.\n";
+           . " cluster_config.php list" . ( $in_lists ? '' : ' (--in-lists)' ) . ", and in their clusterAuthorizations"
+           . " (gridctl's set_cluster_authorizations.php <db> sets an instance's default; with updatepeople it"
+           . " replaces every user's). Check the entry with --compare and --slurm-memory.\n";
     }
     exit( 0 );
+}
+
+## cluster_status.php, run as us3 from gridctl's directory, so a cluster just added or turned on gets its
+## gfac.cluster_status row at once rather than at the next cron run (every 12 minutes on a host the
+## roles built); until then the web tier shows it as down. It ssh-es to remote clusters, so it runs
+## with us3's HOME. If it can't run, the command to run is printed.
+function run_cluster_status( $us3lims ) {
+    $bin = "$us3lims/bin";
+    $dir = is_file( "$bin/gridctl/cluster_status.php" ) ? "$bin/gridctl" : $bin;
+    $by_hand = "sudo -u us3 php $dir/cluster_status.php";
+    if ( !is_file( "$dir/cluster_status.php" ) ) {
+        echo "\nno $dir/cluster_status.php, so no status row was written; run it as us3 when gridctl is there\n";
+        return;
+    }
+    $us3  = function_exists( 'posix_getpwnam' ) ? posix_getpwnam( 'us3' ) : false;
+    $euid = function_exists( 'posix_geteuid' ) ? posix_geteuid() : -1;
+    $cd   = 'cd ' . escapeshellarg( $dir ) . ' && ';
+    if ( $us3 && $euid === (int) $us3[ 'uid' ] ) {
+        $cmd = $cd . 'php cluster_status.php';
+    } elseif ( $us3 && $euid === 0 ) {
+        $runuser = 'runuser';
+        foreach ( [ '/usr/sbin/runuser', '/sbin/runuser' ] as $candidate ) {
+            if ( is_executable( $candidate ) ) {
+                $runuser = $candidate;
+                break;
+            }
+        }
+        $cmd = $cd . $runuser . ' -u us3 -- env HOME=' . escapeshellarg( $us3[ 'dir' ] ) . ' php cluster_status.php';
+    } else {
+        echo "\ncluster_status.php runs as us3, so it wasn't run; for a status row now: $by_hand\n";
+        return;
+    }
+    list( $out, $err, $rc ) = capture( $cmd );
+    echo "\ncluster_status.php, run as us3 for a status row now:\n" . ( trim( $out ) !== '' ? rtrim( $out ) . "\n" : '' );
+    if ( $rc !== 0 ) {
+        echo "it exited $rc" . ( $err !== '' ? ": $err" : '' ) . "; run it again as us3: $by_hand\n";
+    }
 }
 
 ### --slurm-memory-on and --slurm-memory-off (ultrascan-tickets#1411)
@@ -1495,7 +1539,7 @@ function slurm_restart() {
 ## Run the probe as a one-task job and return its output, or null with $why.
 function slurm_run_probe( $dir, &$why = null ) {
     file_put_contents( "$dir/probe.sh", slurm_probe_script() );
-    chmod( "$dir/probe.sh", 0755 );
+    chmod( "$dir/probe.sh", 0700 );   ## root submits it, from root's own backup directory
     list( $id, $err, $rc ) = capture( 'sbatch --parsable -N 1 -n 1 -J uslims-clusters-probe -o '
                                       . escapeshellarg( "$dir/probe.out" ) . ' ' . escapeshellarg( "$dir/probe.sh" ) );
     $id = trim( explode( ';', trim( $id ) )[ 0 ] );
@@ -1648,7 +1692,9 @@ function run_slurm_memory_switch( $on, $real, $def, $apply, $us3lims, $argv ) {
             error_exit( "could not write {$change['file']}; " . $restore() );
         }
         if ( !empty( $change[ 'created' ] ) ) {
-            chmod( $change[ 'file' ], 0644 );
+            ## Readable by all, as slurm.conf is and us3lims-roles' config-lims-slurm makes it: slurmctld
+            ## runs as SlurmUser and reads it.
+            chmod( $change[ 'file' ], 0644 );   // NOSONAR: a Slurm config file, read by SlurmUser; holds no secret
         }
         file_put_contents( $log, "{$change['file']}: memory limits $what; "
                                  . ( empty( $change[ 'created' ] ) ? "original in $saved" : 'new file' ) . "\n", FILE_APPEND );
