@@ -4235,6 +4235,8 @@ if ( !$instance_configs ) {
                                   [ 'instance_schema' ] );
         if ( $failures === $schema_mark && !in_array( 'us3.sql', $sql_missing, true ) ) {
             run_instance_migrations( $conn, $cfg[ 'dbname' ], $required_version, $apply, $context,
+                                      [ 'instance_access_tables' ] );
+            run_instance_migrations( $conn, $cfg[ 'dbname' ], $required_version, $apply, $context,
                                       [ 'instance_procedures' ] );
             ## The sign-in table and the restricted web account the procedures' callers use
             run_instance_migrations( $conn, $cfg[ 'dbname' ], $required_version, $apply, $context,

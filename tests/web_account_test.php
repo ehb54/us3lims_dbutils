@@ -177,5 +177,38 @@ $reports = [];
 $migration[ 'run' ]( $conn, $db, true, array_merge( $context, [ 'instance_path' => $legacy ] ) );
 check( !reports_with( 'FAIL' ) && strpos( report_text(), 'not a base+overlay' ) !== false, 'a legacy configuration gets a note', report_text() );
 
+## The access administration tables: made in place when missing, baseline filled, and a rerun finds nothing to do
+$access = null;
+foreach ( discover_migrations() as $m ) {
+    if ( $m[ 'id' ] === 'instance_access_tables' ) {
+        $access = $m;
+    }
+}
+check( $access !== null, 'the access tables migration is discovered' );
+must( $root, "SET FOREIGN_KEY_CHECKS = 0" );
+foreach ( array_reverse( access_tables() ) as $t ) {
+    must( $root, "DROP TABLE IF EXISTS $db.$t" );
+}
+must( $root, "SET FOREIGN_KEY_CHECKS = 1" );
+$reports = [];
+$access[ 'run' ]( $conn, $db, false, $context );
+check( count( reports_with( 'todo' ) ) === 1, 'a dry run lists the missing access tables', report_text() );
+$reports = [];
+$access[ 'run' ]( $conn, $db, true, $context );
+check( !reports_with( 'FAIL' ) && count( reports_with( 'done' ) ) === 1, 'applying creates them', report_text() );
+foreach ( access_tables() as $t ) {
+    check( mysqli_num_rows( mysqli_query( $root, "SHOW TABLES FROM $db LIKE '$t'" ) ) === 1, "$t exists" );
+}
+$n = mysqli_fetch_row( mysqli_query( $root, "SELECT COUNT(*) FROM $db.access_policy_baseline" ) );
+check( (int) $n[ 0 ] === 12, 'the policy baseline is filled', (string) $n[ 0 ] );
+$reports = [];
+$access[ 'run' ]( $conn, $db, true, $context );
+check( !reports_with( 'todo' ) && !reports_with( 'FAIL' ) && count( reports_with( 'ok' ) ) === 1, 'a rerun finds nothing to do', report_text() );
+must( $root, "DELETE FROM $db.access_policy_baseline" );
+$reports = [];
+$access[ 'run' ]( $conn, $db, true, $context );
+$n = mysqli_fetch_row( mysqli_query( $root, "SELECT COUNT(*) FROM $db.access_policy_baseline" ) );
+check( (int) $n[ 0 ] === 12 && !reports_with( 'FAIL' ), 'an emptied baseline is filled again', report_text() );
+
 echo $failures ? "\n$failures FAILED\n" : "\nall passed\n";
 exit( $failures ? 1 : 0 );
