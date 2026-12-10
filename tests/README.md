@@ -71,9 +71,10 @@ Runs as root in the same images. It runs `uslims_clusters.php --compare` and `--
 - with common at 4.2.0, the entries are still compared, with no problem lines, and a note says why;
 - `--slurm-memory` with the limits off names what is missing, says a job with no memory request has no limit, and says Slurm refuses one that asks for memory;
 - with the limits on, a job with no request is held to `DefMemPerCPU` times its tasks, a `mempercore` past `RealMemory` is refused, and a `--mem=4G` directive is read as 4096 MB;
+- with stand-in `slurmd -C`, `mariadbd --verbose --help` and `ps`, the recommendation is memory minus MariaDB's buffers and 1 GB minus the headroom: `RealMemory` 15921 MB, `DefMemPerCPU` 995 MB. `recommended_slurm_memory()` also covers a large host, no MariaDB, a MariaDB holding more than its buffers, and a host too small for any;
 - with no `scontrol`, it says so and still lists the local entries;
 - `--compare` alone prints no instance listing, while `--compare --list` goes on to it;
-- `slurm_mem_mb()`, `slurm_records()` and `slurm_config_values()` read Slurm's sizes, `-o` records and `show config` lines.
+- `slurm_mem_mb()`, `slurm_records()`, `slurm_config_values()` and `mariadb_help_values()` read Slurm's sizes, `-o` records, `show config` lines and MariaDB's settings.
 
 ## clusters_edit_test.sh (ultrascan-tickets#1411)
 

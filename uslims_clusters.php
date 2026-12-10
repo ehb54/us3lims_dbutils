@@ -30,8 +30,9 @@ Options
 --compare             : compare each cluster entry in global_config.php with its entry in
                         global_config.php.template (keys and values), list the entries only one of
                         them has, and check that submission accepts each active entry
---slurm-memory        : report the job memory limits of this host's Slurm, and what the jobs of each
-                        active entry request and get under them
+--slurm-memory        : report the job memory limits of this host's Slurm, a recommended RealMemory
+                        and DefMemPerCPU (memory - MariaDB - headroom, per CPU), and what the jobs
+                        of each active entry request and get under them
 --wwwpath dir         : the web document root (default /srv/www/htdocs)
 
 --add name --from entry
@@ -524,6 +525,76 @@ function report_compare( $wwwpath ) {
     }
 }
 
+## "name value" lines of "mariadbd --verbose --help" (or mysqld's): the server's settings after its
+## config files, read without starting it. Values stay text. Pure.
+function mariadb_help_values( $text ) {
+    $values = [];
+    foreach ( preg_split( '/\r?\n/', (string) $text ) as $line ) {
+        if ( preg_match( '/^([a-z][a-z0-9-]*)\s+(\S+)$/', $line, $m ) ) {
+            $values[ $m[ 1 ] ] = $m[ 2 ];
+        }
+    }
+    return $values;
+}
+
+## What this host's Slurm can give its jobs, leaving room for MariaDB and for the rest of the host:
+## RealMemory = memory - MariaDB - headroom, and DefMemPerCPU = RealMemory / CPUs, all in MB.
+## MariaDB's share is its global buffers (innodb_buffer_pool_size, key_buffer_size,
+## aria_pagecache_buffer_size, query_cache_size, innodb_log_buffer_size) plus 1 GB for its
+## connections, or what it holds now ($mariadb_rss_mb) when that is more; no buffers and no process: 0.
+## The headroom, for the OS, Apache and PHP, the LIMS services and logins, is the larger of 4 GB and
+## 10 % of the memory. Returns [ 'real', 'per_cpu', 'mariadb', 'buffers', 'headroom' ]. Pure.
+function recommended_slurm_memory( $memory_mb, $cpus, array $mariadb, $mariadb_rss_mb ) {
+    $bytes = 0;
+    foreach ( [ 'innodb-buffer-pool-size', 'key-buffer-size', 'aria-pagecache-buffer-size', 'query-cache-size',
+                'innodb-log-buffer-size' ] as $key ) {
+        $bytes += (int) ( $mariadb[ $key ] ?? 0 );
+    }
+    $buffers  = (int) floor( $bytes / 1048576 );
+    $share    = $buffers > 0 ? max( $buffers + 1024, (int) $mariadb_rss_mb ) : (int) $mariadb_rss_mb;
+    $headroom = max( 4096, (int) ceil( $memory_mb * 0.10 ) );
+    $real     = max( 0, (int) $memory_mb - $share - $headroom );
+    return [ 'real' => $real, 'per_cpu' => $cpus > 0 ? intdiv( $real, (int) $cpus ) : 0, 'mariadb' => $share,
+             'buffers' => $buffers, 'headroom' => $headroom ];
+}
+
+## The recommendation for this host, from slurmd -C (else /proc/meminfo and nproc), MariaDB's
+## settings and its resident size; printed under --slurm-memory.
+function report_recommended_slurm_memory() {
+    list( $c_out, , $c_rc ) = capture( 'slurmd -C' );
+    $node = $c_rc === 0 ? ( slurm_records( $c_out )[ 0 ] ?? [] ) : [];
+    $memory = (int) ( $node[ 'RealMemory' ] ?? 0 );
+    $cpus   = (int) ( $node[ 'CPUs' ] ?? 0 );
+    $source = 'slurmd -C';
+    if ( $memory <= 1 || $cpus <= 0 ) {
+        $memory = preg_match( '/^MemTotal:\s+(\d+)\s+kB/m', (string) @file_get_contents( '/proc/meminfo' ), $m ) ? intdiv( (int) $m[ 1 ], 1024 ) : 0;
+        $cpus   = (int) trim( (string) capture( 'nproc' )[ 0 ] );
+        $source = '/proc/meminfo and nproc';
+    }
+    $help = '';
+    foreach ( [ 'mariadbd', 'mysqld', '/usr/libexec/mariadbd', '/usr/libexec/mysqld', '/usr/sbin/mariadbd', '/usr/sbin/mysqld' ] as $bin ) {
+        list( $h_out, , $h_rc ) = capture( escapeshellarg( $bin ) . ' --verbose --help' );
+        if ( $h_rc === 0 && strpos( $h_out, 'innodb-buffer-pool-size' ) !== false ) {
+            $help = $h_out;
+            break;
+        }
+    }
+    list( $ps ) = capture( 'ps -C mariadbd,mysqld -o rss=' );
+    $rss = intdiv( array_sum( array_map( 'intval', preg_split( '/\s+/', trim( $ps ) ) ) ), 1024 );
+    if ( $memory <= 0 || $cpus <= 0 ) {
+        echo "\nrecommended: cannot tell this host's memory and CPUs\n";
+        return;
+    }
+    $r = recommended_slurm_memory( $memory, $cpus, mariadb_help_values( $help ), $rss );
+    echo "\nrecommended for this host: RealMemory {$r['real']} MB, DefMemPerCPU {$r['per_cpu']} MB\n"
+       . "   = memory $memory MB ($source)\n"
+       . "   - MariaDB {$r['mariadb']} MB (" . ( $help === ''
+            ? "its settings could not be read; it holds $rss MB now"
+            : "its buffers {$r['buffers']} MB + 1024 MB for connections; it holds $rss MB now" ) . ")\n"
+       . "   - headroom {$r['headroom']} MB (the larger of 4096 MB and 10 %: the OS, Apache and PHP, the LIMS services, logins)\n"
+       . "   / $cpus CPUs for DefMemPerCPU\n";
+}
+
 ## --slurm-memory: this host's Slurm memory limits, and what each active entry's jobs ask for under them.
 function report_slurm_memory( $wwwpath ) {
     headerline( "Slurm job memory limits on this host" );
@@ -554,6 +625,7 @@ function report_slurm_memory( $wwwpath ) {
         echo $state[ 'on' ]
             ? "memory limits: ON. Each job is held to the memory Slurm gives it.\n"
             : "memory limits: OFF: " . implode( '; ', $state[ 'missing' ] ) . ".\n";
+        report_recommended_slurm_memory();
     }
 
     $clusters = read_cluster_details( "$wwwpath/common/global_config.php", $why );

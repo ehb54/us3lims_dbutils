@@ -60,7 +60,19 @@ case "$*" in
     *) echo "scontrol: unexpected $*" >&2; exit 1 ;;
 esac
 SH
-chmod +x $work/bin/scontrol
+# slurmd -C, MariaDB's settings and its resident size, for the recommendation.
+printf '#!/bin/sh\necho "NodeName=limshost CPUs=16 Boards=1 SocketsPerBoard=16 CoresPerSocket=1 ThreadsPerCore=1 RealMemory=24001"\n' > $work/bin/slurmd
+cat > $work/bin/mariadbd <<'SH'
+#!/bin/sh
+[ "$*" = "--verbose --help" ] || exit 1
+printf '%s\n' "mariadbd  Ver 10.3.39-MariaDB" "" "Variables (--variable-name=value)" "and boolean options {FALSE|TRUE}  Value (after reading options)" \
+  "--------------------------------------------------------- ---------------" \
+  "aria-pagecache-buffer-size                                 134217728" "innodb-buffer-pool-size                                    2147483648" \
+  "innodb-log-buffer-size                                     16777216" "key-buffer-size                                            268435456" \
+  "max-connections                                            6770" "query-cache-size                                           536870912" "performance-schema                                         FALSE"
+SH
+printf '#!/bin/sh\necho " 451584"\n' > $work/bin/ps
+chmod +x $work/bin/scontrol $work/bin/slurmd $work/bin/mariadbd $work/bin/ps
 cd $work/run          # no db_config.php here
 tool() { php /repo/uslims_clusters.php "$@" --wwwpath $www > $work/out 2>&1; echo $? > $work/rc; }
 
@@ -105,6 +117,10 @@ has $work/out "us3iab-node0         queue batch: no memory request; nothing limi
 has $work/out "us3iab-node0-bigmem  queue batch: REFUSED: mempercore 2000: a job of 8 tasks asks for 16000 MB, and Slurm refuses every job that asks for memory while the node has no RealMemory" "limits off, a request: refused"
 has $work/out "remote1              remote: its own Slurm sets the limits; no memory request" "a remote entry"
 hasnt $work/out "oldhpc" "an inactive entry is not listed"
+has $work/out "recommended for this host: RealMemory 15921 MB, DefMemPerCPU 995 MB" "the recommendation: memory - MariaDB - headroom, per CPU"
+has $work/out "   = memory 24001 MB (slurmd -C)" "memory from slurmd -C"
+has $work/out "   - MariaDB 3984 MB (its buffers 2960 MB + 1024 MB for connections; it holds 441 MB now)" "MariaDB's share from its settings, and what it holds"
+has $work/out "   - headroom 4096 MB" "the headroom"
 
 # Limits on, as upgrade-lims-slurm set them: RealMemory 15809, DefMemPerCPU 988.
 SLURM_FIXTURE=on tool --slurm-memory
@@ -124,13 +140,25 @@ has $work/out "Cluster entries: global_config.php compared" "--compare --list co
 has $work/out "db_config.php does not exist" "--compare --list goes on to the listing"
 
 # The pure functions.
-{ echo '<?php'; awk '/^function (slurm_mem_mb|slurm_records|slurm_config_values)\(/,/^}/' /repo/uslims_clusters.php; } > $work/f.php
+{ echo '<?php'; awk '/^function (slurm_mem_mb|slurm_records|slurm_config_values|mariadb_help_values|recommended_slurm_memory)\(/,/^}/' /repo/uslims_clusters.php; } > $work/f.php
 r=$(php -r 'require $argv[1]; foreach ( [ "2000", "500000M", "16G", "1.5G", "1T", "512K", "x", "" ] as $v ) { $m = slurm_mem_mb( $v ); echo $v, "=", $m === null ? "null" : $m, " "; }' $work/f.php)
 [ "$r" = "2000=2000 500000M=500000 16G=16384 1.5G=1536 1T=1048576 512K=0 x=null =null " ] && ok "slurm_mem_mb() reads Slurm's sizes" || bad "slurm_mem_mb(): $r"
 r=$(php -r 'require $argv[1]; $n = slurm_records( file_get_contents( "/repo/tests/fixtures/slurm/on-node.txt" ) )[0]; echo $n["RealMemory"], " ", $n["OS"], " ", $n["CfgTRES"];' $work/f.php)
 [ "$r" = "15809 Linux cpu=16,mem=15809M,billing=16" ] && ok "slurm_records() keeps a value's first word and a value with = in it" || bad "slurm_records(): $r"
 r=$(php -r 'require $argv[1]; $c = slurm_config_values( file_get_contents( "/repo/tests/fixtures/slurm/on-config.txt" ) ); echo $c["DefMemPerCPU"], " ", $c["ConstrainRAMSpace"], " ", isset( $c["Slurmctld(primary)"] ) ? "x" : "-";' $work/f.php)
 [ "$r" = "988 yes -" ] && ok "slurm_config_values() reads the cgroup section too, and skips other lines" || bad "slurm_config_values(): $r"
+
+r=$(php -r 'require $argv[1];
+    $big = recommended_slurm_memory( 515000, 128, [ "innodb-buffer-pool-size" => 64 * 1073741824 ], 3000 );
+    $none = recommended_slurm_memory( 24001, 16, [], 0 );
+    $held = recommended_slurm_memory( 24001, 16, [], 5000 );
+    $more = recommended_slurm_memory( 24001, 16, [ "innodb-buffer-pool-size" => 134217728 ], 9000 );
+    $tiny = recommended_slurm_memory( 3000, 2, [ "innodb-buffer-pool-size" => 134217728 ], 0 );
+    foreach ( [ $big, $none, $held, $more, $tiny ] as $x ) { echo $x["real"], "/", $x["per_cpu"], "/", $x["mariadb"], "/", $x["headroom"], " "; }' $work/f.php)
+[ "$r" = "396940/3101/66560/51500 19905/1244/0/4096 14905/931/5000/4096 10905/681/9000/4096 0/0/1152/4096 " ] \
+    && ok "recommended_slurm_memory(): a large host, no MariaDB, MariaDB only running, holding more than its buffers, too small" || bad "recommended_slurm_memory(): $r"
+r=$(php -r 'require $argv[1]; $v = mariadb_help_values( "Variables (--variable-name=value)\n---- ----\nkey-buffer-size    268435456\nperformance-schema FALSE\nsome line with spaces in it\n" ); echo json_encode( $v );' $work/f.php)
+[ "$r" = '{"key-buffer-size":"268435456","performance-schema":"FALSE"}' ] && ok "mariadb_help_values() reads name value lines only" || bad "mariadb_help_values(): $r"
 
 [ $fail = 0 ] && echo "clusters: all passed" || echo "clusters: FAILURES"
 exit $fail
