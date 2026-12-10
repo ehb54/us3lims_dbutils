@@ -6,7 +6,6 @@ $us3lims             = exec( "ls -d ~us3/lims" );
 $ll_base_dir         = "$us3lims/etc/joblog";
 $us3bin              = "$us3lims/bin";
 $global_config_file  = "/srv/www/htdocs/common/global_config.php";
-$cluster_status_file = "$us3lims/bin/cluster_config.php";
 
 include "$us3bin/listen-config.php";
 
@@ -222,89 +221,48 @@ function check_global_config() {
     }
 }
 
-### check cluster status configuration
+### check cluster status configuration: global_config.php alone says what is probed
 
 function check_cluster_status() {
     global $errors;
-    global $debug;
     global $fmt;
-    global $cluster_status_file;
     global $global_cluster_details;
     global $onlyactive;
-    
+
     if ( !isset( $errors ) ) {
         $errors = '';
     }
 
-    $error_msg = function( $msg ) {
-        global $errors;
-        $errors .= "$msg\n";
-    };
-
-    $debug_msg = function( $msg, $debug ) {
-        if ( $debug ) {
-            echo "debug - $msg\n";
-        }
-    };
-
-
-    ## cluster status config file
-
-    if ( !file_exists( $cluster_status_file ) ) {
-        $error_msg("\$cluster_status_file [$cluster_status_file] does not exist");
-        return;
-    }
-
-    ## read global config first, so dbinst overrides
-
-    try {
-        include( $cluster_status_file );
-    } catch ( Exception $e ) {
-        $error_msg( "including $cluster_status_file " . $e->getMessage() );
-        return;
-    }
-
-    $msg = (object)[];
-    
-    ksort( $cluster_configuration );
-
     if ( !isset( $global_cluster_details )
          || !is_array( $global_cluster_details ) ) {
-        $error_msg( "missing \$global_config_file $global_config_file" );
+        $errors .= "missing \$global_cluster_details from the global config\n";
         return;
     }
-    
-    foreach ( $global_cluster_details as $k => $v ) {
-        if ( array_key_exists( 'active', $v )
-             && $v['active'] 
-             && !array_key_exists( $k, $cluster_configuration )
-             && !array_key_exists( 'clusters', $v )
-            ) {
-            $errors .= "WARNING: $k is active in global configuration, but not in cluster status\n";
+
+    $details = $global_cluster_details;
+    ksort( $details );
+
+    $msg = (object)[];
+
+    foreach ( $details as $k => $v ) {
+        if ( !is_array( $v ) || array_key_exists( 'clusters', $v ) ) {
+            continue;   ## a pool is not probed; its members are
         }
-    }
 
-    foreach ( $cluster_configuration as $k => $v ) {
-        ## message table fields
-
-        $msg->cluster = $k;
-        $msg->active   = array_key_exists( 'active',   $v ) ? boolstr( $v['active'],   'True', 'False' ) : 'Missing';
+        $msg->cluster  = $k;
+        $msg->active   = array_key_exists( 'active', $v ) ? boolstr( $v['active'], 'True', 'False' ) : 'Missing';
         $msg->airavata = 'n/a';
         $msg->pmg      = 'n/a';
         $msg->pmgonly  = 'n/a';
         $msg->issues   = '';
-        
-        if ( !array_key_exists( $k, $global_cluster_details )
-            || !array_key_exists( 'active', $global_cluster_details[$k] ) ) {
-            if ( array_key_exists( 'active', $v )
-                 && $v['active'] ) {
-                $msg->issues .= "not present or incomplete in global_cluster.php. ";
+
+        if ( $msg->active == 'True' ) {
+            if ( trim( (string) ( $v['queue'] ?? '' ) ) === '' ) {
+                $msg->issues .= "no queue to probe. ";
             }
-        } else {
-            if ( array_key_exists( 'active', $v )
-                 && !$v['active']
-                 && $global_cluster_details[$k]['active'] ) {
-                $msg->issues .= "active in global_config.php, but not in cluster_config.php. ";
+            if ( trim( (string) ( $v['status_script'] ?? '' ) ) === ''
+                 && !cluster_entry_is_local( $v['localhost'] ?? false ) ) {
+                $msg->issues .= "active, but has no status_script, so cluster_status.php does not probe it. ";
             }
         }
 
@@ -543,7 +501,7 @@ if ( strlen( $errors ) ) {
 ## cluster status config
 
 echoline( '=', $flen );
-echo "cluster status config : $cluster_status_file\n";
+echo "cluster status config : status_script of each global_config.php entry\n";
 echoline( '-', $flen );
 check_cluster_status();
 if ( strlen( $errors ) ) {
