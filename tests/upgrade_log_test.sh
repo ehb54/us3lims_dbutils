@@ -138,6 +138,8 @@ uo() { php -r 'require "/var/tmp/uo.php"; echo us3_listen_unit_user_outcome( (in
     && ok "a missing or unreadable us3-listen unit is a FAIL; one running as us3 is ok" || bad "us3-listen unit outcomes: $(uo 0 not-found '') $(uo 1 '' '') $(uo 0 loaded us3) $(uo 0 loaded '')"
 { grep -nF "start the services as us3:   sudo -u us3 bash -c 'cd \$us3bin" $UP; grep -nF '? "cd $us3bin && php services.php stop"' $UP; } \
     && bad "uslims_upgrade.php still prints the old services.php advice" || ok "the old services.php start and stop advice is gone"
+! grep -nF 'php services.php restart' /repo/uslims_domain_info.php && grep -qxF 'systemctl restart us3-listen' /repo/uslims_domain_info.php \
+    && ok "uslims_domain_info.php leaves the restart to root's systemctl restart us3-listen" || bad "uslims_domain_info.php still restarts through services.php"
 has /var/tmp/check-quiet.out "gridctl is not the 4.3.0 contract" "--check --quiet still prints the error that stops the run"
 echo 4.2.0 > /srv/www/htdocs/common/VERSION
 php $UP --check --quiet --web-user us3 > /var/tmp/check-quiet2.out 2>&1

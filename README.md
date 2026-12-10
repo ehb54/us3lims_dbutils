@@ -303,6 +303,7 @@ the new release. Run it the way "Upgrading a host" says, from the same root logi
      6. checks listen-config.php
      7. checks httpd configs
    - optionally changes the domain name by updating the above appropriately and providing sudo commands to finalize change
+     - the sudo commands end by restarting httpd and the gridctl services (```systemctl restart us3-listen```), so they pick up the changed configs
      - includes support for both certbot and self-signed certs.
      - ```php uslims_domain_info.php --change old_domain_name new_domain_name```
        - old_domain_name is required for metadata & httpd config changes.
