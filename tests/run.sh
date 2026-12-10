@@ -26,6 +26,7 @@ for p in "$@"; do
     $ENGINE run --rm --security-opt label=disable --user root -v "$PWD":/repo:ro $img bash /repo/tests/git_info_owner_test.sh || rc=1
     $ENGINE run --rm --security-opt label=disable --user root -v "$PWD":/repo:ro $img bash /repo/tests/clusters_test.sh || rc=1
     $ENGINE run --rm --security-opt label=disable --user root -v "$PWD":/repo:ro $img bash /repo/tests/clusters_edit_test.sh || rc=1
+    $ENGINE run --rm --security-opt label=disable --user root -v "$PWD":/repo:ro $img bash /repo/tests/clusters_slurm_test.sh || rc=1
 done
 [ $rc = 0 ] && echo "all passed" || echo "FAILURES"
 exit $rc

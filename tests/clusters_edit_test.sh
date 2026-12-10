@@ -118,7 +118,7 @@ has $work/out "--add requires --from or --from-template" "--add needs a source"
 tool --activate quiet --set maxproc=1
 has $work/out "--from, --from-template and --set go with --add only" "--set goes with --add only"
 tool --apply
-has $work/out "go with --add, --activate or --deactivate" "--apply alone is refused"
+has $work/out "go with --add, --activate, --deactivate, --slurm-memory-on or --slurm-memory-off" "--apply alone is refused"
 tool --add new1 --from us3iab-node0 --compare
 has $work/out "can't be combined with --compare" "an edit with a report is refused"
 

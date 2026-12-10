@@ -46,12 +46,29 @@ Options
 --deactivate name     : set 'active' => false in it
 --in-lists            : also add or turn on (--deactivate: turn off) 'name' in the instances'
                         cluster_config.php lists, uslims3_newlims's among them
+--slurm-memory-on     : turn this host's Slurm memory limits on, as us3lims-roles' upgrade-lims-slurm
+                        does: ProctrackType=proctrack/cgroup, TaskPlugin with task/cgroup,
+                        SelectTypeParameters with _Memory, DefMemPerCPU and the node's RealMemory in
+                        slurm.conf; ConstrainRAMSpace, ConstrainSwapSpace and AllowedSwapSpace=0 in
+                        cgroup.conf. The values are --slurm-memory's recommendation unless given:
+--real-memory MB      : the node's RealMemory, with --slurm-memory-on
+--def-mem-per-cpu MB  : DefMemPerCPU, with --slurm-memory-on
+--slurm-memory-off    : turn them off: SelectTypeParameters without _Memory, DefMemPerCPU commented
+                        out, ConstrainRAMSpace and ConstrainSwapSpace no. RealMemory and the cgroup
+                        plugins stay, so a job that asks for memory is still accepted, up to
+                        RealMemory, with nothing holding it there
 --apply               : make the changes; without it, they are only shown, as a diff
 
 --add, --activate and --deactivate change the array literal in place, check that the result parses
 and reads as intended (a later line that sets the entry is named rather than overridden), copy each
 file into ~us3/lims/etc/uslims_clusters-backup-<time>-pid<pid>/ before writing it, read it back after,
 and log what they did there. They are not part of uslims_upgrade.php.
+
+--slurm-memory-on and --slurm-memory-off change a Slurm of one node whose controller runs here (one
+of several nodes needs us3lims-roles' upgrade-slurm-playbook.yml, which changes every node alike).
+With --apply, run as root, with no job queued or running, they back up slurm.conf and cgroup.conf,
+restart slurmctld and slurmd, check that Slurm reads the limits as asked, and run a one-task probe
+job; if anything of that fails, both files are put back and Slurm restarted with them.
 
 --compare and --slurm-memory only read, and need no db_config_file; with neither --list,
 --only-active nor --db given, the instance listing is not printed.
@@ -77,6 +94,9 @@ $edit_from_template = false;
 $edit_set   = [];
 $in_lists   = false;
 $apply      = false;
+$slurm_switch = '';    ## on or off
+$real_memory = 0;
+$def_mem_per_cpu = 0;
 
 while( count( $u_argv ) && substr( $u_argv[ 0 ], 0, 1 ) == "-" ) {
     $anyargs = true;
@@ -144,6 +164,28 @@ while( count( $u_argv ) && substr( $u_argv[ 0 ], 0, 1 ) == "-" ) {
             $edit_set[ $pair[ 0 ] ] = $pair[ 1 ];
             break;
         }
+        case "--slurm-memory-on":
+        case "--slurm-memory-off": {
+            if ( $slurm_switch !== '' ) {
+                error_exit( "\nOnly one of --slurm-memory-on and --slurm-memory-off\n\n$notes" );
+            }
+            $slurm_switch = substr( array_shift( $u_argv ), strlen( '--slurm-memory-' ) );
+            break;
+        }
+        case "--real-memory":
+        case "--def-mem-per-cpu": {
+            $opt = array_shift( $u_argv );
+            $mb  = (string) array_shift( $u_argv );
+            if ( !ctype_digit( $mb ) || (int) $mb <= 0 ) {
+                error_exit( "\nOption $opt requires a number of MB\n\n$notes" );
+            }
+            if ( $opt === '--real-memory' ) {
+                $real_memory = (int) $mb;
+            } else {
+                $def_mem_per_cpu = (int) $mb;
+            }
+            break;
+        }
         case "--in-lists": {
             array_shift( $u_argv );
             $in_lists = true;
@@ -180,6 +222,20 @@ if ( !$anyargs || count( $u_argv ) ) {
     exit;
 }
 
+## --slurm-memory-on, --slurm-memory-off: on their own.
+if ( $slurm_switch !== '' ) {
+    if ( $edit_action !== '' || $compare || $slurm_memory || $listing || $edit_from !== null || $edit_set || $in_lists ) {
+        error_exit( "\n--slurm-memory-$slurm_switch goes with --real-memory, --def-mem-per-cpu (on only) and --apply only\n\n$notes" );
+    }
+    if ( $slurm_switch === 'off' && ( $real_memory || $def_mem_per_cpu ) ) {
+        error_exit( "\n--real-memory and --def-mem-per-cpu go with --slurm-memory-on only\n\n$notes" );
+    }
+    run_slurm_memory_switch( $slurm_switch === 'on', $real_memory, $def_mem_per_cpu, $apply, $us3lims, $argv );
+}
+if ( $real_memory || $def_mem_per_cpu ) {
+    error_exit( "\n--real-memory and --def-mem-per-cpu go with --slurm-memory-on only\n\n$notes" );
+}
+
 ## --add, --activate, --deactivate: on their own, with what they need.
 if ( $edit_action !== '' ) {
     if ( $compare || $slurm_memory || $listing ) {
@@ -195,7 +251,8 @@ if ( $edit_action !== '' ) {
                       $edit_set, $in_lists, $apply, $argv );
 }
 if ( $edit_from !== null || $edit_set || $in_lists || $apply ) {
-    error_exit( "\n--from, --from-template, --set, --in-lists and --apply go with --add, --activate or --deactivate\n\n$notes" );
+    error_exit( "\n--from, --from-template, --set, --in-lists and --apply go with --add, --activate, --deactivate,"
+                . " --slurm-memory-on or --slurm-memory-off\n\n$notes" );
 }
 
 ## --compare and --slurm-memory only read global_config.php, its template and Slurm, so they need no
@@ -558,11 +615,12 @@ function recommended_slurm_memory( $memory_mb, $cpus, array $mariadb, $mariadb_r
              'buffers' => $buffers, 'headroom' => $headroom ];
 }
 
-## The recommendation for this host, from slurmd -C (else /proc/meminfo and nproc), MariaDB's
-## settings and its resident size; printed under --slurm-memory.
-function report_recommended_slurm_memory() {
+## This host's memory and CPUs (slurmd -C, else /proc/meminfo and nproc), MariaDB's settings
+## ("mariadbd --verbose --help", or mysqld's, read without connecting) and what it holds now (MB):
+## [ 'memory', 'cpus', 'source', 'help', 'rss' ].
+function host_memory_facts() {
     list( $c_out, , $c_rc ) = capture( 'slurmd -C' );
-    $node = $c_rc === 0 ? ( slurm_records( $c_out )[ 0 ] ?? [] ) : [];
+    $node   = $c_rc === 0 ? ( slurm_records( $c_out )[ 0 ] ?? [] ) : [];
     $memory = (int) ( $node[ 'RealMemory' ] ?? 0 );
     $cpus   = (int) ( $node[ 'CPUs' ] ?? 0 );
     $source = 'slurmd -C';
@@ -581,18 +639,24 @@ function report_recommended_slurm_memory() {
     }
     list( $ps ) = capture( 'ps -C mariadbd,mysqld -o rss=' );
     $rss = intdiv( array_sum( array_map( 'intval', preg_split( '/\s+/', trim( $ps ) ) ) ), 1024 );
-    if ( $memory <= 0 || $cpus <= 0 ) {
+    return [ 'memory' => $memory, 'cpus' => $cpus, 'source' => $source, 'help' => $help, 'rss' => $rss ];
+}
+
+## The recommendation for this host, printed under --slurm-memory.
+function report_recommended_slurm_memory() {
+    $f = host_memory_facts();
+    if ( $f[ 'memory' ] <= 0 || $f[ 'cpus' ] <= 0 ) {
         echo "\nrecommended: cannot tell this host's memory and CPUs\n";
         return;
     }
-    $r = recommended_slurm_memory( $memory, $cpus, mariadb_help_values( $help ), $rss );
+    $r = recommended_slurm_memory( $f[ 'memory' ], $f[ 'cpus' ], mariadb_help_values( $f[ 'help' ] ), $f[ 'rss' ] );
     echo "\nrecommended for this host: RealMemory {$r['real']} MB, DefMemPerCPU {$r['per_cpu']} MB\n"
-       . "   = memory $memory MB ($source)\n"
-       . "   - MariaDB {$r['mariadb']} MB (" . ( $help === ''
-            ? "its settings could not be read; it holds $rss MB now"
-            : "its buffers {$r['buffers']} MB + 1024 MB for connections; it holds $rss MB now" ) . ")\n"
+       . "   = memory {$f['memory']} MB ({$f['source']})\n"
+       . "   - MariaDB {$r['mariadb']} MB (" . ( $f[ 'help' ] === ''
+            ? "its settings could not be read; it holds {$f['rss']} MB now"
+            : "its buffers {$r['buffers']} MB + 1024 MB for connections; it holds {$f['rss']} MB now" ) . ")\n"
        . "   - headroom {$r['headroom']} MB (the larger of 4096 MB and 10 %: the OS, Apache and PHP, the LIMS services, logins)\n"
-       . "   / $cpus CPUs for DefMemPerCPU\n";
+       . "   / {$f['cpus']} CPUs for DefMemPerCPU\n";
 }
 
 ## --slurm-memory: this host's Slurm memory limits, and what each active entry's jobs ask for under them.
@@ -1230,6 +1294,388 @@ function run_cluster_edit( $wwwpath, $us3lims, $action, $name, $source, $from_te
            . " Run cluster_status.php as us3 so it gets a status row, and check the entry with --compare and"
            . " --slurm-memory.\n";
     }
+    exit( 0 );
+}
+
+### --slurm-memory-on and --slurm-memory-off (ultrascan-tickets#1411)
+##
+## The changes us3lims-roles' upgrade-lims-slurm makes for memory limits, for a Slurm of one node on
+## this host: a Slurm of several nodes needs every node's slurm.conf changed alike, which that role's
+## upgrade-slurm-playbook.yml does. Off leaves RealMemory and the cgroup plugins in place, so a job that
+## asks for memory is still accepted, up to RealMemory, but nothing holds it there.
+
+## The value of the first active Key= line in slurm.conf or cgroup.conf $lines (keys match regardless
+## of case, as Slurm reads them), or null. Pure.
+function slurm_conf_value( array $lines, $key ) {
+    foreach ( $lines as $line ) {
+        if ( preg_match( '/^\s*' . preg_quote( $key, '/' ) . '\s*=\s*(.*?)\s*$/i', $line, $m ) ) {
+            return $m[ 1 ];
+        }
+    }
+    return null;
+}
+
+## slurm.conf or cgroup.conf $text with each of $set's Key=value: the first active Key= line replaced
+## (later ones commented out), else the first "#Key=" line, else inserted after the active line
+## $after[ Key ] names, else appended. Each key in $comment is commented out, with $note after it, and
+## RealMemory= is set on the NodeName line of each node in $node_realmemory. As us3lims-roles'
+## slurm_conf_tool.py edits them. Pure.
+function slurm_conf_edited( $text, array $set, array $after = [], array $comment = [], array $node_realmemory = [], $note = '' ) {
+    $final = $text === '' || substr( $text, -1 ) === "\n";
+    $lines = $text === '' ? [] : explode( "\n", rtrim( $text, "\n" ) );
+    $active = function ( $key ) use ( &$lines ) {
+        $found = [];
+        foreach ( $lines as $i => $line ) {
+            if ( preg_match( '/^\s*' . preg_quote( $key, '/' ) . '\s*=/i', $line ) ) {
+                $found[] = $i;
+            }
+        }
+        return $found;
+    };
+    foreach ( $comment as $key ) {
+        foreach ( $active( $key ) as $i ) {
+            $lines[ $i ] = '#' . $lines[ $i ] . $note;
+        }
+    }
+    foreach ( $set as $key => $value ) {
+        $new   = "$key=$value";
+        $found = $active( $key );
+        if ( $found ) {
+            $lines[ array_shift( $found ) ] = $new;
+            foreach ( $found as $i ) {
+                $lines[ $i ] = '#' . $lines[ $i ] . '  # set above';
+            }
+            continue;
+        }
+        foreach ( $lines as $i => $line ) {
+            if ( preg_match( '/^\s*#\s*' . preg_quote( $key, '/' ) . '\s*=/i', $line ) ) {
+                $lines[ $i ] = $new;
+                continue 2;
+            }
+        }
+        $anchor = isset( $after[ $key ] ) ? $active( $after[ $key ] ) : [];
+        if ( $anchor ) {
+            array_splice( $lines, end( $anchor ) + 1, 0, [ $new ] );
+        } else {
+            $lines[] = $new;
+        }
+    }
+    foreach ( $node_realmemory as $node => $mb ) {
+        foreach ( $lines as $i => $line ) {
+            if ( !preg_match( '/^(\s*NodeName\s*=\s*' . preg_quote( $node, '/' ) . ')(\s.*)?$/i', $line, $m ) ) {
+                continue;
+            }
+            $rest = $m[ 2 ] ?? '';
+            $rest = preg_match( '/\bRealMemory\s*=/i', $rest )
+                  ? preg_replace( '/\bRealMemory\s*=\s*\d+/i', 'RealMemory=' . (int) $mb, $rest )
+                  : ' RealMemory=' . (int) $mb . $rest;
+            $lines[ $i ] = $m[ 1 ] . $rest;
+        }
+    }
+    return implode( "\n", $lines ) . ( $final && $lines ? "\n" : '' );
+}
+
+## The NodeName lines of slurm.conf $text, NodeName=DEFAULT left out: [ name => RealMemory, or 0 ]. Pure.
+function slurm_conf_nodes( $text ) {
+    $nodes = [];
+    foreach ( explode( "\n", (string) $text ) as $line ) {
+        if ( preg_match( '/^\s*NodeName\s*=\s*(\S+)/i', $line, $m ) && strtoupper( $m[ 1 ] ) !== 'DEFAULT' ) {
+            $nodes[ $m[ 1 ] ] = preg_match( '/\bRealMemory\s*=\s*(\d+)/i', $line, $r ) ? (int) $r[ 1 ] : 0;
+        }
+    }
+    return $nodes;
+}
+
+## The edits that turn memory limits on (RealMemory $real, DefMemPerCPU $def, both MB) or off in
+## slurm.conf $conf_text: [ 'slurm' => [ set, after, comment, node_realmemory ], 'cgroup' => set ], or a
+## string saying why not. Pure.
+function slurm_memory_edits( $conf_text, $on, $real = 0, $def = 0 ) {
+    $lines  = explode( "\n", (string) $conf_text );
+    $nodes  = slurm_conf_nodes( $conf_text );
+    $select = (string) slurm_conf_value( $lines, 'SelectTypeParameters' );
+    if ( count( $nodes ) !== 1 || strpbrk( (string) key( $nodes ), '[,' ) !== false ) {
+        return "slurm.conf has " . ( $nodes ? 'the nodes ' . implode( ', ', array_keys( $nodes ) ) : 'no NodeName line' )
+             . "; for a Slurm of several nodes, use us3lims-roles' upgrade-slurm-playbook.yml, which changes every node alike";
+    }
+    if ( !preg_match( '/^CR_(Core|CPU|Socket)(_Memory)?$/i', $select ) ) {
+        return "SelectTypeParameters=" . ( $select === '' ? '(not set)' : $select ) . ": set CR_Core, CR_CPU or CR_Socket first";
+    }
+    if ( !$on ) {
+        return [ 'slurm'  => [ [ 'SelectTypeParameters' => preg_replace( '/_Memory$/i', '', $select ) ], [], [ 'DefMemPerCPU' ], [] ],
+                 'cgroup' => [ 'ConstrainRAMSpace' => 'no', 'ConstrainSwapSpace' => 'no' ] ];
+    }
+    $task = (string) slurm_conf_value( $lines, 'TaskPlugin' );
+    if ( !in_array( 'task/cgroup', array_map( 'trim', explode( ',', $task ) ), true ) ) {
+        $task = ( $task === '' ? '' : "$task," ) . 'task/cgroup';
+    }
+    return [ 'slurm'  => [ [ 'ProctrackType' => 'proctrack/cgroup', 'TaskPlugin' => $task,
+                             'SelectTypeParameters' => preg_match( '/_Memory$/i', $select ) ? $select : "{$select}_Memory",
+                             'DefMemPerCPU' => (int) $def ],
+                           [ 'TaskPlugin' => 'ProctrackType', 'DefMemPerCPU' => 'SelectTypeParameters' ],
+                           [], [ (string) key( $nodes ) => (int) $real ] ],
+             'cgroup' => [ 'ConstrainRAMSpace' => 'yes', 'ConstrainSwapSpace' => 'yes', 'AllowedSwapSpace' => '0' ] ];
+}
+
+## The tightest memory limit on the path of a probe job's memory cgroup ("limit=" bytes, empty when
+## none), with SLURM_MEM_PER_CPU: Slurm sets the limit on the job and step cgroups, and the task cgroup
+## the job runs in (newer Slurm) has none of its own. The probe us3lims-roles' upgrade-lims-slurm runs.
+function slurm_probe_script() {
+    return <<<'SH'
+#!/bin/bash
+m=$(awk -F: '$2 ~ /(^|,)memory(,|$)/ {print $3}' /proc/self/cgroup)
+if [ -n "$m" ]; then
+  root=/sys/fs/cgroup/memory; file=memory.limit_in_bytes
+else
+  m=$(awk -F: '$1 == "0" && $2 == "" {print $3}' /proc/self/cgroup)
+  root=/sys/fs/cgroup; file=memory.max
+fi
+echo "node=$SLURMD_NODENAME mem_per_cpu=${SLURM_MEM_PER_CPU:-} memcg=$m"
+limit=; levels=; p=$m
+while [ -n "$p" ]; do
+  v=$(cat "$root$p/$file" 2>/dev/null)
+  levels="$levels $p=${v:-none}"
+  case "$v" in
+    ''|max) ;;
+    *) if [ -z "$limit" ] || [ "$v" -lt "$limit" ]; then limit=$v; fi ;;
+  esac
+  [ "$p" = / ] && break
+  p=$(dirname "$p")
+done
+echo "limit=$limit"
+echo "levels:$levels"
+SH;
+}
+
+## Whether a probe's output shows what $on asks for: on, a limit that is a whole number of
+## DefMemPerCPU $def MB and at most RealMemory $real MB, with SLURM_MEM_PER_CPU = $def; off, no
+## SLURM_MEM_PER_CPU and no limit below the host's memory $memory MB. '' when it does, else why not. Pure.
+function slurm_probe_problem( $output, $on, $real, $def, $memory ) {
+    $limit = preg_match( '/^limit=(\d*)$/m', (string) $output, $m ) ? $m[ 1 ] : null;
+    $mpc   = preg_match( '/mem_per_cpu=(\d*)/', (string) $output, $p ) ? $p[ 1 ] : null;
+    if ( $limit === null || $mpc === null ) {
+        return "the probe printed no limit: " . trim( (string) $output );
+    }
+    if ( $on ) {
+        $unit = (int) $def * 1048576;
+        return (int) $mpc === (int) $def && $limit !== '' && (float) $limit > 0 && fmod( (float) $limit, $unit ) == 0
+               && (float) $limit <= (float) $real * 1048576
+            ? '' : "the probe job was not held to DefMemPerCPU $def MB (mem_per_cpu=$mpc, limit=$limit bytes)";
+    }
+    return $mpc === '' && ( $limit === '' || (float) $limit > (float) $memory * 1048576 )
+        ? '' : "the probe job still had a memory limit (mem_per_cpu=$mpc, limit=$limit bytes)";
+}
+
+## Restart slurmctld, wait for it, restart slurmd and wait for the node to take jobs. '' or why not.
+function slurm_restart() {
+    list( , $err, $rc ) = capture( 'systemctl restart slurmctld' );
+    if ( $rc !== 0 ) {
+        return "systemctl restart slurmctld failed: $err";
+    }
+    for ( $t = 0; $t < 30 && strpos( capture( 'scontrol ping' )[ 0 ], 'UP' ) === false; $t++ ) {
+        sleep( 2 );
+    }
+    if ( strpos( capture( 'scontrol ping' )[ 0 ], 'UP' ) === false ) {
+        return "slurmctld did not come up within a minute";
+    }
+    list( , $err, $rc ) = capture( 'systemctl restart slurmd' );
+    if ( $rc !== 0 ) {
+        return "systemctl restart slurmd failed: $err";
+    }
+    for ( $t = 0; $t < 30; $t++ ) {
+        $node  = slurm_records( capture( 'scontrol show node -o' )[ 0 ] )[ 0 ] ?? [];
+        $state = strtoupper( (string) ( $node[ 'State' ] ?? '' ) );
+        if ( $state !== '' && !preg_match( '/DOWN|INVAL|DRAIN|NOT_RESPONDING|UNKNOWN/', $state ) ) {
+            return '';
+        }
+        sleep( 2 );
+    }
+    return "the node did not come back after slurmd restarted (State=" . ( $state ?? '?' ) . ")";
+}
+
+## Run the probe as a one-task job and return its output, or null with $why.
+function slurm_run_probe( $dir, &$why = null ) {
+    file_put_contents( "$dir/probe.sh", slurm_probe_script() );
+    chmod( "$dir/probe.sh", 0755 );
+    list( $id, $err, $rc ) = capture( 'sbatch --parsable -N 1 -n 1 -J uslims-clusters-probe -o '
+                                      . escapeshellarg( "$dir/probe.out" ) . ' ' . escapeshellarg( "$dir/probe.sh" ) );
+    $id = trim( explode( ';', trim( $id ) )[ 0 ] );
+    if ( $rc !== 0 || !ctype_digit( $id ) ) {
+        $why = "sbatch refused the probe job: " . ( $err !== '' ? $err : $id );
+        return null;
+    }
+    for ( $t = 0; $t < 60; $t++ ) {
+        $state = preg_match( '/JobState=(\S+)/', capture( 'scontrol -o show job ' . $id )[ 0 ], $m ) ? $m[ 1 ] : '';
+        if ( $state !== '' && !in_array( $state, [ 'PENDING', 'RUNNING', 'CONFIGURING', 'COMPLETING' ], true ) ) {
+            break;
+        }
+        sleep( 2 );
+    }
+    if ( $state !== 'COMPLETED' ) {
+        $why = "probe job $id ended " . ( $state === '' ? 'with no state' : $state );
+        return null;
+    }
+    $why = '';
+    return (string) @file_get_contents( "$dir/probe.out" );
+}
+
+## The recommendation for this host as numbers, from host_memory_facts(): recommended_slurm_memory()'s
+## values and 'memory' (MB), or null when the host's memory and CPUs are unknown.
+function host_recommended_slurm_memory() {
+    $f = host_memory_facts();
+    if ( $f[ 'memory' ] <= 0 || $f[ 'cpus' ] <= 0 ) {
+        return null;
+    }
+    return recommended_slurm_memory( $f[ 'memory' ], $f[ 'cpus' ], mariadb_help_values( $f[ 'help' ] ), $f[ 'rss' ] )
+           + [ 'memory' => $f[ 'memory' ] ];
+}
+
+## Whether this host's cgroups let Slurm limit memory: cgroup v1 with its memory and freezer
+## controllers, or cgroup v2 and Slurm's cgroup_v2 plugin in $plugin_dir. '' or why not.
+function slurm_cgroup_problem( $plugin_dir ) {
+    $fs = trim( capture( 'stat -fc %T /sys/fs/cgroup' )[ 0 ] );
+    if ( $fs === 'tmpfs' ) {
+        $missing = array_filter( [ '/sys/fs/cgroup/memory', '/sys/fs/cgroup/freezer' ], function ( $d ) { return !is_dir( $d ); } );
+        return $missing ? "cgroup v1 without " . implode( ', ', $missing ) : '';
+    }
+    if ( $fs === 'cgroup2fs' ) {
+        return is_file( "$plugin_dir/cgroup_v2.so" ) ? '' : "cgroup v2, and no $plugin_dir/cgroup_v2.so: Slurm must be built with cgroup v2 support (rpmbuild --with cgroupv2, dbus-devel)";
+    }
+    return "/sys/fs/cgroup is $fs, neither cgroup v1 nor v2";
+}
+
+## --slurm-memory-on / --slurm-memory-off: show the changes, and with --apply make them, restart Slurm,
+## check with a probe job, and put everything back if that fails. Exits.
+function run_slurm_memory_switch( $on, $real, $def, $apply, $us3lims, $argv ) {
+    $what = $on ? 'on' : 'off';
+    list( $cfg_text, $cfg_err, $cfg_rc ) = capture( 'scontrol show config' );
+    if ( $cfg_rc !== 0 ) {
+        error_exit( "no local Slurm answered: scontrol show config: " . ( $cfg_err !== '' ? $cfg_err : "exit $cfg_rc" ) );
+    }
+    $config  = slurm_config_values( $cfg_text );
+    $conf    = $config[ 'SLURM_CONF' ] ?? '/etc/slurm/slurm.conf';
+    $cg_conf = dirname( $conf ) . '/cgroup.conf';
+    $text    = @file_get_contents( $conf );
+    if ( $text === false ) {
+        error_exit( "cannot read $conf" );
+    }
+    $cg_text = is_file( $cg_conf ) ? (string) @file_get_contents( $cg_conf ) : '';
+    if ( trim( capture( 'systemctl is-active slurmctld' )[ 0 ] ) !== 'active' ) {
+        error_exit( "slurmctld does not run on this host; this changes a Slurm of one node whose controller is here" );
+    }
+    $memory = 0;
+    if ( $on ) {
+        $rec = host_recommended_slurm_memory();
+        if ( $rec === null ) {
+            error_exit( "slurmd -C tells no memory and CPUs for this host" );
+        }
+        $memory = $rec[ 'memory' ];
+        $real   = $real > 0 ? $real : $rec[ 'real' ];
+        $def    = $def > 0 ? $def : $rec[ 'per_cpu' ];
+        if ( $real <= 0 || $def <= 0 || $real > $memory || $def > $real ) {
+            error_exit( "RealMemory $real MB and DefMemPerCPU $def MB: both above 0, RealMemory at most this host's $memory MB,"
+                        . " and DefMemPerCPU at most RealMemory" );
+        }
+        $problem = slurm_cgroup_problem( $config[ 'PluginDir' ] ?? '/usr/lib64/slurm' );
+        if ( $problem !== '' ) {
+            error_exit( "Slurm can't limit memory here: $problem" );
+        }
+    } else {
+        list( $c_out ) = capture( 'slurmd -C' );
+        $memory = (int) ( slurm_records( $c_out )[ 0 ][ 'RealMemory' ] ?? 0 );
+    }
+    $edits = slurm_memory_edits( $text, $on, $real, $def );
+    if ( is_string( $edits ) ) {
+        error_exit( "cannot turn memory limits $what: $edits" );
+    }
+    list( $set, $after, $comment, $nodes ) = $edits[ 'slurm' ];
+    $changes = [];
+    $new = slurm_conf_edited( $text, $set, $after, $comment, $nodes, "  # memory limits off (uslims_clusters.php)" );
+    if ( $new !== $text ) {
+        $changes[] = [ 'file' => $conf, 'old' => $text, 'new' => $new ];
+    }
+    $new_cg = slurm_conf_edited( $cg_text, $edits[ 'cgroup' ] );
+    if ( $new_cg !== $cg_text ) {
+        $changes[] = [ 'file' => $cg_conf, 'old' => $cg_text, 'new' => $new_cg, 'created' => !is_file( $cg_conf ) ];
+    }
+    if ( !$changes ) {
+        echo "memory limits are already $what" . ( $on ? " with RealMemory $real MB and DefMemPerCPU $def MB" : '' ) . "; nothing to change\n";
+        exit( 0 );
+    }
+    echo "memory limits $what" . ( $on ? ": RealMemory $real MB, DefMemPerCPU $def MB" : '' ) . "\n";
+    foreach ( $changes as $change ) {
+        echo "\n{$change['file']}" . ( !empty( $change[ 'created' ] ) ? ' (new)' : '' ) . "\n" . planned_change_diff( $change ) . "\n";
+    }
+    echo "\nthen: restart slurmctld and slurmd (refused while any job is queued or running) and run a one-task probe job\n";
+    if ( !$apply ) {
+        echo "\ndry run: nothing was changed; add --apply to make the changes above\n";
+        exit( 0 );
+    }
+
+    if ( !function_exists( 'posix_geteuid' ) || posix_geteuid() !== 0 ) {
+        error_exit( "turning memory limits $what restarts Slurm: run this as root; nothing was changed" );
+    }
+    list( $queue ) = capture( 'squeue -h -o %i' );
+    if ( trim( $queue ) !== '' ) {
+        error_exit( "Slurm has jobs queued or running (" . implode( ' ', preg_split( '/\s+/', trim( $queue ) ) )
+                    . "); turn memory limits $what when none is; nothing was changed" );
+    }
+    backup_dir_init( "$us3lims/etc/uslims_clusters-backup" );
+    global $util_backup_dir;
+    chmod( $util_backup_dir, 0700 );
+    $log = "$util_backup_dir/uslims_clusters.log";
+    file_put_contents( $log, gmdate( 'Y-m-d H:i:s' ) . " UTC, run by root: " . implode( ' ', array_map( 'escapeshellarg', $argv ) ) . "\n" );
+    $restore = function () use ( $changes, $util_backup_dir ) {
+        foreach ( $changes as $n => $change ) {
+            if ( !empty( $change[ 'created' ] ) ) {
+                @unlink( $change[ 'file' ] );
+            } else {
+                copy( "$util_backup_dir/" . ( $n + 1 ) . '-' . basename( $change[ 'file' ] ), $change[ 'file' ] );
+            }
+        }
+        $again = slurm_restart();
+        return $again === '' ? "both files are back as they were, and Slurm runs with them"
+                             : "both files are back as they were, but Slurm did not restart with them: $again";
+    };
+    foreach ( $changes as $n => $change ) {
+        $saved = "$util_backup_dir/" . ( $n + 1 ) . '-' . basename( $change[ 'file' ] );
+        if ( empty( $change[ 'created' ] ) && !copy( $change[ 'file' ], $saved ) ) {
+            error_exit( "could not back up {$change['file']}; nothing was changed" );
+        }
+        if ( empty( $change[ 'created' ] ) ) {
+            chmod( $saved, 0600 );
+        }
+        if ( file_put_contents( $change[ 'file' ], $change[ 'new' ], LOCK_EX ) === false ) {
+            error_exit( "could not write {$change['file']}; " . $restore() );
+        }
+        if ( !empty( $change[ 'created' ] ) ) {
+            chmod( $change[ 'file' ], 0644 );
+        }
+        file_put_contents( $log, "{$change['file']}: memory limits $what; "
+                                 . ( empty( $change[ 'created' ] ) ? "original in $saved" : 'new file' ) . "\n", FILE_APPEND );
+    }
+    $why = slurm_restart();
+    if ( $why === '' ) {
+        $after = slurm_memory_state( slurm_config_values( capture( 'scontrol show config' )[ 0 ] ),
+                                     slurm_records( capture( 'scontrol show node -o' )[ 0 ] ) );
+        if ( $after[ 'on' ] !== $on ) {
+            $why = "Slurm still reads memory limits " . ( $on ? 'off: ' . implode( '; ', $after[ 'missing' ] ) : 'on' );
+        }
+    }
+    if ( $why === '' ) {
+        $output = slurm_run_probe( $util_backup_dir, $why );
+        if ( $output !== null ) {
+            $why = slurm_probe_problem( $output, $on, $real, $def, $memory );
+            file_put_contents( $log, "probe: " . str_replace( "\n", '; ', trim( $output ) ) . "\n", FILE_APPEND );
+        }
+    }
+    if ( $why !== '' ) {
+        file_put_contents( $log, "failed: $why\n", FILE_APPEND );
+        error_exit( "memory limits $what did not work: $why\n" . $restore() . "\nlog: $log" );
+    }
+    file_put_contents( $log, "memory limits $what, Slurm restarted, probe as expected\n", FILE_APPEND );
+    echo "done: memory limits are $what" . ( $on ? " (RealMemory $real MB, DefMemPerCPU $def MB)" : '' )
+       . "; Slurm restarted and a probe job " . ( $on ? "was held to $def MB per CPU" : "had no memory limit" ) . "\n"
+       . "backups and log: $util_backup_dir\n";
     exit( 0 );
 }
 

@@ -90,3 +90,16 @@ Runs as root in the same images. It runs `uslims_clusters.php --add`, `--activat
 - an edit that a later line would undo is refused, with that line named, and nothing is changed;
 - run as an account that can't write the file, it is refused before anything is written;
 - `php_value_text()`, `cluster_set_option()`, `php_string_value()` and `php_key_like()` give the expected results.
+
+## clusters_slurm_test.sh (ultrascan-tickets#1411)
+
+Runs as root in the same images. It runs `uslims_clusters.php --slurm-memory-on` and `--slurm-memory-off` against stand-ins for `systemctl`, `scontrol`, `slurmd`, `sbatch`, `squeue`, `ps` and `mariadbd`. The stand-ins read the fixture's own `slurm.conf` and `cgroup.conf`, in a temporary directory named by `SLURM_CONF`, so Slurm "reads" what the tool wrote. The probe job reports a limit from those files; `PROBE=bad` makes it report a wrong one. No system file is touched. The tests check that:
+
+- a dry run shows each change as a diff, with the recommendation's values, and writes and restarts nothing;
+- `--apply` with given values writes them, each in its place (a commented `#TaskPlugin=` line taken over, `cgroup.conf` made with mode 644 when missing). It restarts `slurmctld`, then `slurmd`, backs up and logs (the probe included), and the same again changes nothing;
+- `--slurm-memory-off` drops `_Memory`, comments out `DefMemPerCPU` and sets `ConstrainRAMSpace=no`, keeping `RealMemory`; on again takes the commented line back;
+- a probe with the wrong limit stops with an error, puts `slurm.conf` back, removes the `cgroup.conf` it made, and restarts Slurm with them;
+- queued jobs, a `RealMemory` above the host's memory, a run as us3, several nodes, an unsupported `SelectTypeParameters`, `--real-memory` with off, and another mode are refused before anything changes;
+- `slurm_conf_edited()` replaces, takes a commented line, comments out the rest, inserts after a named line, appends and sets `RealMemory` as us3lims-roles' `slurm_conf_tool.py` does; `slurm_conf_nodes()` and `slurm_probe_problem()` give the expected results.
+
+Run against a copy whose probe check always passes, the bad-probe checks fail.
