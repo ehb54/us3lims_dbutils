@@ -25,3 +25,14 @@ The container starts two servers with `skip-name-resolve`, as config-lims-databa
   - a syntax error whose server message quotes the password is reported by its number only;
   - with a password policy that rejects every password, each grant is reported as error 1819;
   - neither report holds any part of a password.
+
+## web_account_test.php
+
+The `instance_web_account` migration on an instance with no sign-in table. The tests check that:
+
+- a dry run lists the work and changes nothing;
+- applying creates `account_session` and `<dbuser>_web`, which connects with the derived password, reads `people`, updates a contact field and opens a sign-in through its procedure, and cannot change a role, a password, the schema, delete a person or read the sign-in table;
+- the overlay names the web account and keeps the owner for the tools;
+- a rerun finds nothing to do, a changed grant set is granted again, a missing root password is reported, and a legacy configuration gets a note.
+
+It needs `US3_SQL_DIR` with `tools/web_runtime_account.sh`.

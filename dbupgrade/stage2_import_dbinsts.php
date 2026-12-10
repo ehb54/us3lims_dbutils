@@ -333,6 +333,21 @@ if ( get_yn_answer( "create dbinstances?" ) ) {
             $row_version_failures[ $db ] = $error;
         }
 
+        ## The restricted web account's grants went with the dropped database; give them back, as the
+        ## procedures' callers (the pages) use that account. uslims_upgrade.php points the overlay at it.
+        $web_tool = "$limsdbpath/tools/web_runtime_account.sh";
+        if ( is_executable( $web_tool ) ) {
+            $web_cmd = "set -o pipefail; US3_WEB_ACCOUNT_KEY=" . escapeshellarg( (string) $dbpasswd )
+                     . " MYSQL=" . escapeshellarg( "mysql --defaults-file=$cwd/my.cnf -u root" )
+                     . " bash " . escapeshellarg( $web_tool ) . " " . escapeshellarg( $db ) . " " . escapeshellarg( (string) $dbuser )
+                     . " - | mysql --defaults-file=$cwd/my.cnf -u root";
+            echo "granting the web account on $db\n";
+            $res = run_cmd( "bash -c " . escapeshellarg( $web_cmd ) );
+            if ( trim( $res ) != '' ) {
+                echo "command returns: $res\n";
+            }
+        }
+
         # The writer's own zone, captured at export time (stage1), not
         # this (the importing) host's.
         # Missing for a package made before this file existed: null falls
