@@ -50,13 +50,9 @@ return [
 
         ## 2. The accounts, current when the marker matches the statements and both accounts connect
         $names   = token_account_names( $cfg[ 'dbusername' ] );
-        $routines = [];
-        $res = mysqli_query( $conn, "SELECT ROUTINE_NAME FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = DATABASE()"
-                                    . " AND ROUTINE_TYPE = 'PROCEDURE'" );
-        while ( $res && ( $row = mysqli_fetch_row( $res ) ) ) {
-            $routines[] = $row[ 0 ];
-        }
-        $want   = hash( 'sha256', implode( ";\n", token_account_statements( $db, $cfg[ 'dbusername' ], $cfg[ 'dbpasswd' ], $routines ) ) );
+        $routines  = instance_routine_names( $conn, $db, 'PROCEDURE' );
+        $functions = instance_routine_names( $conn, $db, 'FUNCTION' );
+        $want   = hash( 'sha256', implode( ";\n", token_account_statements( $db, $cfg[ 'dbusername' ], $cfg[ 'dbpasswd' ], $routines, $functions ) ) );
         $marker = '';
         $res    = @mysqli_query( $conn, 'SELECT checksum FROM _dbutils_token_accounts LIMIT 1' );
         if ( $res && ( $row = mysqli_fetch_row( $res ) ) ) {

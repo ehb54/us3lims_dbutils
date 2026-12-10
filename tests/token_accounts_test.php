@@ -164,6 +164,9 @@ function check_accounts( $db, $owner, $label ) {
     check( status_of( $iss, "CALL create_session_for( '$GUID', '$token', 'oidc', 600 )" ) === 0,
            "$label: the issuer creates a session" );
     check( errno_of( $con, "CALL get_user_info( '$GUID', '$token' )" ) === 0, "$label: the consumer uses the token" );
+    check( errno_of( $con, "CALL get_person_info( '$GUID', '$token', 2 )" ) === 0, "$label: the consumer reads the person's own record, as the save executable does" );
+    check( errno_of( $con, "SELECT last_error()" ) === 0 && errno_of( $con, "SELECT last_errno()" ) === 0, "$label: the consumer reads the last error, as its database layer does after a refusal" );
+    check( errno_of( $con, "SELECT last_debug()" ) === 1370, "$label: but no other function (1370)" );
     check( errno_of( $con, "CALL renew_session( '$GUID', '$token' )" ) === 0, "$label: the consumer renews it" );
     $other = bin2hex( random_bytes( 32 ) );
     check( errno_of( $con, "CALL create_session_for( '$GUID', '$other', 'oidc', 600 )" ) === 1370,

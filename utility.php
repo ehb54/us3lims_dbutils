@@ -1573,12 +1573,28 @@ function token_consumer_routines() {
              'delete_buffer', 'delete_analyte', 'get_experiment_info_by_runID', 'new_experiment', 'get_experiment_info',
              'delete_speedsteps', 'delete_rawData', 'delete_experiment_solutions', 'delete_cell_experiments',
              'new_cell_experiment', 'new_rawData', 'upload_aucData', 'new_experiment_solution',
-             'renew_session', 'end_session', 'confirm_password' ];
+             'renew_session', 'end_session', 'confirm_password', 'get_person_info' ];
+}
+
+## The functions the save executable's database layer reads an error with after a refused call.
+function token_consumer_functions() {
+    return [ 'last_error', 'last_errno' ];
+}
+
+## Routine names of one type ( PROCEDURE or FUNCTION ) in an instance database.
+function instance_routine_names( $conn, $db, $type ) {
+    $names = [];
+    $res   = mysqli_query( $conn, "SELECT ROUTINE_NAME FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = '"
+                                  . mysqli_real_escape_string( $conn, $db ) . "' AND ROUTINE_TYPE = '$type'" );
+    while ( $res && ( $row = mysqli_fetch_row( $res ) ) ) {
+        $names[] = $row[ 0 ];
+    }
+    return $names;
 }
 
 ## The statements that make the two accounts, grant them and register the issuer, each safe to run again.
 ## $routines: the instance's routine names; a consumer routine the release lacks is left out.
-function token_account_statements( $db, $dbuser, $instance_password, array $routines ) {
+function token_account_statements( $db, $dbuser, $instance_password, array $routines, array $functions = [] ) {
     $names  = token_account_names( $dbuser );
     $out    = [];
     $q      = function ( $v ) { return str_replace( [ '\\', "'" ], [ '\\\\', "''" ], (string) $v ); };
@@ -1593,6 +1609,11 @@ function token_account_statements( $db, $dbuser, $instance_password, array $rout
             foreach ( $grant as $routine ) {
                 $out[] = "GRANT EXECUTE ON PROCEDURE `$db`.`$routine` TO $acct";
             }
+            if ( $role === 'consumer' ) {
+                foreach ( array_intersect( token_consumer_functions(), $functions ) as $function ) {
+                    $out[] = "GRANT EXECUTE ON FUNCTION `$db`.`$function` TO $acct";
+                }
+            }
         }
     }
     $out[] = "INSERT IGNORE INTO `$db`.authSessionIssuer ( dbUser ) VALUES ( '" . $q( $names[ 'issuer' ] ) . "' )";
@@ -1604,16 +1625,12 @@ function token_account_statements( $db, $dbuser, $instance_password, array $rout
 ## with its password hidden and the error number: the server's message can quote the password.
 function apply_token_accounts( $root, $db, $dbuser, $instance_password ) {
     sql_identifier_or_die( $db );
-    $routines = [];
-    $res = mysqli_query( $root, "SELECT ROUTINE_NAME FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = '"
-                                . mysqli_real_escape_string( $root, $db ) . "' AND ROUTINE_TYPE = 'PROCEDURE'" );
-    while ( $res && ( $row = mysqli_fetch_row( $res ) ) ) {
-        $routines[] = $row[ 0 ];
-    }
+    $routines  = instance_routine_names( $root, $db, 'PROCEDURE' );
+    $functions = instance_routine_names( $root, $db, 'FUNCTION' );
     if ( !in_array( 'create_session_for', $routines, true ) ) {
         return "$db has no create_session_for procedure; load this release's procedures first";
     }
-    foreach ( token_account_statements( $db, $dbuser, $instance_password, $routines ) as $statement ) {
+    foreach ( token_account_statements( $db, $dbuser, $instance_password, $routines, $functions ) as $statement ) {
         try {
             $ok = @mysqli_query( $root, $statement );
         } catch ( mysqli_sql_exception $e ) {
