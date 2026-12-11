@@ -66,8 +66,16 @@ $cluster_configuration =
 PHP
 cat > $www/common/global_config.php.template <<'PHP'
 <?php
+$global_max_queue_time_hours = 0;
+$global_max_run_time_hours   = 0;
+$global_cluster_abandon_hours = 72;
+$admin_list = [ 'a@example.org', 'b@example.org' ];
+$global_site_admin_email = 'TODO: the admin';
 $cluster_details = [
     'anvil' => [ 'active' => false, 'queue' => 'shared', 'maxproc' => 128, 'env_script_lines' => '' ],
+    'us3iab-node0' => [ 'active' => true, 'queue' => 'batch', 'login' => 'us3@us3iab-node0',
+                        'env_script_lines' => "module purge\nmodule load mpi/mpich-x86_64\n## MPICH: every rank through Slurm, in the job's allocation\nexport HYDRA_RMK=slurm" ],
+    'todo' => [ 'active' => false, 'env_script_lines' => "module purge\n## TODO: load the cluster's modules" ],
 ];
 PHP
 reset() { cp $work/gc.php $gc; cp $work/list.php $list; chown us3:us3 $gc $list; chmod 644 $gc $list; rm -rf ~us3/lims/etc/uslims_clusters-backup-*; }
@@ -255,6 +263,109 @@ has $work/out "cannot write $gc: run this as root or as its owner; nothing was c
 cmp -s $work/gc.php $gc && ok "and is left as it was" || bad "unwritable: changed"
 chown root $www/common
 
+# --edit --set-from-template: keys from the template's entry of the same name, as a diff, then written.
+reset
+tool --edit us3iab-node0 --set-from-template env_script_lines,login
+[ "$(rc)" = 0 ] && ok "--set-from-template dry run exits 0" || { bad "--set-from-template dry run exit $(rc)"; cat $work/out; }
+cmp -s $work/gc.php $gc && ok "the dry run changes nothing" || bad "the dry run changed global_config.php"
+has $work/out "set env_script_lines, login in 'us3iab-node0' (env_script_lines, login from the template's 'us3iab-node0')" "it says the keys come from the template"
+has $work/out "-         ,'env_script_lines'   => \"module purge\nmodule load ultrascan/mpi\"" "the diff shows the old value"
+has $work/out "+         ,'env_script_lines'   => \"module purge\nmodule load mpi/mpich-x86_64\n## MPICH: every rank through Slurm, in the job's allocation\nexport HYDRA_RMK=slurm\"" "and the template's, changed where it stands"
+has $work/out "+         ,'login'              => 'us3@us3iab-node0'" "a key the entry lacks is added"
+tool --edit us3iab-node0 --set-from-template env_script_lines --set-from-template login --apply
+[ "$(rc)" = 0 ] && ok "--set-from-template --apply exits 0" || { bad "--set-from-template --apply exit $(rc)"; cat $work/out; }
+want=$(php -r 'include $argv[1]; $e = $cluster_details["us3iab-node0"]; include $argv[2]; $t = $cluster_details["us3iab-node0"]; $e["env_script_lines"] = $t["env_script_lines"]; $e["login"] = $t["login"]; echo json_encode( $e );' $work/gc.php $www/common/global_config.php.template)
+[ "$(entry us3iab-node0)" = "$want" ] && ok "the entry reads with the template's values, and nothing else changed" || { bad "entry: $(entry us3iab-node0)"; cat $work/out; }
+has ~us3/lims/etc/uslims_clusters-backup-*/uslims_clusters.log "set env_script_lines, login in 'us3iab-node0' (env_script_lines, login from the template's 'us3iab-node0'); original in" "the log has the change"
+tool --edit us3iab-node0 --set-from-template env_script_lines
+has $work/out "'us3iab-node0' already has env_script_lines" "a key already the template's is said so"
+has $work/out "nothing to change" "and nothing is changed"
+
+# --from-template names another template entry; a placeholder is noted.
+reset
+tool --edit quiet --from-template us3iab-node0 --set-from-template login --apply
+[ "$(entry quiet)" = '{"active":false,"queue":"batch","login":"us3@us3iab-node0"}' ] && ok "--from-template: keys from another template entry" || { bad "quiet: $(entry quiet)"; cat $work/out; }
+has $work/out "(login from the template's 'us3iab-node0')" "it names the template entry"
+tool --edit quiet --from-template todo --set-from-template env_script_lines
+has $work/out "note: the template's env_script_lines in 'todo' is a placeholder (TODO); set the cluster's own value with --set env_script_lines=..." "a template TODO is noted"
+
+# What --set-from-template refuses, changing nothing.
+reset
+tool --edit quiet --set-from-template login
+has $work/out "has no 'quiet' entry; name the template entry to copy from with --from-template entry; nothing was changed" "an entry the template lacks: name one"
+tool --edit us3iab-node0 --set-from-template nosuch,login
+has $work/out "the template's 'us3iab-node0' entry has no nosuch; nothing was changed" "a key the template entry lacks"
+tool --edit us3iab-node0 --set login=x --set-from-template login
+has $work/out "login: given by both --set and --set-from-template; pick one" "a key from both --set and --set-from-template"
+tool --activate quiet --set-from-template login
+has $work/out "--set-from-template goes with --edit (an entry's keys), or on its own (settings)" "--set-from-template with --activate"
+tool --edit quiet --from over --set-from-template login
+has $work/out "--edit takes --from-template only with --set-from-template" "--edit with --from"
+tool --edit quiet --from-template us3iab-node0 --set maxproc=1
+has $work/out "--edit takes --from-template only with --set-from-template" "--edit --from-template with --set alone"
+tool --edit quiet --set-from-template 'a,,b'
+has $work/out "Option --set-from-template requires a key or key,key,..." "an empty key in the list"
+cmp -s $work/gc.php $gc && ok "none of these changed global_config.php" || bad "a refusal changed global_config.php"
+
+# --set-from-template alone: settings, the variables other than $cluster_details. The last top-level
+# assignment is changed where it stands (here one in uslims_upgrade.php's block); a setting the file
+# lacks goes on a line of its own before $cluster_details.
+cat > $work/gc-settings.php <<'PHP'
+<?php
+$global_max_queue_time_hours = 24;
+$global_max_run_time_hours   = 24;
+
+$cluster_details =
+    [
+     'us3iab-node0' => [
+         'active'              => true
+         ,'queue'              => 'batch'
+     ]
+    ];
+
+## BEGIN uslims_upgrade.php settings (edit in or after this block; a line above it is overridden)
+$global_max_run_time_hours = 12;
+## END uslims_upgrade.php settings
+PHP
+settings_reset() { cp $work/gc-settings.php $gc; chown us3:us3 $gc; chmod 644 $gc; rm -rf ~us3/lims/etc/uslims_clusters-backup-*; }
+settings_reset
+tool --set-from-template global_max_queue_time_hours,global_max_run_time_hours,global_cluster_abandon_hours
+[ "$(rc)" = 0 ] && ok "settings dry run exits 0" || { bad "settings dry run exit $(rc)"; cat $work/out; }
+cmp -s $work/gc-settings.php $gc && ok "the settings dry run changes nothing" || bad "the settings dry run changed global_config.php"
+has $work/out 'set $global_max_queue_time_hours, $global_max_run_time_hours, $global_cluster_abandon_hours to the template'"'"'s value' "it names the settings"
+has $work/out '+$global_max_queue_time_hours = 0;' "a setting changed where it stands"
+has $work/out '+$global_max_run_time_hours = 0;' "a setting the block sets is changed there"
+has $work/out '+$global_cluster_abandon_hours = 72;' "a setting the file lacks is added"
+hasnt $work/out 'cluster_status.php' "settings run no cluster_status.php"
+tool --set-from-template global_max_queue_time_hours,global_max_run_time_hours,global_cluster_abandon_hours --apply
+[ "$(rc)" = 0 ] && ok "settings --apply exits 0" || { bad "settings --apply exit $(rc)"; cat $work/out; }
+r=$(php -r 'include $argv[1]; echo json_encode( [ $global_max_queue_time_hours, $global_max_run_time_hours, $global_cluster_abandon_hours ] );' $gc)
+[ "$r" = '[0,0,72]' ] && ok "the settings read as the template's" || bad "settings read $r"
+grep -qx '$global_max_run_time_hours   = 24;' $gc && grep -qx '$global_max_run_time_hours = 0;' $gc && ok "the earlier assignment is left, the last one changed" || bad "run time lines: $(grep -n run_time $gc)"
+[ "$(grep -n '^\$global_cluster_abandon_hours' $gc | cut -d: -f1)" -lt "$(grep -n '^\$cluster_details' $gc | cut -d: -f1)" ] && ok "the new setting is before \$cluster_details" || bad "placed: $(grep -n -e abandon -e '^\$cluster_details' $gc)"
+[ "$(stat -c '%U:%G %a' $gc)" = "us3:us3 644" ] && ok "owner and mode are kept" || bad "now $(stat -c '%U:%G %a' $gc)"
+cmp -s ~us3/lims/etc/uslims_clusters-backup-*/1-*global_config.php $work/gc-settings.php && ok "the original is backed up" || bad "no backup"
+tool --set-from-template global_max_queue_time_hours
+has $work/out '$global_max_queue_time_hours is already 0, as in the template' "a setting already the template's is said so"
+has $work/out "nothing to change" "and nothing is changed"
+tool --set-from-template admin_list --apply
+[ "$(php -r 'include $argv[1]; echo json_encode( $admin_list );' $gc)" = '["a@example.org","b@example.org"]' ] && ok "an array setting is copied" || { bad "admin_list: $(grep -n admin_list $gc)"; cat $work/out; }
+tool --set-from-template global_site_admin_email
+has $work/out "note: the template's \$global_site_admin_email is a placeholder (TODO); this host needs its own value" "a placeholder setting is noted"
+
+# What settings refuse.
+settings_reset
+tool --set-from-template cluster_details
+has $work/out '$cluster_details is not a setting' "\$cluster_details is refused"
+tool --set-from-template nosuch,global_max_queue_time_hours
+has $work/out 'global_config.php.template sets no $nosuch; nothing was changed' "a setting the template lacks"
+tool --set-from-template global_max_queue_time_hours --set x=1
+has $work/out "--set-from-template without --edit copies settings, and goes with --apply only" "settings with --set"
+tool --set-from-template global_max_queue_time_hours --compare
+has $work/out "--set-from-template without --edit copies settings, and goes with --apply only" "settings with --compare"
+cmp -s $work/gc-settings.php $gc && ok "none of these changed global_config.php" || bad "a settings refusal changed global_config.php"
+
+
 # The pure helpers.
 { echo '<?php'; awk '/^function (php_value_text|cluster_set_option|php_string_value|php_key_like)\(/,/^}/' /repo/uslims_clusters.php; } > $work/f.php
 r=$(php -r 'require $argv[1]; echo php_value_text( "a\nb" ), " ", php_value_text( "it'"'"'s" ), " ", php_value_text( [ 1, "x" ] ), " ", php_value_text( [ "k" => true ] ), " ", php_value_text( [] );' $work/f.php)
@@ -264,6 +375,31 @@ r=$(php -r 'require $argv[1]; foreach ( [ "a=1", "a=true", "a=x y", "a=", "a=08"
 r=$(php -r 'require $argv[1]; echo php_string_value( "'"'"'a\\'"'"'b\\\\c'"'"'" ), "|", php_string_value( "\"a\\nb\"" ), "|", php_key_like( "k", "\"x\"" ), php_key_like( "k", "'"'"'x'"'"'" );' $work/f.php)
 [ "$r" = "a'b\\c|a
 b|\"k\"'k'" ] && ok "php_string_value() and php_key_like() read and write keys in either quotes" || bad "string/key helpers: $r"
+
+{ echo '<?php'; awk '/^function (php_token_text|php_token_blank|php_token_skip|php_tokens_edited|php_token_line_indent|php_value_text|php_statement_end|php_top_level_assignments|setting_set_text|name_list_option|template_placeholder)\(/,/^}/' /repo/uslims_clusters.php; } > $work/s.php
+r=$(php -r 'require $argv[1]; foreach ( [ "a", "a,b", " a , b ", "a,a", "a,,b", "", "1a" ] as $o ) { $n = name_list_option( $o, "/^[A-Za-z_][A-Za-z0-9_]*\$/" ); echo $n === null ? "null" : json_encode( $n ), " "; }' $work/s.php)
+[ "$r" = '["a"] ["a","b"] ["a","b"] ["a"] null null null ' ] && ok "name_list_option() reads name,name lists" || bad "name_list_option(): $r"
+r=$(php -r 'require $argv[1]; echo json_encode( array_keys( php_top_level_assignments( token_get_all( "<?php\n\$a = 1;\nif ( \$x ) { \$b = 2; }\n\$c[\"k\"] = 3;\n\$d = [ \"x\" => \$e = 4 ];\nfunction f() { \$g = 5; }\n\$a = 6;\n" ) ) ) );' $work/s.php)
+[ "$r" = '["a","d"]' ] && ok "php_top_level_assignments(): only top-level \$name = ...;" || bad "php_top_level_assignments(): $r"
+r=$(php -r 'require $argv[1]; echo setting_set_text( "<?php\n\$a = [ 1,\n  2 ];\n\$cluster_details = [];\n", "a", [ 3 ] ), "|", setting_set_text( "<?php\n  \$cluster_details = [];\n", "b", "x" ), "|", setting_set_text( "<?php\n\$a = 1;\n?>\n", "c", true ), "|", setting_set_text( "<?php\nif ( 1 ) { \$d = 1; }", "d", 2 );' $work/s.php)
+want='<?php
+$a = [ 3 ];
+$cluster_details = [];
+|<?php
+  $b = '"'x'"';
+
+  $cluster_details = [];
+|<?php
+$a = 1;
+$c = true;
+?>
+|<?php
+if ( 1 ) { $d = 1; }
+
+$d = 2;'
+[ "$r" = "$want" ] && ok "setting_set_text(): in place, before \$cluster_details, before ?>, or at the end" || { bad "setting_set_text()"; echo "$r"; }
+r=$(php -r 'require $argv[1]; echo json_encode( [ template_placeholder( "x" ), template_placeholder( "## TODO: x" ), template_placeholder( [ "a", "TODO" ] ), template_placeholder( "TODOS" ), template_placeholder( 1 ) ] );' $work/s.php)
+[ "$r" = '[false,true,true,false,false]' ] && ok "template_placeholder() finds a TODO" || bad "template_placeholder(): $r"
 
 [ $fail = 0 ] && echo "clusters edit: all passed" || echo "clusters edit: FAILURES"
 exit $fail

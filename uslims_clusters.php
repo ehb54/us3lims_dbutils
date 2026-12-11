@@ -27,9 +27,15 @@ Options
 --only-active         : list only active entries
 --db dbname           : restrict results to dbname (can be specified multiple times)
 
---compare             : compare each cluster entry in global_config.php with its entry in
-                        global_config.php.template (keys and values), list the entries only one of
-                        them has, and check that submission accepts each active entry
+--compare             : compare global_config.php with global_config.php.template: each cluster entry
+                        (keys and values), the entries only one of them has, and whether submission
+                        accepts each active entry; then the settings (its other variables) that differ
+                        or only one of them sets, by name
+--cluster name[,name...]
+                      : with --compare, compare only these cluster entries (repeatable), each value in
+                        full, the template's for a key this host lacks
+--setting name[,name...]
+                      : with --compare, compare only these settings (\$name), each value in full
 --slurm-memory        : report the job memory limits of this host's Slurm, a recommended RealMemory
                         and DefMemPerCPU (memory - MariaDB - headroom, per CPU), and what the jobs
                         of each active entry request and get under them
@@ -40,10 +46,22 @@ Options
                         (its text: same keys, values and layout), placed after it
 --add name --from-template entry
                       : the same, copied from global_config.php.template's entry 'entry'
---edit name           : with --set, change or add keys in global_config.php's existing entry 'name'
-                        (a key it has is changed where it stands; a new one goes on a line of its own)
+--edit name           : with --set or --set-from-template, change or add keys in global_config.php's
+                        existing entry 'name' (a key it has is changed where it stands; a new one
+                        goes on a line of its own)
 --set key=value       : with --add or --edit, set key in the entry (repeatable). The value is read as
                         JSON when it is JSON (true, 1900, "a\\nb", ["#SBATCH --mem=4G"]), else as text
+--set-from-template key[,key...]
+                      : with --edit, set each key to the value global_config.php.template's entry of
+                        the same name has (repeatable):
+                          --edit us3iab-node0 --set-from-template env_script_lines
+--edit name --from-template entry
+                      : with --set-from-template, take the keys from the template's entry 'entry'
+--set-from-template name[,name...]
+                      : without --edit, set each setting \$name to the template's value: where
+                        global_config.php sets it, or, when it doesn't, on a line of its own before
+                        \$cluster_details:
+                          --set-from-template global_cluster_abandon_hours,global_sbatch_timeout_seconds
 --activate name       : set 'active' => true in global_config.php's entry 'name'
 --deactivate name     : set 'active' => false in it
 --in-lists            : also add or turn on (--deactivate: turn off) 'name' in the instances'
@@ -63,7 +81,8 @@ Options
                         RealMemory, with nothing holding it there
 --apply               : make the changes; without it, they are only shown, as a diff
 
---add, --edit, --activate and --deactivate change the array literal in place, check that the result parses
+--add, --edit, --activate, --deactivate and --set-from-template change global_config.php in place (and
+--in-lists the instance lists), show the change as a diff without --apply, check that the result parses
 and reads as intended (a later line that sets the entry is named rather than overridden), copy each
 file into ~us3/lims/etc/uslims_clusters-backup-<time>-pid<pid>/ before writing it, read it back after,
 and log what they did there. They are not part of uslims_upgrade.php.
@@ -96,6 +115,9 @@ $edit_name  = '';
 $edit_from  = null;
 $edit_from_template = false;
 $edit_set   = [];
+$edit_set_template = [];   ## --set-from-template keys
+$compare_only = [];        ## --cluster: the entries --compare reports
+$compare_settings = [];    ## --setting: the settings --compare reports
 $in_lists   = false;
 $apply      = false;
 $slurm_switch = '';    ## on or off
@@ -169,6 +191,33 @@ while( count( $u_argv ) && substr( $u_argv[ 0 ], 0, 1 ) == "-" ) {
             $edit_set[ $pair[ 0 ] ] = $pair[ 1 ];
             break;
         }
+        case "--set-from-template": {
+            array_shift( $u_argv );
+            $keys = name_list_option( (string) array_shift( $u_argv ), '/^[A-Za-z_][A-Za-z0-9_]*$/' );
+            if ( $keys === null ) {
+                error_exit( "\nOption --set-from-template requires a key or key,key,...\n\n$notes" );
+            }
+            $edit_set_template = array_values( array_unique( array_merge( $edit_set_template, $keys ) ) );
+            break;
+        }
+        case "--cluster": {
+            array_shift( $u_argv );
+            $names = name_list_option( (string) array_shift( $u_argv ), '/^[A-Za-z0-9._-]+$/' );
+            if ( $names === null ) {
+                error_exit( "\nOption --cluster requires a cluster name or name,name,...\n\n$notes" );
+            }
+            $compare_only = array_values( array_unique( array_merge( $compare_only, $names ) ) );
+            break;
+        }
+        case "--setting": {
+            array_shift( $u_argv );
+            $names = name_list_option( (string) array_shift( $u_argv ), '/^[A-Za-z_][A-Za-z0-9_]*$/' );
+            if ( $names === null ) {
+                error_exit( "\nOption --setting requires a setting name or name,name,...\n\n$notes" );
+            }
+            $compare_settings = array_values( array_unique( array_merge( $compare_settings, $names ) ) );
+            break;
+        }
         case "--slurm-memory-on":
         case "--slurm-memory-off": {
             if ( $slurm_switch !== '' ) {
@@ -227,9 +276,14 @@ if ( !$anyargs || count( $u_argv ) ) {
     exit;
 }
 
+if ( ( $compare_only || $compare_settings ) && !$compare ) {
+    error_exit( "\n--cluster and --setting go with --compare only\n\n$notes" );
+}
+
 ## --slurm-memory-on, --slurm-memory-off: on their own.
 if ( $slurm_switch !== '' ) {
-    if ( $edit_action !== '' || $compare || $slurm_memory || $listing || $edit_from !== null || $edit_set || $in_lists ) {
+    if ( $edit_action !== '' || $compare || $slurm_memory || $listing || $edit_from !== null || $edit_set
+         || $edit_set_template || $in_lists ) {
         error_exit( "\n--slurm-memory-$slurm_switch goes with --real-memory, --def-mem-per-cpu (on only) and --apply only\n\n$notes" );
     }
     if ( $slurm_switch === 'off' && ( $real_memory || $def_mem_per_cpu ) ) {
@@ -241,38 +295,60 @@ if ( $real_memory || $def_mem_per_cpu ) {
     error_exit( "\n--real-memory and --def-mem-per-cpu go with --slurm-memory-on only\n\n$notes" );
 }
 
+## --set-from-template without --edit: global_config.php's settings, the variables outside $cluster_details.
+if ( $edit_set_template && $edit_action === '' ) {
+    if ( $compare || $slurm_memory || $listing || $edit_from !== null || $edit_set || $in_lists ) {
+        error_exit( "\n--set-from-template without --edit copies settings, and goes with --apply only\n\n$notes" );
+    }
+    run_cluster_edit( $wwwpath, $us3lims, 'settings', '', '', false, [], $edit_set_template, false, $apply, $argv );
+}
+
 ## --add, --edit, --activate, --deactivate: on their own, with what they need.
 if ( $edit_action !== '' ) {
     if ( $compare || $slurm_memory || $listing ) {
         error_exit( "\n--$edit_action can't be combined with --compare, --slurm-memory, --list, --only-active or --db\n\n$notes" );
     }
+    if ( $edit_set_template && $edit_action !== 'edit' ) {
+        error_exit( "\n--set-from-template goes with --edit (an entry's keys), or on its own (settings)\n\n$notes" );
+    }
     if ( $edit_action === 'add' && ( $edit_from === null || $edit_from === '' ) ) {
         error_exit( "\n--add requires --from or --from-template\n\n$notes" );
     }
-    if ( $edit_action !== 'add' && $edit_from !== null ) {
+    if ( $edit_action === 'edit' && $edit_from !== null && !( $edit_from_template && $edit_set_template ) ) {
+        error_exit( "\n--edit takes --from-template only with --set-from-template (the template entry its keys"
+                    . " come from), and --from not at all\n\n$notes" );
+    }
+    if ( !in_array( $edit_action, [ 'add', 'edit' ], true ) && $edit_from !== null ) {
         error_exit( "\n--from and --from-template go with --add only\n\n$notes" );
+    }
+    if ( $edit_action === 'edit' && $edit_from === '' ) {
+        error_exit( "\nOption --from-template requires a template entry name\n\n$notes" );
     }
     if ( $edit_set && !in_array( $edit_action, [ 'add', 'edit' ], true ) ) {
         error_exit( "\n--set goes with --add or --edit only\n\n$notes" );
     }
-    if ( $edit_action === 'edit' && !$edit_set ) {
-        error_exit( "\n--edit requires at least one --set key=value\n\n$notes" );
+    if ( $edit_action === 'edit' && !$edit_set && !$edit_set_template ) {
+        error_exit( "\n--edit requires at least one --set key=value or --set-from-template key\n\n$notes" );
+    }
+    $both = array_intersect( array_keys( $edit_set ), $edit_set_template );
+    if ( $both ) {
+        error_exit( "\n" . implode( ', ', $both ) . ": given by both --set and --set-from-template; pick one\n\n$notes" );
     }
     if ( $edit_action === 'edit' && $in_lists ) {
         error_exit( "\n--in-lists goes with --add, --activate and --deactivate: the lists hold only whether a cluster is on\n\n$notes" );
     }
     run_cluster_edit( $wwwpath, $us3lims, $edit_action, $edit_name, (string) $edit_from, $edit_from_template,
-                      $edit_set, $in_lists, $apply, $argv );
+                      $edit_set, $edit_set_template, $in_lists, $apply, $argv );
 }
-if ( $edit_from !== null || $edit_set || $in_lists || $apply ) {
-    error_exit( "\n--from, --from-template, --set, --in-lists and --apply go with --add, --edit, --activate, --deactivate,"
-                . " --slurm-memory-on or --slurm-memory-off\n\n$notes" );
+if ( $edit_from !== null || $edit_set || $edit_set_template || $in_lists || $apply ) {
+    error_exit( "\n--from, --from-template, --set, --set-from-template, --in-lists and --apply go with --add, --edit,"
+                . " --activate, --deactivate, --slurm-memory-on or --slurm-memory-off\n\n$notes" );
 }
 
 ## --compare and --slurm-memory only read global_config.php, its template and Slurm, so they need no
 ## db_config file; the instance listing runs only with --list, --only-active or --db (ultrascan-tickets#1411).
 if ( $compare ) {
-    report_compare( $wwwpath );
+    report_compare( $wwwpath, $compare_only, $compare_settings );
 }
 if ( $slurm_memory ) {
     report_slurm_memory( $wwwpath );
@@ -527,11 +603,136 @@ function read_cluster_details( $file, &$why = null ) {
     return $vars[ 'cluster_details' ];
 }
 
-## --compare: this host's global_config.php entries against global_config.php.template's.
-function report_compare( $wwwpath ) {
+## The settings $file sets: each top-level "$name = ...;" of its own text but $cluster_details, by name
+## in the order the file sets them, with the value it reads as. Null with $why.
+function read_settings( $file, &$why = null ) {
+    $text = is_file( $file ) ? @file_get_contents( $file ) : false;
+    if ( $text === false ) {
+        $why = "$file could not be read";
+        return null;
+    }
+    $vars = config_vars( $file, $read_why );
+    if ( $vars === null ) {
+        $why = "$file could not be read: $read_why";
+        return null;
+    }
+    $settings = [];
+    foreach ( php_top_level_assignments( token_get_all( $text ) ) as $var => $at ) {
+        if ( $var !== 'cluster_details' && array_key_exists( $var, $vars ) ) {
+            $settings[ $var ] = $vars[ $var ];
+        }
+    }
+    $why = '';
+    return $settings;
+}
+
+## The names in a "name[,name...]" option value, each matching $pattern, or null when one doesn't. Pure.
+function name_list_option( $arg, $pattern ) {
+    $names = array_map( 'trim', explode( ',', (string) $arg ) );
+    foreach ( $names as $name ) {
+        if ( !preg_match( $pattern, $name ) ) {
+            return null;
+        }
+    }
+    return array_values( array_unique( $names ) );
+}
+
+## Whether a value still carries one of the template's placeholders (a TODO). Pure.
+function template_placeholder( $value ) {
+    if ( is_array( $value ) ) {
+        return count( array_filter( $value, 'template_placeholder' ) ) > 0;
+    }
+    return is_string( $value ) && preg_match( '/\bTODO\b/', $value ) === 1;
+}
+
+## The index of the ';' that ends the statement whose '=' is at $eq, or null. Pure.
+function php_statement_end( array $tokens, $eq ) {
+    $depth = 0;
+    for ( $i = $eq + 1, $count = count( $tokens ); $i < $count; $i++ ) {
+        $t = php_token_text( $tokens[ $i ] );
+        if ( in_array( $t, [ '[', '(', '{', '${' ], true ) ) {
+            $depth++;
+        } elseif ( in_array( $t, [ ']', ')', '}' ], true ) ) {
+            $depth--;
+        } elseif ( $depth === 0 && $t === ';' ) {
+            return $i;
+        } elseif ( $depth === 0 && is_array( $tokens[ $i ] ) && $tokens[ $i ][ 0 ] === T_CLOSE_TAG ) {
+            return null;
+        }
+    }
+    return null;
+}
+
+## Each variable's last top-level "$name = ...;" (not in a block, a function or brackets, and not
+## "$name[...] = "): name => [ 'var' => its token, 'eq' => its '=', 'end' => its ';' ], in the order the
+## names are first set. Pure.
+function php_top_level_assignments( array $tokens ) {
+    $found = [];
+    $depth = 0;
+    for ( $i = 0, $count = count( $tokens ); $i < $count; $i++ ) {
+        $t = php_token_text( $tokens[ $i ] );
+        if ( in_array( $t, [ '[', '(', '{', '${' ], true ) ) {
+            $depth++;
+            continue;
+        }
+        if ( in_array( $t, [ ']', ')', '}' ], true ) ) {
+            $depth--;
+            continue;
+        }
+        if ( $depth !== 0 || !is_array( $tokens[ $i ] ) || $tokens[ $i ][ 0 ] !== T_VARIABLE ) {
+            continue;
+        }
+        $eq = php_token_skip( $tokens, $i );
+        if ( $eq >= $count || php_token_text( $tokens[ $eq ] ) !== '=' ) {
+            continue;
+        }
+        $end = php_statement_end( $tokens, $eq );
+        if ( $end === null ) {
+            continue;
+        }
+        $found[ substr( $t, 1 ) ] = [ 'var' => $i, 'eq' => $eq, 'end' => $end ];
+        $i = $end;
+    }
+    return $found;
+}
+
+## $text with setting $var set to $value: its last top-level "$var = ...;" changed where it stands, or,
+## when the file sets none, "$var = value;" added on a line of its own before "$cluster_details =" (at
+## the end when there is none). Null with $why. Pure.
+function setting_set_text( $text, $var, $value, &$why = null ) {
+    $tokens = token_get_all( $text );
+    $set    = php_top_level_assignments( $tokens );
+    $why    = '';
+    if ( isset( $set[ $var ] ) ) {
+        return php_tokens_edited( $tokens, [ [ $set[ $var ][ 'eq' ] + 1, $set[ $var ][ 'end' ] - 1, ' ' . php_value_text( $value ) ] ] );
+    }
+    $line = "\$$var = " . php_value_text( $value ) . ';';
+    if ( isset( $set[ 'cluster_details' ] ) ) {
+        $at = $set[ 'cluster_details' ][ 'var' ];
+        return php_tokens_edited( $tokens, [ [ $at, $at - 1, "$line\n\n" . php_token_line_indent( $tokens, $at ) ] ] );
+    }
+    $last = php_token_skip( $tokens, count( $tokens ), -1 );
+    if ( $last >= 0 && is_array( $tokens[ $last ] ) && $tokens[ $last ][ 0 ] === T_CLOSE_TAG ) {
+        return php_tokens_edited( $tokens, [ [ $last, $last - 1, "$line\n" ] ] );
+    }
+    if ( !$tokens || !is_array( $tokens[ 0 ] ) || $tokens[ 0 ][ 0 ] !== T_OPEN_TAG ) {
+        $why = "it is not PHP code";
+        return null;
+    }
+    return rtrim( $text ) . "\n\n$line\n";
+}
+
+## --compare: this host's global_config.php against global_config.php.template: its cluster entries,
+## then its settings (the top-level variables other than $cluster_details). --cluster names the entries
+## and --setting the settings to compare, each value then in full; with neither, every entry is compared
+## and the settings are listed by name.
+function report_compare( $wwwpath, array $only = [], array $only_settings = [] ) {
+    global $self;
     $host_file = "$wwwpath/common/global_config.php";
     $tpl_file  = "$wwwpath/common/global_config.php.template";
-    headerline( "Cluster entries: global_config.php compared with global_config.php.template" );
+    $all  = !$only && !$only_settings;
+    $full = !$all;
+    headerline( "global_config.php compared with global_config.php.template" );
     echo "this host: $host_file\ntemplate:  $tpl_file\n";
     $host = read_cluster_details( $host_file, $why );
     if ( $host === null ) {
@@ -543,56 +744,124 @@ function report_compare( $wwwpath ) {
         echo "cannot compare: $why\n";
         return;
     }
-    ## 4.3.0's submission rules, with submission's own check of sbatch_directives, sharing and memory
-    ## as uslims_upgrade.php's step 8 uses it; a release before 4.3.0 submits by other rules.
-    $rules_430 = common_is_430( "$wwwpath/common", $common_version );
-    $jobsubmit_file = "$wwwpath/common/class/jobsubmit.php";
-    if ( $rules_430 && is_file( $jobsubmit_file ) ) {
-        require_once $jobsubmit_file;
-    }
-    $can_check_directives = $rules_430 && method_exists( 'jobsubmit', 'site_directive_error' );
 
-    ksort( $host );
-    $diff = cluster_template_diff( $host, $template );
-    foreach ( $host as $name => $entry ) {
-        $entry  = is_array( $entry ) ? $entry : [];
-        $active = !empty( $entry[ 'active' ] );
-        $pool   = isset( $entry[ 'clusters' ] ) && is_array( $entry[ 'clusters' ] );
-        $where  = $pool ? 'pool' : ( cluster_entry_is_local( $entry[ 'localhost' ] ?? false ) ? 'local' : 'remote' );
-        echo "\n$name (" . ( $active ? 'active' : 'inactive' ) . ", $where)\n";
-        if ( !isset( $diff[ 'entries' ][ $name ] ) ) {
-            echo "   not in the template\n";
-        } else {
-            $d = $diff[ 'entries' ][ $name ];
-            foreach ( $d[ 'differ' ] as $key => list( $mine, $theirs ) ) {
-                printf( "   %-20s this host %-40s template %s\n", $key, cluster_value_text( $mine, 40 ), cluster_value_text( $theirs ) );
-            }
-            if ( $d[ 'host_keys' ] ) {
-                echo "   keys only this host has: " . implode( ', ', $d[ 'host_keys' ] ) . "\n";
-            }
-            if ( $d[ 'template_keys' ] ) {
-                echo "   keys only the template has: " . implode( ', ', $d[ 'template_keys' ] ) . "\n";
-            }
-            if ( !$d[ 'differ' ] && !$d[ 'host_keys' ] && !$d[ 'template_keys' ] ) {
-                echo "   the same as the template\n";
+    if ( $all || $only ) {
+        ## 4.3.0's submission rules, with submission's own check of sbatch_directives, sharing and memory
+        ## as uslims_upgrade.php's step 8 uses it; a release before 4.3.0 submits by other rules.
+        $rules_430 = common_is_430( "$wwwpath/common", $common_version );
+        $jobsubmit_file = "$wwwpath/common/class/jobsubmit.php";
+        if ( $rules_430 && is_file( $jobsubmit_file ) ) {
+            require_once $jobsubmit_file;
+        }
+        $can_check_directives = $rules_430 && method_exists( 'jobsubmit', 'site_directive_error' );
+
+        ksort( $host );
+        $diff = cluster_template_diff( $host, $template );
+        foreach ( $only as $name ) {
+            if ( !array_key_exists( $name, $host ) ) {
+                echo "\n$name\n   " . ( array_key_exists( $name, $template )
+                    ? "only the template has it: php $self --add $name --from-template $name adds it"
+                    : "neither this host nor the template has it" ) . "\n";
             }
         }
-        if ( $active && !$pool && $rules_430 ) {
-            $error = $can_check_directives ? jobsubmit::site_directive_error( $name, $entry ) : '';
-            foreach ( cluster_entry_problems( $entry, $error ) as $problem ) {
-                echo "   problem: $problem\n";
+        foreach ( $host as $name => $entry ) {
+            if ( $only && !in_array( (string) $name, $only, true ) ) {
+                continue;
+            }
+            $entry  = is_array( $entry ) ? $entry : [];
+            $active = !empty( $entry[ 'active' ] );
+            $pool   = isset( $entry[ 'clusters' ] ) && is_array( $entry[ 'clusters' ] );
+            $where  = $pool ? 'pool' : ( cluster_entry_is_local( $entry[ 'localhost' ] ?? false ) ? 'local' : 'remote' );
+            echo "\n$name (" . ( $active ? 'active' : 'inactive' ) . ", $where)\n";
+            if ( !isset( $diff[ 'entries' ][ $name ] ) ) {
+                echo "   not in the template\n";
+            } else {
+                $d = $diff[ 'entries' ][ $name ];
+                foreach ( $d[ 'differ' ] as $key => list( $mine, $theirs ) ) {
+                    if ( $full ) {
+                        echo "   $key\n      this host  " . cluster_value_text( $mine, PHP_INT_MAX )
+                           . "\n      template   " . cluster_value_text( $theirs, PHP_INT_MAX ) . "\n";
+                    } else {
+                        printf( "   %-20s this host %-40s template %s\n", $key, cluster_value_text( $mine, 40 ), cluster_value_text( $theirs ) );
+                    }
+                }
+                if ( $d[ 'host_keys' ] ) {
+                    echo "   keys only this host has: " . implode( ', ', $d[ 'host_keys' ] ) . "\n";
+                }
+                if ( $d[ 'template_keys' ] && $full ) {
+                    foreach ( $d[ 'template_keys' ] as $key ) {
+                        echo "   $key\n      this host  (none)\n      template   "
+                           . cluster_value_text( $template[ $name ][ $key ], PHP_INT_MAX ) . "\n";
+                    }
+                } elseif ( $d[ 'template_keys' ] ) {
+                    echo "   keys only the template has: " . implode( ', ', $d[ 'template_keys' ] ) . "\n";
+                }
+                if ( !$d[ 'differ' ] && !$d[ 'host_keys' ] && !$d[ 'template_keys' ] ) {
+                    echo "   the same as the template\n";
+                } elseif ( $full && ( $d[ 'differ' ] || $d[ 'template_keys' ] ) ) {
+                    echo "   to copy keys from the template: php $self --edit $name --set-from-template key[,key...]"
+                       . " (a diff; add --apply to make it)\n";
+                }
+            }
+            if ( $active && !$pool && $rules_430 ) {
+                $error = $can_check_directives ? jobsubmit::site_directive_error( $name, $entry ) : '';
+                foreach ( cluster_entry_problems( $entry, $error ) as $problem ) {
+                    echo "   problem: $problem\n";
+                }
             }
         }
+        if ( $all && $diff[ 'template_only' ] ) {
+            echo "\nentries only the template has: " . implode( ', ', $diff[ 'template_only' ] ) . "\n";
+        }
+        if ( !$rules_430 ) {
+            echo "\nnote: common is " . ( $common_version !== '' ? $common_version : "of unknown release (no VERSION file)" )
+               . ", so the active entries were not checked against 4.3.0's submission rules\n";
+        } elseif ( !$can_check_directives ) {
+            echo "\nnote: $jobsubmit_file has no site_directive_error(), so sbatch_directives, sharing and"
+               . " memory requests were not checked as submission checks them\n";
+        }
     }
-    if ( $diff[ 'template_only' ] ) {
-        echo "\nentries only the template has: " . implode( ', ', $diff[ 'template_only' ] ) . "\n";
-    }
-    if ( !$rules_430 ) {
-        echo "\nnote: common is " . ( $common_version !== '' ? $common_version : "of unknown release (no VERSION file)" )
-           . ", so the active entries were not checked against 4.3.0's submission rules\n";
-    } elseif ( !$can_check_directives ) {
-        echo "\nnote: $jobsubmit_file has no site_directive_error(), so sbatch_directives, sharing and"
-           . " memory requests were not checked as submission checks them\n";
+
+    if ( $all || $only_settings ) {
+        $mine   = read_settings( $host_file, $why );
+        $theirs = $mine === null ? null : read_settings( $tpl_file, $why );
+        echo "\nSettings (global_config.php's variables other than \$cluster_details)\n";
+        if ( $theirs === null ) {
+            echo "   cannot compare: $why\n";
+            return;
+        }
+        if ( $all ) {
+            $differ = array_keys( array_filter( array_intersect_key( $mine, $theirs ), function ( $value, $var ) use ( $theirs ) {
+                return config_canonical( $value ) !== config_canonical( $theirs[ $var ] );
+            }, ARRAY_FILTER_USE_BOTH ) );
+            $lists = [ 'that differ from the template' => $differ,
+                       'only the template has'         => array_keys( array_diff_key( $theirs, $mine ) ),
+                       'only this host has'            => array_keys( array_diff_key( $mine, $theirs ) ) ];
+            foreach ( $lists as $what => $vars ) {
+                if ( $vars ) {
+                    echo "   settings $what: \$" . implode( ', $', $vars ) . "\n";
+                }
+            }
+            if ( !$lists[ 'that differ from the template' ] && !$lists[ 'only the template has' ] ) {
+                echo "   every setting the template has is set here to its value\n";
+            } else {
+                echo "   --compare --setting name[,name...] shows their values; php $self --set-from-template"
+                   . " name[,name...] copies the template's (a diff; add --apply to make it)\n";
+            }
+            return;
+        }
+        foreach ( $only_settings as $var ) {
+            echo "   \$$var\n";
+            if ( !array_key_exists( $var, $mine ) && !array_key_exists( $var, $theirs ) ) {
+                echo "      neither this host nor the template sets it\n";
+            } elseif ( array_key_exists( $var, $mine ) && array_key_exists( $var, $theirs )
+                       && config_canonical( $mine[ $var ] ) === config_canonical( $theirs[ $var ] ) ) {
+                echo "      the same as the template: " . cluster_value_text( $mine[ $var ], PHP_INT_MAX ) . "\n";
+            } else {
+                echo "      this host  " . ( array_key_exists( $var, $mine ) ? cluster_value_text( $mine[ $var ], PHP_INT_MAX ) : '(not set)' )
+                   . "\n      template   " . ( array_key_exists( $var, $theirs ) ? cluster_value_text( $theirs[ $var ], PHP_INT_MAX ) : '(not set)' ) . "\n";
+            }
+        }
     }
 }
 
@@ -1141,11 +1410,15 @@ function planned_change( $file, $old, $new, array $expected, $var, $what ) {
     return [ 'file' => $file, 'old' => $old, 'new' => $new, 'expected' => $expected, 'var' => $var, 'what' => $what ];
 }
 
-## The changes --add, --edit, --activate or --deactivate make: global_config.php's, then (--in-lists) each
-## instance list's, with $active set to whether the entry is active after them. Exits with the reason
+## The changes --add, --edit, --activate, --deactivate or --set-from-template alone ('settings') make:
+## global_config.php's, then (--in-lists) each instance list's, with $active set to whether the entry is
+## active after them. $set_template: with --edit, the keys copied from the template's entry ($source, or
+## the one named $name); for 'settings', the settings copied from the template. Exits with the reason
 ## when one can't be made.
-function plan_cluster_edit( $wwwpath, $action, $name, $source, $from_template, array $set, $in_lists, &$active = null ) {
-    $gc_file = "$wwwpath/common/global_config.php";
+function plan_cluster_edit( $wwwpath, $action, $name, $source, $from_template, array $set, array $set_template,
+                            $in_lists, &$active = null ) {
+    $gc_file  = "$wwwpath/common/global_config.php";
+    $tpl_file = "$wwwpath/common/global_config.php.template";
     $gc_text = @file_get_contents( $gc_file );
     $gc_vars = $gc_text === false ? null : config_vars( $gc_file, $why );
     if ( $gc_vars === null || !is_array( $gc_vars[ 'cluster_details' ] ?? null ) ) {
@@ -1154,6 +1427,67 @@ function plan_cluster_edit( $wwwpath, $action, $name, $source, $from_template, a
     $clusters = $gc_vars[ 'cluster_details' ];
     $changes  = [];
     $expected = $gc_vars;
+
+    if ( $action === 'settings' ) {
+        $template = read_settings( $tpl_file, $why );
+        if ( $template === null ) {
+            error_exit( "cannot read the template's settings: $why; nothing was changed" );
+        }
+        if ( in_array( 'cluster_details', $set_template, true ) ) {
+            error_exit( "\$cluster_details is not a setting: copy an entry with --add name --from-template entry, or its"
+                        . " keys with --edit name --set-from-template key; nothing was changed" );
+        }
+        $missing = array_values( array_diff( $set_template, array_keys( $template ) ) );
+        if ( $missing ) {
+            error_exit( "$tpl_file sets no \$" . implode( ', $', $missing ) . "; nothing was changed" );
+        }
+        $new  = $gc_text;
+        $vars = [];
+        foreach ( $set_template as $var ) {
+            $value = $template[ $var ];
+            if ( array_key_exists( $var, $gc_vars ) && config_canonical( $gc_vars[ $var ] ) === config_canonical( $value ) ) {
+                echo "\$$var is already " . cluster_value_text( $value ) . ", as in the template\n";
+                continue;
+            }
+            if ( template_placeholder( $value ) ) {
+                echo "note: the template's \$$var is a placeholder (TODO); this host needs its own value\n";
+            }
+            $new = setting_set_text( $new, $var, $value, $why );
+            if ( $new === null ) {
+                error_exit( "cannot set \$$var in $gc_file: $why; nothing was changed" );
+            }
+            $expected[ $var ] = $value;
+            $vars[] = "\$$var";
+        }
+        if ( $vars ) {
+            $changes[] = planned_change( $gc_file, $gc_text, $new, $expected, 'cluster_details',
+                                         "set " . implode( ', ', $vars ) . " to the template's value" );
+        }
+        $active = false;
+        return $changes;
+    }
+    if ( $action === 'edit' && $set_template ) {
+        $tpl_name = $source !== '' ? $source : $name;
+        $template = read_cluster_details( $tpl_file, $why );
+        if ( $template === null ) {
+            error_exit( "cannot read the template's cluster entries: $why; nothing was changed" );
+        }
+        if ( !is_array( $template[ $tpl_name ] ?? null ) ) {
+            error_exit( "$tpl_file has no '$tpl_name' entry" . ( $source === '' ? "; name the template entry to copy"
+                        . " from with --from-template entry" : '' ) . "; nothing was changed" );
+        }
+        $missing = array_values( array_diff( $set_template, array_keys( $template[ $tpl_name ] ) ) );
+        if ( $missing ) {
+            error_exit( "the template's '$tpl_name' entry has no " . implode( ', ', $missing ) . "; nothing was changed" );
+        }
+        foreach ( $set_template as $key ) {
+            $set[ $key ] = $template[ $tpl_name ][ $key ];
+            if ( template_placeholder( $set[ $key ] ) ) {
+                echo "note: the template's $key in '$tpl_name' is a placeholder (TODO); set the cluster's own"
+                   . " value with --set $key=...\n";
+            }
+        }
+    }
 
     if ( $action === 'add' ) {
         if ( array_key_exists( $name, $clusters ) ) {
@@ -1197,8 +1531,11 @@ function plan_cluster_edit( $wwwpath, $action, $name, $source, $from_template, a
             $keys[] = $key;
         }
         if ( $keys ) {
+            $copied = array_values( array_intersect( $keys, $set_template ) );
             $changes[] = planned_change( $gc_file, $gc_text, $new, $expected, 'cluster_details',
-                                         "set " . implode( ', ', $keys ) . " in '$name'" );
+                                         "set " . implode( ', ', $keys ) . " in '$name'"
+                                         . ( $copied ? " (" . implode( ', ', $copied ) . " from the template's '"
+                                                       . ( $source !== '' ? $source : $name ) . "')" : '' ) );
         }
         $active = !empty( $expected[ 'cluster_details' ][ $name ][ 'active' ] );
     } else {
@@ -1275,13 +1612,14 @@ function planned_change_diff( array $change ) {
     return implode( "\n", array_slice( explode( "\n", $out ), 2 ) );
 }
 
-## --add, --activate, --deactivate: show the changes, and with --apply make them, each file backed up
-## first and read back after. Exits.
-function run_cluster_edit( $wwwpath, $us3lims, $action, $name, $source, $from_template, array $set, $in_lists, $apply, $argv ) {
-    if ( !preg_match( '/^[A-Za-z0-9._-]+$/', $name ) ) {
+## --add, --edit, --activate, --deactivate, --set-from-template: show the changes, and with --apply make
+## them, each file backed up first and read back after. Exits.
+function run_cluster_edit( $wwwpath, $us3lims, $action, $name, $source, $from_template, array $set, array $set_template,
+                           $in_lists, $apply, $argv ) {
+    if ( $action !== 'settings' && !preg_match( '/^[A-Za-z0-9._-]+$/', $name ) ) {
         error_exit( "'$name' is not a cluster name: use letters, digits, '.', '_' and '-' only" );
     }
-    $changes = plan_cluster_edit( $wwwpath, $action, $name, $source, $from_template, $set, $in_lists, $active );
+    $changes = plan_cluster_edit( $wwwpath, $action, $name, $source, $from_template, $set, $set_template, $in_lists, $active );
     foreach ( $changes as $change ) {
         $problem = config_text_problem( $change[ 'new' ], $change[ 'expected' ], $change[ 'var' ], $change[ 'file' ] );
         if ( $problem !== '' ) {

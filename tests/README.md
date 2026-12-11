@@ -62,7 +62,7 @@ Runs as root in the same images. It takes `git_cmd()`, `git_update()`, `give_bac
 - a checkout reached through a symlink (`/opt/ultrascan3` -> `/home/<someone>/ultrascan3`) behaves like a real one: it's trusted by its real path, so a status as root works on git 2.43; an update leaves nothing root-owned; and the hand-back and `own_checkout_cmd()` (the `chown -R` the updates do) change the checkout, not only the link;
 - no git call in a checkout in `uslims_git_info.php` goes around `git_cmd()`.
 
-## clusters_test.sh (ultrascan-tickets#1411)
+## clusters_test.sh (ultrascan-tickets#1411, #1418)
 
 Runs as root in the same images. It runs `uslims_clusters.php --compare` and `--slurm-memory` on a fixture document root (a `global_config.php`, its template, common's `VERSION` and a stand-in for `jobsubmit::site_directive_error()`), with no `db_config.php`. A stand-in `scontrol` prints `fixtures/slurm/{off,on}-*.txt`. These were cut from a Slurm 26.05.5 host before and after us3lims-roles' `upgrade-lims-slurm` turned its memory limits on (`RealMemory` 15809, `DefMemPerCPU` 988). The tests check that:
 
@@ -74,11 +74,12 @@ Runs as root in the same images. It runs `uslims_clusters.php --compare` and `--
 - with stand-in `slurmd -C`, `mariadbd --verbose --help` and `ps`, the recommendation is memory minus MariaDB's buffers and 1 GB minus the headroom: `RealMemory` 15921 MB, `DefMemPerCPU` 995 MB. `recommended_slurm_memory()` also covers a large host, no MariaDB, a MariaDB holding more than its buffers, and a host too small for any;
 - with no `scontrol`, it says so and still lists the local entries;
 - `--compare` alone prints no instance listing, while `--compare --list` goes on to it;
+- `--compare` lists by name the settings that differ, and those only one side sets, and says how to see their values. `--compare --cluster` compares only the entries named (repeatable, or `a,b`), each value in full, the template's for a key this host lacks, with the command that copies keys; it names an entry only the template has, with the command that adds it, and one neither has. `--compare --setting` shows the settings named, both values in full or "(not set)"; `--cluster` without `--compare` is refused;
 - `slurm_mem_mb()`, `slurm_records()`, `slurm_config_values()` and `mariadb_help_values()` read Slurm's sizes, `-o` records, `show config` lines and MariaDB's settings.
 
-## clusters_edit_test.sh (ultrascan-tickets#1411)
+## clusters_edit_test.sh (ultrascan-tickets#1411, #1418)
 
-Runs as root in the same images. It runs `uslims_clusters.php --add`, `--activate` and `--deactivate` on a fixture document root: a `global_config.php` with a `$subport` reference and a later line that sets one entry, and a `uslims3_newlims` list with double-quoted keys. The tests check that:
+Runs as root in the same images. It runs `uslims_clusters.php --add`, `--edit`, `--activate`, `--deactivate` and `--set-from-template` on a fixture document root: a `global_config.php` with a `$subport` reference and a later line that sets one entry, and a `uslims3_newlims` list with double-quoted keys. The tests check that:
 
 - a dry run shows the change as a diff, changes nothing and makes no backup directory;
 - `--add --from` copies the source entry's own text (`$subport` included), placed right after it. `--set` changes a key in place, or adds it on a line of its own, lined up with the others;
@@ -92,7 +93,10 @@ Runs as root in the same images. It runs `uslims_clusters.php --add`, `--activat
 - an edit that a later line would undo is refused, with that line named, and nothing is changed;
 - a `global_config.php` with a setting made from `__DIR__` (`$site_data_dir = __DIR__ . "/data"`) takes an `--edit`, dry run and `--apply`, also through a symlinked document root and a relative one (`--wwwpath ../www`): the result is checked in the file's own directory, compared resolved, so the setting reads as in the file, and no check file is left there;
 - run as an account that can't write the file's directory, it is refused at that check; one that may write the directory but not the file is refused at the write; either way before anything is written;
-- `php_value_text()`, `cluster_set_option()`, `php_string_value()` and `php_key_like()` give the expected results.
+- `--edit name --set-from-template a,b` shows the template entry's values as a diff, changing a key where it stands and adding one the entry lacks; `--apply` writes them, nothing else changes, and the log says they came from the template. A key already the template's is said so. `--from-template entry` takes the keys from another template entry, and a value with the template's `TODO` is noted;
+- `--set-from-template` is refused, changing nothing, for an entry the template lacks (it says to name one with `--from-template`), a key the template entry lacks, a key also given by `--set`, with `--activate`, with `--from`, and an empty name in the list; `--edit --from-template` with `--set` alone is refused too;
+- `--set-from-template name,name` without `--edit` changes a setting's last top-level assignment where it stands (one in `uslims_upgrade.php`'s block included, leaving an earlier one alone) and adds one the file lacks before `$cluster_details`; dry run and `--apply`, with owner, mode and backup as for an entry. A setting already the template's is said so, an array setting is copied, a `TODO` value is noted, and no `cluster_status.php` runs. `$cluster_details`, a setting the template lacks, and settings with `--set` or `--compare` are refused;
+- `php_value_text()`, `cluster_set_option()`, `php_string_value()` and `php_key_like()` give the expected results. So do `name_list_option()` (`a,b` lists), `php_top_level_assignments()` (only top-level `$name = ...;`), `setting_set_text()` (in place, before `$cluster_details`, before `?>` or at the end) and `template_placeholder()`.
 
 ## clusters_slurm_test.sh (ultrascan-tickets#1411)
 
