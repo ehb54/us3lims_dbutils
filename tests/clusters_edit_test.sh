@@ -189,6 +189,18 @@ tool --edit us3iab-node0 --set maxproc=12 --apply
 [ "$(rc)" = 0 ] && [ "$(php -r 'include $argv[1]; echo $cluster_details["us3iab-node0"]["maxproc"], " ", $site_data_dir;' $gc)" = "12 $www/common/data" ] \
     && ok "--edit --apply sets maxproc, and \$site_data_dir still reads as the file's directory" || { bad "--edit --apply with a __DIR__ setting: exit $(rc)"; cat $work/out; }
 [ -z "$(ls -A $www/common | grep -v -e '^global_config.php$' -e '^global_config.php.template$')" ] && ok "... and leaves no check file next to global_config.php" || bad "left next to it: $(ls -A $www/common)"
+# The same edit through a symlinked document root and a relative one (review on #73)
+reset
+printf '$site_data_dir = __DIR__ . "/data";\n' >> $gc
+ln -sfn $www $work/www-link
+php /repo/uslims_clusters.php --wwwpath $work/www-link --edit us3iab-node0 --set maxproc=8 --apply > $work/out 2>&1; echo $? > $work/rc
+[ "$(rc)" = 0 ] && [ "$(php -r 'include $argv[1]; echo $cluster_details["us3iab-node0"]["maxproc"];' $gc)" = 8 ] \
+    && ok "--edit --apply through a symlinked document root" || { bad "through a symlinked document root: exit $(rc)"; cat $work/out; }
+( cd $work/run && php /repo/uslims_clusters.php --wwwpath ../www --edit us3iab-node0 --set maxproc=6 --apply ) > $work/out 2>&1; echo $? > $work/rc
+[ "$(rc)" = 0 ] && [ "$(php -r 'include $argv[1]; echo $cluster_details["us3iab-node0"]["maxproc"];' $gc)" = 6 ] \
+    && ok "--edit --apply with a relative document root (--wwwpath ../www)" || { bad "with a relative document root: exit $(rc)"; cat $work/out; }
+[ -z "$(ls -A $www/common | grep -v -e '^global_config.php$' -e '^global_config.php.template$')" ] && ok "... and neither leaves a check file" || bad "left: $(ls -A $www/common)"
+rm -f $work/www-link
 reset
 tool --edit over --set active=false --apply
 has $work/out "27: \$cluster_details['over']['active'] = true;" "an --edit a later line would undo is refused, with the line named"

@@ -90,7 +90,7 @@ Runs as root in the same images. It runs `uslims_clusters.php --add`, `--activat
 - `--activate` and `--deactivate` change `active` only, and with `--in-lists` do the same in the instance list. An entry already in that state is left alone;
 - `--add --in-lists` copies the source's list entry in the list's own quotes, backs the list up too, and warns that the roles may replace the `uslims3_newlims` list;
 - an edit that a later line would undo is refused, with that line named, and nothing is changed;
-- a `global_config.php` with a setting made from `__DIR__` (`$site_data_dir = __DIR__ . "/data"`) takes an `--edit`, dry run and `--apply`: the result is checked in the file's own directory, so the setting reads as in the file, and no check file is left there;
+- a `global_config.php` with a setting made from `__DIR__` (`$site_data_dir = __DIR__ . "/data"`) takes an `--edit`, dry run and `--apply`, also through a symlinked document root and a relative one (`--wwwpath ../www`): the result is checked in the file's own directory, compared resolved, so the setting reads as in the file, and no check file is left there;
 - run as an account that can't write the file's directory, it is refused at that check; one that may write the directory but not the file is refused at the write; either way before anything is written;
 - `php_value_text()`, `cluster_set_option()`, `php_string_value()` and `php_key_like()` give the expected results.
 

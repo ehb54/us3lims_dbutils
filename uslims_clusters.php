@@ -1085,9 +1085,13 @@ function later_assignments( $text, $var, $name ) {
 ## reads it: it doesn't parse, can't be read, or reads otherwise. '' when it does. It is read from a
 ## file next to $file, so a setting made from __DIR__ ($site_data_dir = __DIR__ . "/data") reads as in
 ## the file itself; tempnam() makes it 0600, so the web server can't serve it while it is there.
+## tempnam() returns the resolved directory, and falls back to the system's temp directory when it can't
+## write the one given: the two are compared resolved, so a symlinked or relative document root passes
+## and a fallback doesn't.
 function config_text_problem( $text, array $expected, $var, $file ) {
-    $tmp = @tempnam( dirname( $file ), '.uslims_clusters-check-' );
-    if ( $tmp === false || dirname( $tmp ) !== dirname( $file ) || file_put_contents( $tmp, $text ) === false ) {
+    $dir = realpath( dirname( $file ) );
+    $tmp = $dir === false ? false : @tempnam( $dir, '.uslims_clusters-check-' );
+    if ( $tmp === false || realpath( dirname( $tmp ) ) !== $dir || file_put_contents( $tmp, $text ) === false ) {
         if ( $tmp !== false ) {
             @unlink( $tmp );
         }
