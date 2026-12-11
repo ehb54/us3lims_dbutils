@@ -4245,6 +4245,9 @@ if ( !$instance_configs ) {
             ## The sign-in table and the restricted web account the procedures' callers use
             run_instance_migrations( $conn, $cfg[ 'dbname' ], $required_version, $apply, $context,
                                       [ 'instance_web_account' ] );
+            ## The session token tables, the issuer and consumer accounts and the issuer's registration
+            run_instance_migrations( $conn, $cfg[ 'dbname' ], $required_version, $apply, $context,
+                                      [ 'instance_token_accounts' ] );
         }
 
         mysqli_close( $conn );
