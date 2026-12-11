@@ -46,28 +46,31 @@ Options
                         (its text: same keys, values and layout), placed after it
 --add name --from-template entry
                       : the same, copied from global_config.php.template's entry 'entry'
---edit name           : with --set or --set-from-template, change or add keys in global_config.php's
-                        existing entry 'name' (a key it has is changed where it stands; a new one
-                        goes on a line of its own)
+--edit name[,name...] : with --set or --set-from-template, change or add keys in global_config.php's
+                        existing entries (repeatable). A key an entry has is changed where it stands; a
+                        new one goes on a line of its own, its ',' leading or trailing as the entry's are
 --set key=value       : with --add or --edit, set key in the entry (repeatable). The value is read as
                         JSON when it is JSON (true, 1900, "a\\nb", ["#SBATCH --mem=4G"]), else as text
 --set-from-template key[,key...]
                       : with --edit, set each key to the value global_config.php.template's entry of
                         the same name has (repeatable):
                           --edit us3iab-node0 --set-from-template env_script_lines
---edit name --from-template entry
+                          --edit anvil,anvil-bigmem,expanse --set-from-template status_script
+--edit name[,name...] --from-template entry
                       : with --set-from-template, take the keys from the template's entry 'entry'
 --set-from-template name[,name...]
                       : without --edit, set each setting \$name to the template's value: where
                         global_config.php sets it, or, when it doesn't, on a line of its own before
                         \$cluster_details:
                           --set-from-template global_cluster_abandon_hours,global_sbatch_timeout_seconds
---activate name       : set 'active' => true in global_config.php's entry 'name'
---deactivate name     : set 'active' => false in it
---in-lists            : also add or turn on (--deactivate: turn off) 'name' in the instances'
+--activate name[,name...]
+                      : set 'active' => true in global_config.php's entries (repeatable)
+--deactivate name[,name...]
+                      : set 'active' => false in them
+--in-lists            : also add or turn on (--deactivate: turn off) the entries in the instances'
                         cluster_config.php lists, uslims3_newlims's among them
-                        After --add, --edit or --activate --apply leaves the entry active, gridctl's
-                        cluster_status.php runs as us3, so it gets its status row at once
+                        After --add, --edit or --activate --apply leaves an entry it changed active,
+                        gridctl's cluster_status.php runs as us3, once, so they get status rows at once
 --slurm-memory-on     : turn this host's Slurm memory limits on, as us3lims-roles' upgrade-lims-slurm
                         does: ProctrackType=proctrack/cgroup, TaskPlugin with task/cgroup,
                         SelectTypeParameters with _Memory, DefMemPerCPU and the node's RealMemory in
@@ -85,7 +88,10 @@ Options
 --in-lists the instance lists), show the change as a diff without --apply, check that the result parses
 and reads as intended (a later line that sets the entry is named rather than overridden), copy each
 file into ~us3/lims/etc/uslims_clusters-backup-<time>-pid<pid>/ before writing it, read it back after,
-and log what they did there. They are not part of uslims_upgrade.php.
+and log what they did there. Several entries (--edit a,b) are one change: one diff, one backup
+directory, one write of each file. If any entry can't be changed, or a file doesn't read back as
+intended, nothing is changed: a file already written is put back. They are not part of
+uslims_upgrade.php.
 
 --slurm-memory-on and --slurm-memory-off change a Slurm of one node whose controller runs here (one
 of several nodes needs us3lims-roles' upgrade-slurm-playbook.yml, which changes every node alike).
@@ -110,8 +116,8 @@ $onlyactive = false;
 $compare    = false;
 $slurm_memory = false;
 $listing    = false;   ## --list, --only-active or --db: the instance listing
-$edit_action = '';     ## add, activate or deactivate
-$edit_name  = '';
+$edit_action = '';     ## add, edit, activate or deactivate
+$edit_names = [];      ## --add: the new entry; --edit, --activate, --deactivate: the entries (a,b)
 $edit_from  = null;
 $edit_from_template = false;
 $edit_set   = [];
@@ -163,14 +169,28 @@ while( count( $u_argv ) && substr( $u_argv[ 0 ], 0, 1 ) == "-" ) {
         case "--edit":
         case "--activate":
         case "--deactivate": {
-            if ( $edit_action !== '' ) {
+            $action = substr( array_shift( $u_argv ), 2 );
+            if ( $edit_action !== '' && ( $edit_action !== $action || $action === 'add' ) ) {
                 error_exit( "\nOnly one of --add, --edit, --activate and --deactivate at a time\n\n$notes" );
             }
-            $edit_action = substr( array_shift( $u_argv ), 2 );
-            $edit_name   = (string) array_shift( $u_argv );
-            if ( $edit_name === '' ) {
-                error_exit( "\nOption --$edit_action requires a cluster name\n\n$notes" );
+            $edit_action = $action;
+            $arg = (string) array_shift( $u_argv );
+            if ( $arg === '' ) {
+                error_exit( "\nOption --$action requires a cluster name\n\n$notes" );
             }
+            if ( $action === 'add' ) {
+                if ( strpos( $arg, ',' ) !== false ) {
+                    error_exit( "\n--add takes one new entry's name; add each with its own --add\n\n$notes" );
+                }
+                $edit_names = [ $arg ];
+                break;
+            }
+            ## --edit, --activate and --deactivate take name,name,... (repeatable): one run, one change.
+            $names = array_map( 'trim', explode( ',', $arg ) );
+            if ( in_array( '', $names, true ) ) {
+                error_exit( "\nOption --$action requires a cluster name or name,name,... ('$arg' has an empty name)\n\n$notes" );
+            }
+            $edit_names = array_values( array_unique( array_merge( $edit_names, $names ) ) );
             break;
         }
         case "--from":
@@ -300,7 +320,7 @@ if ( $edit_set_template && $edit_action === '' ) {
     if ( $compare || $slurm_memory || $listing || $edit_from !== null || $edit_set || $in_lists ) {
         error_exit( "\n--set-from-template without --edit copies settings, and goes with --apply only\n\n$notes" );
     }
-    run_cluster_edit( $wwwpath, $us3lims, 'settings', '', '', false, [], $edit_set_template, false, $apply, $argv );
+    run_cluster_edit( $wwwpath, $us3lims, 'settings', [], '', false, [], $edit_set_template, false, $apply, $argv );
 }
 
 ## --add, --edit, --activate, --deactivate: on their own, with what they need.
@@ -337,7 +357,7 @@ if ( $edit_action !== '' ) {
     if ( $edit_action === 'edit' && $in_lists ) {
         error_exit( "\n--in-lists goes with --add, --activate and --deactivate: the lists hold only whether a cluster is on\n\n$notes" );
     }
-    run_cluster_edit( $wwwpath, $us3lims, $edit_action, $edit_name, (string) $edit_from, $edit_from_template,
+    run_cluster_edit( $wwwpath, $us3lims, $edit_action, $edit_names, (string) $edit_from, $edit_from_template,
                       $edit_set, $edit_set_template, $in_lists, $apply, $argv );
 }
 if ( $edit_from !== null || $edit_set || $edit_set_template || $in_lists || $apply ) {
@@ -1084,8 +1104,9 @@ function php_string_value( $literal ) {
 }
 
 ## The entries with a quoted key of the array literal opened at $open:
-## [ 'close' => index, 'entries' => [ key => [ 'key' => index, 'value' => index, 'end' => index ] ] ],
-## 'value' and 'end' being the first and last token of the value; or null. Pure.
+## [ 'close' => index, 'entries' => [ key => [ 'key' => index, 'value' => index, 'end' => index, 'comma' => index ] ] ],
+## 'value' and 'end' being the first and last token of the value, 'comma' the ',' after it (null when
+## none follows); or null. Pure.
 function php_array_entries( array $tokens, $open ) {
     $close = php_token_closing( $tokens, $open );
     if ( $close === null ) {
@@ -1126,7 +1147,8 @@ function php_array_entries( array $tokens, $open ) {
                 $end = $k;
             }
         }
-        $entries[ php_string_value( $tokens[ $i ][ 1 ] ) ] = [ 'key' => $i, 'value' => $value, 'end' => $end ];
+        $entries[ php_string_value( $tokens[ $i ][ 1 ] ) ] = [ 'key' => $i, 'value' => $value, 'end' => $end,
+                                                               'comma' => $k < $close ? $k : null ];
         $i = $k - 1;
     }
     return [ 'close' => $close, 'entries' => $entries ];
@@ -1211,9 +1233,89 @@ function php_key_like( $key, $like ) {
                                                   : var_export( (string) $key, true );
 }
 
+## How the elements of the array literal opened at $open ($array: its php_array_entries()) are
+## separated, from the commas after them: 'leading' (each line after the first starts with ",", as
+## gridctl and the template write them), 'trailing' (each line ends with ",", as var_export() does) or
+## 'inline' (on one line). The most common wins, 'leading' then 'trailing' on a tie; with no comma, an
+## array on one line is 'inline' and one on several 'leading'. Pure.
+function php_array_comma_style( array $tokens, $open, array $array ) {
+    $votes = [ 'leading' => 0, 'trailing' => 0, 'inline' => 0 ];
+    foreach ( $array[ 'entries' ] as $e ) {
+        if ( $e[ 'comma' ] === null ) {
+            continue;
+        }
+        $next = php_token_skip( $tokens, $e[ 'comma' ] );
+        if ( strpos( php_tokens_text( $tokens, $e[ 'end' ] + 1, $e[ 'comma' ] - 1 ), "\n" ) !== false ) {
+            $votes[ 'leading' ]++;
+        } elseif ( strpos( php_tokens_text( $tokens, $e[ 'comma' ] + 1, $next - 1 ), "\n" ) !== false ) {
+            $votes[ 'trailing' ]++;
+        } else {
+            $votes[ 'inline' ]++;
+        }
+    }
+    if ( max( $votes ) === 0 ) {
+        return strpos( php_tokens_text( $tokens, $open, $array[ 'close' ] ), "\n" ) === false ? 'inline' : 'leading';
+    }
+    return array_search( max( $votes ), $votes, true );
+}
+
+## Where a new line goes after token $i: [ the index to insert before, whether the text starts with the
+## line break ]. Right after $i, or past a comment on $i's line. Before PHP 8 a '//' or '#' comment's
+## token holds the line break itself, so the text then goes after it and ends with one instead. Pure.
+function php_line_end_insert( array $tokens, $i ) {
+    $at = $i + 1;
+    for ( $k = $i + 1, $count = count( $tokens ); $k < $count && php_token_blank( $tokens[ $k ] ); $k++ ) {
+        $t = php_token_text( $tokens[ $k ] );
+        if ( $tokens[ $k ][ 0 ] === T_WHITESPACE ) {
+            if ( strpos( $t, "\n" ) !== false ) {
+                break;
+            }
+            continue;
+        }
+        if ( substr( $t, -1 ) === "\n" && strpos( substr( $t, 0, -1 ), "\n" ) === false ) {
+            return [ $k + 1, false ];
+        }
+        if ( strpos( $t, "\n" ) !== false ) {
+            break;
+        }
+        $at = $k + 1;
+    }
+    return [ $at, true ];
+}
+
+## Edits that add $text, an element ("'key' => value"), to the array literal opened at $open ($array:
+## its php_array_entries(), with at least one entry), after its entry $prev (the last when null), in
+## the array's comma style $style (php_array_comma_style() when null): on a line of its own, indented as
+## $prev, starting with ',' (leading) or ending with one when $prev's does (trailing, which gives $prev
+## a ',' when it has none); or ", 'key' => value" after $prev on its line (inline). Pure.
+function php_array_element_edits( array $tokens, $open, array $array, $text, $prev = null, $style = null ) {
+    $style = $style ?? php_array_comma_style( $tokens, $open, $array );
+    $p     = $prev ?? end( $array[ 'entries' ] );
+    $comma = $p[ 'comma' ];
+    if ( $style === 'inline' ) {
+        return $comma === null ? [ [ $p[ 'end' ] + 1, $p[ 'end' ], ", $text" ] ] : [ [ $comma + 1, $comma, " $text," ] ];
+    }
+    $indent = php_token_line_indent( $tokens, $p[ 'key' ] );
+    $edits  = [];
+    if ( $style === 'leading' ) {
+        ## A ',' on $prev's own line (one ending the array) then follows the new element.
+        list( $at, $nl ) = $comma !== null && strpos( php_tokens_text( $tokens, $p[ 'end' ] + 1, $comma ), "\n" ) === false
+                         ? [ $p[ 'end' ] + 1, true ] : php_line_end_insert( $tokens, $p[ 'end' ] );
+        $line = "$indent,$text";
+    } else {
+        if ( $comma === null ) {
+            $edits[] = [ $p[ 'end' ] + 1, $p[ 'end' ], ',' ];
+        }
+        list( $at, $nl ) = php_line_end_insert( $tokens, $comma ?? $p[ 'end' ] );
+        $line = $indent . $text . ( $comma === null ? '' : ',' );
+    }
+    $edits[] = [ $at, $at - 1, $nl ? "\n$line" : "$line\n" ];
+    return $edits;
+}
+
 ## Edits that make key $key of the array opened at $open hold the PHP text $value_text: its value
-## replaced, or "'key' => value" added on a line of its own after the last element, lined up with it.
-## Pure.
+## replaced, or "'key' => value" added on a line of its own after the last element, lined up with it and
+## in the array's own comma style (php_array_element_edits()). Pure.
 function php_array_set_edits( array $tokens, $open, $key, $value_text ) {
     $array = php_array_entries( $tokens, $open );
     if ( isset( $array[ 'entries' ][ $key ] ) ) {
@@ -1224,11 +1326,15 @@ function php_array_set_edits( array $tokens, $open, $key, $value_text ) {
         return [ [ $open + 1, $open, ' ' . php_value_text( $key ) . ' => ' . $value_text . ' ' ] ];
     }
     $last  = end( $array[ 'entries' ] );
+    $name  = php_key_like( $key, php_token_text( $tokens[ $last[ 'key' ] ] ) );
+    $style = php_array_comma_style( $tokens, $open, $array );
+    if ( $style === 'inline' ) {
+        return php_array_element_edits( $tokens, $open, $array, "$name => $value_text", null, $style );
+    }
     $arrow = php_token_skip( $tokens, $last[ 'key' ] );
     $width = strlen( php_tokens_text( $tokens, $last[ 'key' ], $arrow - 1 ) );
-    $name  = php_key_like( $key, php_token_text( $tokens[ $last[ 'key' ] ] ) );
-    return [ [ $last[ 'end' ] + 1, $last[ 'end' ], "\n" . php_token_line_indent( $tokens, $last[ 'key' ] ) . ','
-               . $name . str_repeat( ' ', max( 1, $width - strlen( $name ) ) ) . '=> ' . $value_text ] ];
+    return php_array_element_edits( $tokens, $open, $array, $name . str_repeat( ' ', max( 1, $width - strlen( $name ) ) )
+                                    . '=> ' . $value_text, null, $style );
 }
 
 ## Entry $source's text in $text's $var array, as "'name' => value", renamed to $name and with $set's
@@ -1266,7 +1372,8 @@ function array_entry_copy( $text, $var, $source, $name, array $set, &$why = null
 }
 
 ## $text with $entry_text ("'name' => value") added to its $var array: after entry $after when it has
-## one, else after the last entry, on a line of its own like theirs. Null with $why. Pure.
+## one, else after the last entry, on a line of its own like theirs, in the array's comma style. Null
+## with $why. Pure.
 function array_entry_added( $text, $var, $entry_text, $after = null, &$why = null ) {
     $tokens = token_get_all( $text );
     $open   = php_assigned_array( $tokens, $var );
@@ -1275,13 +1382,12 @@ function array_entry_added( $text, $var, $entry_text, $after = null, &$why = nul
         return null;
     }
     $array = php_array_entries( $tokens, $open );
-    $prev  = $after !== null && isset( $array[ 'entries' ][ $after ] ) ? $array[ 'entries' ][ $after ] : end( $array[ 'entries' ] );
     $why   = '';
-    if ( $prev === false ) {
+    if ( !$array[ 'entries' ] ) {
         return php_tokens_edited( $tokens, [ [ $open + 1, $open, "\n" . $entry_text . "\n" ] ] );
     }
-    return php_tokens_edited( $tokens, [ [ $prev[ 'end' ] + 1, $prev[ 'end' ],
-                                           "\n" . php_token_line_indent( $tokens, $prev[ 'key' ] ) . ',' . $entry_text ] ] );
+    $prev = $after !== null && isset( $array[ 'entries' ][ $after ] ) ? $array[ 'entries' ][ $after ] : null;
+    return php_tokens_edited( $tokens, php_array_element_edits( $tokens, $open, $array, $entry_text, $prev ) );
 }
 
 ## $text with key $key of entry $name in its $var array set to $value. Null with $why. Pure.
@@ -1410,12 +1516,52 @@ function planned_change( $file, $old, $new, array $expected, $var, $what ) {
     return [ 'file' => $file, 'old' => $old, 'new' => $new, 'expected' => $expected, 'var' => $var, 'what' => $what ];
 }
 
+## The names, quoted and joined, for a message: 'a', 'b'. Pure.
+function quoted_names( array $names ) {
+    return implode( ', ', array_map( function ( $n ) { return "'$n'"; }, $names ) );
+}
+
+## What an --edit of several entries sets, for the diff's heading and the log: $parts, each
+## [ 'name', 'keys' (set), 'copied' (of them, from the template) ], grouped by the keys they set:
+## "set a, b in 'x', 'y' (a, b from the template's entries of the same names)". Pure.
+function edit_change_what( array $parts, $source ) {
+    $groups = [];
+    foreach ( $parts as $part ) {
+        $groups[ json_encode( [ $part[ 'keys' ], $part[ 'copied' ] ] ) ][] = $part;
+    }
+    $what = [];
+    foreach ( $groups as $group ) {
+        $names = array_column( $group, 'name' );
+        $from  = $source !== '' ? "'$source'" : ( count( $names ) > 1 ? 'entries of the same names' : quoted_names( $names ) );
+        $what[] = "set " . implode( ', ', $group[ 0 ][ 'keys' ] ) . " in " . quoted_names( $names )
+                . ( $group[ 0 ][ 'copied' ] ? " (" . implode( ', ', $group[ 0 ][ 'copied' ] ) . " from the template's $from)" : '' );
+    }
+    return implode( '; ', $what );
+}
+
+## What an instance list's change does, for the diff's heading and the log: $done, [ verb, name ] pairs
+## ('activate', 'deactivate', 'list as active', 'list as inactive'), grouped by verb. Pure.
+function list_change_what( array $done ) {
+    $by = [];
+    foreach ( $done as $d ) {
+        $by[ $d[ 0 ] ][] = $d[ 1 ];
+    }
+    $what = [];
+    foreach ( $by as $verb => $names ) {
+        $what[] = substr( $verb, 0, 5 ) === 'list '
+                ? 'list ' . quoted_names( $names ) . substr( $verb, 4 ) : "$verb " . quoted_names( $names );
+    }
+    return implode( '; ', $what );
+}
+
 ## The changes --add, --edit, --activate, --deactivate or --set-from-template alone ('settings') make:
-## global_config.php's, then (--in-lists) each instance list's, with $active set to whether the entry is
-## active after them. $set_template: with --edit, the keys copied from the template's entry ($source, or
-## the one named $name); for 'settings', the settings copied from the template. Exits with the reason
-## when one can't be made.
-function plan_cluster_edit( $wwwpath, $action, $name, $source, $from_template, array $set, array $set_template,
+## global_config.php's, then (--in-lists) each instance list's, one change per file however many entries
+## it touches, with $active set to the entries they change that are active after them. $names: the
+## entries to edit, activate or deactivate (--add: the one new entry). $set_template: with --edit, the
+## keys copied from the template's entry ($source, or the one of each entry's own name); for 'settings',
+## the settings copied from the template. When any one change can't be made it exits with the reason,
+## and nothing is changed.
+function plan_cluster_edit( $wwwpath, $action, array $names, $source, $from_template, array $set, array $set_template,
                             $in_lists, &$active = null ) {
     $gc_file  = "$wwwpath/common/global_config.php";
     $tpl_file = "$wwwpath/common/global_config.php.template";
@@ -1427,6 +1573,7 @@ function plan_cluster_edit( $wwwpath, $action, $name, $source, $from_template, a
     $clusters = $gc_vars[ 'cluster_details' ];
     $changes  = [];
     $expected = $gc_vars;
+    $active   = [];
 
     if ( $action === 'settings' ) {
         $template = read_settings( $tpl_file, $why );
@@ -1463,33 +1610,52 @@ function plan_cluster_edit( $wwwpath, $action, $name, $source, $from_template, a
             $changes[] = planned_change( $gc_file, $gc_text, $new, $expected, 'cluster_details',
                                          "set " . implode( ', ', $vars ) . " to the template's value" );
         }
-        $active = false;
         return $changes;
     }
+
+    if ( $action !== 'add' ) {
+        $missing = array_values( array_filter( $names, function ( $n ) use ( $clusters ) { return !is_array( $clusters[ $n ] ?? null ); } ) );
+        if ( $missing ) {
+            error_exit( "global_config.php has no " . quoted_names( $missing ) . ( count( $missing ) > 1 ? ' entries' : ' entry' )
+                        . "; nothing was changed" );
+        }
+    }
+    ## --edit: the keys each entry gets, --set's and the template's (from its entry of the same name, or $source).
+    $sets = array_fill_keys( $names, $set );
     if ( $action === 'edit' && $set_template ) {
-        $tpl_name = $source !== '' ? $source : $name;
         $template = read_cluster_details( $tpl_file, $why );
         if ( $template === null ) {
             error_exit( "cannot read the template's cluster entries: $why; nothing was changed" );
         }
-        if ( !is_array( $template[ $tpl_name ] ?? null ) ) {
-            error_exit( "$tpl_file has no '$tpl_name' entry" . ( $source === '' ? "; name the template entry to copy"
-                        . " from with --from-template entry" : '' ) . "; nothing was changed" );
+        foreach ( $names as $name ) {
+            $tpl_name = $source !== '' ? $source : $name;
+            if ( !is_array( $template[ $tpl_name ] ?? null ) ) {
+                error_exit( "$tpl_file has no '$tpl_name' entry" . ( $source !== '' ? ''
+                            : ( count( $names ) > 1 ? "; edit '$name' on its own, naming the template entry to copy from with"
+                                                      . " --from-template entry" : "; name the template entry to copy from with"
+                                                      . " --from-template entry" ) ) . "; nothing was changed" );
+            }
+            $missing = array_values( array_diff( $set_template, array_keys( $template[ $tpl_name ] ) ) );
+            if ( $missing ) {
+                error_exit( "the template's '$tpl_name' entry has no " . implode( ', ', $missing ) . "; nothing was changed" );
+            }
         }
-        $missing = array_values( array_diff( $set_template, array_keys( $template[ $tpl_name ] ) ) );
-        if ( $missing ) {
-            error_exit( "the template's '$tpl_name' entry has no " . implode( ', ', $missing ) . "; nothing was changed" );
-        }
-        foreach ( $set_template as $key ) {
-            $set[ $key ] = $template[ $tpl_name ][ $key ];
-            if ( template_placeholder( $set[ $key ] ) ) {
-                echo "note: the template's $key in '$tpl_name' is a placeholder (TODO); set the cluster's own"
-                   . " value with --set $key=...\n";
+        $noted = [];
+        foreach ( $names as $name ) {
+            $tpl_name = $source !== '' ? $source : $name;
+            foreach ( $set_template as $key ) {
+                $sets[ $name ][ $key ] = $template[ $tpl_name ][ $key ];
+                if ( template_placeholder( $sets[ $name ][ $key ] ) && !isset( $noted[ "$tpl_name/$key" ] ) ) {
+                    $noted[ "$tpl_name/$key" ] = true;
+                    echo "note: the template's $key in '$tpl_name' is a placeholder (TODO); set the cluster's own"
+                       . " value with --set $key=...\n";
+                }
             }
         }
     }
 
     if ( $action === 'add' ) {
+        $name = $names[ 0 ];
         if ( array_key_exists( $name, $clusters ) ) {
             error_exit( "global_config.php already has a '$name' entry" );
         }
@@ -1511,48 +1677,57 @@ function plan_cluster_edit( $wwwpath, $action, $name, $source, $from_template, a
         $changes[] = planned_change( $gc_file, $gc_text, $new, $expected, 'cluster_details',
                                      "add '$name', copied from '$source'" . ( $from_template ? ' in the template' : '' )
                                      . ( $set ? ', with ' . implode( ', ', array_keys( $set ) ) . ' set' : '' ) );
-        $active = !empty( $expected[ 'cluster_details' ][ $name ][ 'active' ] );
-    } elseif ( $action === 'edit' ) {
-        if ( !is_array( $clusters[ $name ] ?? null ) ) {
-            error_exit( "global_config.php has no '$name' entry" );
+        if ( !empty( $expected[ 'cluster_details' ][ $name ][ 'active' ] ) ) {
+            $active[] = $name;
         }
+    } elseif ( $action === 'edit' ) {
         $new   = $gc_text;
-        $keys  = [];
-        foreach ( $set as $key => $value ) {
-            if ( array_key_exists( $key, $clusters[ $name ] ) && json_encode( $clusters[ $name ][ $key ] ) === json_encode( $value ) ) {
-                echo "'$name' already has $key " . cluster_value_text( $value ) . "\n";
+        $parts = [];
+        foreach ( $names as $name ) {
+            $keys = [];
+            foreach ( $sets[ $name ] as $key => $value ) {
+                if ( array_key_exists( $key, $clusters[ $name ] ) && json_encode( $clusters[ $name ][ $key ] ) === json_encode( $value ) ) {
+                    echo "'$name' already has $key " . cluster_value_text( $value ) . "\n";
+                    continue;
+                }
+                $new = array_entry_key_set( $new, 'cluster_details', $name, $key, $value, $why );
+                if ( $new === null ) {
+                    error_exit( "cannot change '$name' in $gc_file: $why; nothing was changed" );
+                }
+                $expected[ 'cluster_details' ][ $name ][ $key ] = $value;
+                $keys[] = $key;
+            }
+            if ( $keys ) {
+                $parts[] = [ 'name' => $name, 'keys' => $keys, 'copied' => array_values( array_intersect( $keys, $set_template ) ) ];
+                if ( !empty( $expected[ 'cluster_details' ][ $name ][ 'active' ] ) ) {
+                    $active[] = $name;
+                }
+            }
+        }
+        if ( $parts ) {
+            $changes[] = planned_change( $gc_file, $gc_text, $new, $expected, 'cluster_details', edit_change_what( $parts, $source ) );
+        }
+    } else {
+        $on      = $action === 'activate';
+        $new     = $gc_text;
+        $changed = [];
+        foreach ( $names as $name ) {
+            if ( ( $clusters[ $name ][ 'active' ] ?? null ) === $on ) {
+                echo "'$name' is already " . ( $on ? 'active' : 'inactive' ) . " in $gc_file\n";
                 continue;
             }
-            $new = array_entry_key_set( $new, 'cluster_details', $name, $key, $value, $why );
+            $new = array_entry_key_set( $new, 'cluster_details', $name, 'active', $on, $why );
             if ( $new === null ) {
-                error_exit( "cannot change '$name' in $gc_file: $why" );
+                error_exit( "cannot change '$name' in $gc_file: $why; nothing was changed" );
             }
-            $expected[ 'cluster_details' ][ $name ][ $key ] = $value;
-            $keys[] = $key;
+            $expected[ 'cluster_details' ][ $name ][ 'active' ] = $on;
+            $changed[] = $name;
         }
-        if ( $keys ) {
-            $copied = array_values( array_intersect( $keys, $set_template ) );
-            $changes[] = planned_change( $gc_file, $gc_text, $new, $expected, 'cluster_details',
-                                         "set " . implode( ', ', $keys ) . " in '$name'"
-                                         . ( $copied ? " (" . implode( ', ', $copied ) . " from the template's '"
-                                                       . ( $source !== '' ? $source : $name ) . "')" : '' ) );
+        if ( $changed ) {
+            $changes[] = planned_change( $gc_file, $gc_text, $new, $expected, 'cluster_details', "$action " . quoted_names( $changed ) );
         }
-        $active = !empty( $expected[ 'cluster_details' ][ $name ][ 'active' ] );
-    } else {
-        if ( !is_array( $clusters[ $name ] ?? null ) ) {
-            error_exit( "global_config.php has no '$name' entry" );
-        }
-        $active = $action === 'activate';
-        if ( ( $clusters[ $name ][ 'active' ] ?? null ) === $active ) {
-            echo "'$name' is already " . ( $active ? 'active' : 'inactive' ) . " in $gc_file\n";
-        } else {
-            $new = array_entry_key_set( $gc_text, 'cluster_details', $name, 'active', $active, $why );
-            if ( $new === null ) {
-                error_exit( "cannot change '$name' in $gc_file: $why" );
-            }
-            $expected[ 'cluster_details' ][ $name ][ 'active' ] = $active;
-            $changes[] = planned_change( $gc_file, $gc_text, $new, $expected, 'cluster_details',
-                                         ( $active ? 'activate' : 'deactivate' ) . " '$name'" );
+        if ( $on ) {
+            $active = $changed;
         }
     }
 
@@ -1570,31 +1745,41 @@ function plan_cluster_edit( $wwwpath, $action, $name, $source, $from_template, a
             }
             $list = $vars[ 'cluster_configuration' ];
             $want = $vars;
-            if ( $action === 'add' || ( $active && !array_key_exists( $name, $list ) ) ) {
-                if ( array_key_exists( $name, $list ) ) {
-                    echo "$file already lists '$name'; left as it is\n";
+            $new  = $text;
+            $done = [];
+            foreach ( $names as $name ) {
+                $on = $action === 'add' ? !empty( $expected[ 'cluster_details' ][ $name ][ 'active' ] ) : $action === 'activate';
+                if ( $action === 'add' || ( $on && !array_key_exists( $name, $list ) ) ) {
+                    if ( array_key_exists( $name, $list ) ) {
+                        echo "$file already lists '$name'; left as it is\n";
+                        continue;
+                    }
+                    $copy_of = $action === 'add' && array_key_exists( $source, $list ) ? $source : null;
+                    $quote   = strpos( $text, '"active"' ) !== false ? '"' : "'";   ## the list's own key quotes
+                    $entry_text = $copy_of !== null
+                                ? array_entry_copy( $new, 'cluster_configuration', $copy_of, $name, [ 'active' => $on ], $why )
+                                : php_key_like( $name, $quote ) . ' => [ ' . php_key_like( 'active', $quote ) . ' => ' . php_value_text( $on ) . ' ]';
+                    $new = $entry_text === null ? null : array_entry_added( $new, 'cluster_configuration', $entry_text, $copy_of, $why );
+                    $want[ 'cluster_configuration' ][ $name ] = $copy_of !== null
+                        ? array_merge( $list[ $copy_of ], [ 'active' => $on ] ) : [ 'active' => $on ];
+                    $done[] = [ 'list as ' . ( $on ? 'active' : 'inactive' ), $name ];
+                } elseif ( !array_key_exists( $name, $list ) || ( $list[ $name ][ 'active' ] ?? null ) === $on ) {
                     continue;
+                } else {
+                    $new = array_entry_key_set( $new, 'cluster_configuration', $name, 'active', $on, $why );
+                    $want[ 'cluster_configuration' ][ $name ][ 'active' ] = $on;
+                    $done[] = [ $on ? 'activate' : 'deactivate', $name ];
                 }
-                $copy_of = $action === 'add' && array_key_exists( $source, $list ) ? $source : null;
-                $quote   = strpos( $text, '"active"' ) !== false ? '"' : "'";   ## the list's own key quotes
-                $entry_text = $copy_of !== null
-                            ? array_entry_copy( $text, 'cluster_configuration', $copy_of, $name, [ 'active' => $active ], $why )
-                            : php_key_like( $name, $quote ) . ' => [ ' . php_key_like( 'active', $quote ) . ' => ' . php_value_text( $active ) . ' ]';
-                $new = $entry_text === null ? null : array_entry_added( $text, 'cluster_configuration', $entry_text, $copy_of, $why );
-                $want[ 'cluster_configuration' ][ $name ] = $copy_of !== null
-                    ? array_merge( $list[ $copy_of ], [ 'active' => $active ] ) : [ 'active' => $active ];
-                $what = "list '$name' as " . ( $active ? 'active' : 'inactive' );
-            } elseif ( !array_key_exists( $name, $list ) || ( $list[ $name ][ 'active' ] ?? null ) === $active ) {
-                continue;
-            } else {
-                $new = array_entry_key_set( $text, 'cluster_configuration', $name, 'active', $active, $why );
-                $want[ 'cluster_configuration' ][ $name ][ 'active' ] = $active;
-                $what = ( $active ? 'activate' : 'deactivate' ) . " '$name'";
+                if ( $new === null ) {
+                    error_exit( "cannot change $file: $why; nothing was changed" );
+                }
+                if ( $on && !in_array( $name, $active, true ) ) {
+                    $active[] = $name;
+                }
             }
-            if ( $new === null ) {
-                error_exit( "cannot change $file: $why" );
+            if ( $done ) {
+                $changes[] = planned_change( $file, $text, $new, $want, 'cluster_configuration', list_change_what( $done ) );
             }
-            $changes[] = planned_change( $file, $text, $new, $want, 'cluster_configuration', $what );
         }
     }
     return $changes;
@@ -1613,17 +1798,24 @@ function planned_change_diff( array $change ) {
 }
 
 ## --add, --edit, --activate, --deactivate, --set-from-template: show the changes, and with --apply make
-## them, each file backed up first and read back after. Exits.
-function run_cluster_edit( $wwwpath, $us3lims, $action, $name, $source, $from_template, array $set, array $set_template,
+## them: every file backed up before any is written, each read back after; if one fails, every file
+## written is put back, so a run changes all of them or none. cluster_status.php then runs once, when an
+## entry it changed is active. Exits.
+function run_cluster_edit( $wwwpath, $us3lims, $action, array $names, $source, $from_template, array $set, array $set_template,
                            $in_lists, $apply, $argv ) {
-    if ( $action !== 'settings' && !preg_match( '/^[A-Za-z0-9._-]+$/', $name ) ) {
-        error_exit( "'$name' is not a cluster name: use letters, digits, '.', '_' and '-' only" );
+    foreach ( $names as $name ) {
+        if ( !preg_match( '/^[A-Za-z0-9._-]+$/', $name ) ) {
+            error_exit( "'$name' is not a cluster name: use letters, digits, '.', '_' and '-' only" );
+        }
     }
-    $changes = plan_cluster_edit( $wwwpath, $action, $name, $source, $from_template, $set, $set_template, $in_lists, $active );
+    $changes = plan_cluster_edit( $wwwpath, $action, $names, $source, $from_template, $set, $set_template, $in_lists, $active );
     foreach ( $changes as $change ) {
         $problem = config_text_problem( $change[ 'new' ], $change[ 'expected' ], $change[ 'var' ], $change[ 'file' ] );
         if ( $problem !== '' ) {
-            $later = later_assignments( $change[ 'old' ], $change[ 'var' ], $name );
+            $later = [];
+            foreach ( $names as $name ) {
+                $later = array_merge( $later, later_assignments( $change[ 'old' ], $change[ 'var' ], $name ) );
+            }
             error_exit( "{$change['file']}: cannot {$change['what']}: $problem"
                         . ( $later ? "\nthese lines after the array set it, and win; change them by hand:\n  " . implode( "\n  ", $later ) : '' ) );
         }
@@ -1642,7 +1834,9 @@ function run_cluster_edit( $wwwpath, $us3lims, $action, $name, $source, $from_te
     }
     if ( !$apply ) {
         echo "\ndry run: nothing was changed; add --apply to make the changes above"
-           . ( $action !== 'deactivate' && $active ? ", and to run cluster_status.php as us3 for the entry's status row" : '' ) . "\n";
+           . ( !$active ? '' : ( count( $active ) > 1
+               ? ", and to run cluster_status.php as us3 once, for the status rows of " . quoted_names( $active )
+               : ", and to run cluster_status.php as us3 for the entry's status row" ) ) . "\n";
         exit( 0 );
     }
 
@@ -1657,32 +1851,57 @@ function run_cluster_edit( $wwwpath, $us3lims, $action, $name, $source, $from_te
     file_put_contents( $log, gmdate( 'Y-m-d H:i:s' ) . " UTC, run by " . ( function_exists( 'posix_getpwuid' ) ? posix_getpwuid( posix_geteuid() )[ 'name' ] : get_current_user() )
                              . ": " . implode( ' ', array_map( 'escapeshellarg', $argv ) ) . "\n" );
     chmod( $util_backup_dir, 0700 );
+    $saved = [];
     foreach ( $changes as $n => $change ) {
-        $saved = "$util_backup_dir/" . ( $n + 1 ) . '-' . str_replace( '/', '_', ltrim( $change[ 'file' ], '/' ) );
-        if ( !copy( $change[ 'file' ], $saved ) ) {
-            error_exit( "could not back up {$change['file']} to $saved; stopped" . ( $n ? ' after the changes above' : ', nothing was changed' ) );
+        $saved[ $n ] = "$util_backup_dir/" . ( $n + 1 ) . '-' . str_replace( '/', '_', ltrim( $change[ 'file' ], '/' ) );
+        if ( !copy( $change[ 'file' ], $saved[ $n ] ) ) {
+            error_exit( "could not back up {$change['file']} to {$saved[$n]}; stopped, nothing was changed" );
         }
-        chmod( $saved, 0600 );
+        chmod( $saved[ $n ], 0600 );
+    }
+    foreach ( $changes as $n => $change ) {
+        $problem = '';
         if ( file_put_contents( $change[ 'file' ], $change[ 'new' ], LOCK_EX ) === false ) {
-            error_exit( "could not write {$change['file']}; its original is in $saved" );
+            $problem = "could not write {$change['file']}";
+        } else {
+            $got = config_vars( $change[ 'file' ], $why );
+            if ( $got === null || config_differences( $got, $change[ 'expected' ], $change[ 'var' ] ) ) {
+                $problem = "{$change['file']} did not read back as intended";
+            }
         }
-        $got = config_vars( $change[ 'file' ], $why );
-        if ( $got === null || config_differences( $got, $change[ 'expected' ], $change[ 'var' ] ) ) {
-            copy( $saved, $change[ 'file' ] );
-            error_exit( "{$change['file']} did not read back as intended, so its original was put back from $saved" );
+        if ( $problem === '' ) {
+            continue;
         }
-        file_put_contents( $log, "{$change['file']}: {$change['what']}; original in $saved\n", FILE_APPEND );
-        echo "done: {$change['file']}: {$change['what']} (original in $saved)\n";
+        ## Put back every file written so far, this one included.
+        $not_back = [];
+        for ( $k = 0; $k <= $n; $k++ ) {
+            if ( !copy( $saved[ $k ], $changes[ $k ][ 'file' ] ) ) {
+                $not_back[] = "{$changes[$k]['file']} (its original is {$saved[$k]})";
+            }
+        }
+        $outcome = $not_back ? "; could NOT put back " . implode( ', ', $not_back ) . ": copy it back by hand"
+                             : ( $n ? ", so it and the $n file" . ( $n > 1 ? 's' : '' ) . " written before it were put back from"
+                                      . " their copies in $util_backup_dir" : ", so it was put back from its copy in $util_backup_dir" )
+                               . "; nothing was changed";
+        file_put_contents( $log, "$problem$outcome\n", FILE_APPEND );
+        error_exit( "$problem$outcome" );
+    }
+    foreach ( $changes as $n => $change ) {
+        file_put_contents( $log, "{$change['file']}: {$change['what']}; original in {$saved[$n]}\n", FILE_APPEND );
+        echo "done: {$change['file']}: {$change['what']} (original in {$saved[$n]})\n";
     }
     echo "log: $log\n";
-    if ( $action !== 'deactivate' && $active ) {
+    if ( $active ) {
         run_cluster_status( $us3lims );
     }
-    if ( $action === 'add' || $action === 'activate' ) {
-        echo "\nUsers can submit to '$name' once it is active in global_config.php, on in their instance's"
-           . " cluster_config.php list" . ( $in_lists ? '' : ' (--in-lists)' ) . ", and in their clusterAuthorizations"
-           . " (gridctl's set_cluster_authorizations.php <db> sets an instance's default; with updatepeople it"
-           . " replaces every user's). Check the entry with --compare and --slurm-memory.\n";
+    $advise = $action === 'add' ? $names : ( $action === 'activate' ? $active : [] );
+    if ( $advise ) {
+        $one = count( $advise ) === 1;
+        echo "\nUsers can submit to " . quoted_names( $advise ) . " once " . ( $one ? 'it is' : 'each is' ) . " active in"
+           . " global_config.php, on in their instance's cluster_config.php list" . ( $in_lists ? '' : ' (--in-lists)' )
+           . ", and in their clusterAuthorizations (gridctl's set_cluster_authorizations.php <db> sets an instance's"
+           . " default; with updatepeople it replaces every user's). Check the " . ( $one ? 'entry' : 'entries' )
+           . " with --compare and --slurm-memory.\n";
     }
     exit( 0 );
 }
