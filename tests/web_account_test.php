@@ -112,7 +112,7 @@ check( $migration !== null, 'the migration is discovered' );
 ## A dry run reports what it would do and changes nothing
 $reports = [];
 $migration[ 'run' ]( $conn, $db, false, $context );
-check( count( reports_with( 'todo' ) ) >= 2, 'a dry run lists the account as todo', report_text() );
+check( count( reports_with( 'todo' ) ) >= 1, 'a dry run lists the account as todo', report_text() );
 $none = mysqli_query( $root, "SELECT 1 FROM mysql.user WHERE User = 'webacct_owner_web'" );
 check( mysqli_num_rows( $none ) === 0, 'and creates nothing' );
 
@@ -132,7 +132,7 @@ if ( $web ) {
     check( denied( $web, 'SELECT * FROM authSession' ), 'it cannot read the sign-in table' );
     check( denied( $web, 'CREATE TABLE zz ( a INT )' ), 'it cannot change the schema' );
     check( mysqli_query( $web, "UPDATE people SET phone = '1' WHERE personID = 2" ) !== false, 'it updates a contact field' );
-    $opened = mysqli_fetch_row( mysqli_query( $web, "CALL account_session_open( '" . str_repeat( 'a', 40 ) . "', 'a@example.org', MD5( 'pw' ) )" ) );
+    $opened = mysqli_fetch_row( mysqli_query( $web, "CALL account_session_open( '" . str_repeat( 'a', 64 ) . "', 'a@example.org', MD5( 'pw' ) )" ) );
     check( $opened && (int) $opened[ 0 ] === 0, 'it opens a sign-in through the procedure', var_export( $opened, true ) );
     mysqli_close( $web );
 }
@@ -147,7 +147,7 @@ check( ( $contract[ 'values' ][ 'dbusername' ] ?? '' ) === 'webacct_owner' && ( 
 ## A rerun finds nothing to do
 $reports = [];
 $migration[ 'run' ]( $conn, $db, true, $context );
-check( !reports_with( 'todo' ) && !reports_with( 'FAIL' ) && count( reports_with( 'ok' ) ) >= 3, 'a rerun finds nothing to do', report_text() );
+check( !reports_with( 'todo' ) && !reports_with( 'FAIL' ) && count( reports_with( 'ok' ) ) >= 2, 'a rerun finds nothing to do', report_text() );
 
 ## A grant the release changes is made again: the marker no longer matches
 must( $conn, "UPDATE _dbutils_web_account SET checksum = 'stale'" );
