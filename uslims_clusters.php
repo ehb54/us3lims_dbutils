@@ -1082,11 +1082,17 @@ function later_assignments( $text, $var, $name ) {
 }
 
 ## Why the PHP config $text would not define exactly $expected, read as a file the way the web code
-## reads it: it doesn't parse, can't be read, or reads otherwise. '' when it does.
-function config_text_problem( $text, array $expected, $var ) {
-    $tmp = tempnam( sys_get_temp_dir(), 'usclusters' );
-    if ( $tmp === false || file_put_contents( $tmp, $text ) === false ) {
-        return "could not write a temporary file to check the result";
+## reads it: it doesn't parse, can't be read, or reads otherwise. '' when it does. It is read from a
+## file next to $file, so a setting made from __DIR__ ($site_data_dir = __DIR__ . "/data") reads as in
+## the file itself; tempnam() makes it 0600, so the web server can't serve it while it is there.
+function config_text_problem( $text, array $expected, $var, $file ) {
+    $tmp = @tempnam( dirname( $file ), '.uslims_clusters-check-' );
+    if ( $tmp === false || dirname( $tmp ) !== dirname( $file ) || file_put_contents( $tmp, $text ) === false ) {
+        if ( $tmp !== false ) {
+            @unlink( $tmp );
+        }
+        return "could not write a file in " . dirname( $file ) . " to check the result there, as the file itself reads:"
+             . " run this as root; nothing was changed";
     }
     list( $out, $err, $rc ) = capture( escapeshellarg( PHP_BINARY ) . ' -l ' . escapeshellarg( $tmp ) );
     if ( $rc !== 0 ) {
@@ -1273,7 +1279,7 @@ function run_cluster_edit( $wwwpath, $us3lims, $action, $name, $source, $from_te
     }
     $changes = plan_cluster_edit( $wwwpath, $action, $name, $source, $from_template, $set, $in_lists, $active );
     foreach ( $changes as $change ) {
-        $problem = config_text_problem( $change[ 'new' ], $change[ 'expected' ], $change[ 'var' ] );
+        $problem = config_text_problem( $change[ 'new' ], $change[ 'expected' ], $change[ 'var' ], $change[ 'file' ] );
         if ( $problem !== '' ) {
             $later = later_assignments( $change[ 'old' ], $change[ 'var' ], $name );
             error_exit( "{$change['file']}: cannot {$change['what']}: $problem"
@@ -1693,7 +1699,13 @@ function run_slurm_memory_switch( $on, $real, $def, $apply, $us3lims, $argv ) {
     if ( !function_exists( 'posix_geteuid' ) || posix_geteuid() !== 0 ) {
         error_exit( "turning memory limits $what restarts Slurm: run this as root; nothing was changed" );
     }
-    list( $queue ) = capture( 'squeue -h -o %i' );
+    ## An empty answer means an idle queue only when squeue succeeded: a controller that doesn't answer
+    ## prints nothing too, and its queue is unknown (review on #73).
+    list( $queue, $queue_err, $queue_rc ) = capture( 'squeue -h -o %i' );
+    if ( $queue_rc !== 0 ) {
+        error_exit( "could not read Slurm's queue (squeue exited $queue_rc" . ( trim( $queue_err ) !== '' ? ': ' . trim( $queue_err ) : '' )
+                    . "), so whether jobs are queued or running is unknown; nothing was changed" );
+    }
     if ( trim( $queue ) !== '' ) {
         error_exit( "Slurm has jobs queued or running (" . implode( ' ', preg_split( '/\s+/', trim( $queue ) ) )
                     . "); turn memory limits $what when none is; nothing was changed" );

@@ -177,6 +177,18 @@ tool --edit quiet
 has $work/out "--edit requires at least one --set key=value" "--edit with no --set is refused"
 tool --edit quiet --set maxproc=2 --in-lists
 has $work/out "--in-lists goes with --add, --activate and --deactivate" "--edit with --in-lists is refused"
+
+# A setting made from __DIR__ reads as in the file itself while the result is checked (review on #73).
+reset
+printf '$site_data_dir = __DIR__ . "/data";\n' >> $gc
+cp $gc $work/gc-dir.php
+tool --edit us3iab-node0 --set maxproc=12
+[ "$(rc)" = 0 ] && ok "--edit dry run with a __DIR__ setting exits 0" || { bad "--edit with a __DIR__ setting: exit $(rc)"; cat $work/out; }
+grep -q "site_data_dir" $work/out && { bad "it reported \$site_data_dir"; cat $work/out; } || ok "... and doesn't report \$site_data_dir as differing"
+tool --edit us3iab-node0 --set maxproc=12 --apply
+[ "$(rc)" = 0 ] && [ "$(php -r 'include $argv[1]; echo $cluster_details["us3iab-node0"]["maxproc"], " ", $site_data_dir;' $gc)" = "12 $www/common/data" ] \
+    && ok "--edit --apply sets maxproc, and \$site_data_dir still reads as the file's directory" || { bad "--edit --apply with a __DIR__ setting: exit $(rc)"; cat $work/out; }
+[ -z "$(ls -A $www/common | grep -v -e '^global_config.php$' -e '^global_config.php.template$')" ] && ok "... and leaves no check file next to global_config.php" || bad "left next to it: $(ls -A $www/common)"
 reset
 tool --edit over --set active=false --apply
 has $work/out "27: \$cluster_details['over']['active'] = true;" "an --edit a later line would undo is refused, with the line named"
@@ -217,12 +229,19 @@ has $work/out "\$cluster_details['over'] would differ" "it says what would not r
 has $work/out "27: \$cluster_details['over']['active'] = true;" "it names the line that wins"
 cmp -s $work/gc.php $gc && ok "and changes nothing" || bad "over: global_config.php changed"
 
-# Not writable by the account running it: refused before anything is written.
+# Not writable by the account running it: refused before anything is written. The result is
+# checked in the file's own directory, so an account that can't write there is refused at the check.
 reset
 chown root:root $gc
 su -s /bin/bash us3 -c "cd $work/run && php /repo/uslims_clusters.php --wwwpath $www --activate quiet --apply" > $work/out 2>&1
+has $work/out "cannot activate 'quiet': could not write a file in $www/common to check the result there, as the file itself reads: run this as root; nothing was changed" "an account that can't write the file's directory is refused at the check"
+cmp -s $work/gc.php $gc && ok "and is left as it was" || bad "unwritable: changed"
+# A directory it may write, but a file it may not: refused at the write.
+chown us3 $www/common
+su -s /bin/bash us3 -c "cd $work/run && php /repo/uslims_clusters.php --wwwpath $www --activate quiet --apply" > $work/out 2>&1
 has $work/out "cannot write $gc: run this as root or as its owner; nothing was changed" "an unwritable file is refused"
 cmp -s $work/gc.php $gc && ok "and is left as it was" || bad "unwritable: changed"
+chown root $www/common
 
 # The pure helpers.
 { echo '<?php'; awk '/^function (php_value_text|cluster_set_option|php_string_value|php_key_like)\(/,/^}/' /repo/uslims_clusters.php; } > $work/f.php

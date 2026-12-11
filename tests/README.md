@@ -90,7 +90,8 @@ Runs as root in the same images. It runs `uslims_clusters.php --add`, `--activat
 - `--activate` and `--deactivate` change `active` only, and with `--in-lists` do the same in the instance list. An entry already in that state is left alone;
 - `--add --in-lists` copies the source's list entry in the list's own quotes, backs the list up too, and warns that the roles may replace the `uslims3_newlims` list;
 - an edit that a later line would undo is refused, with that line named, and nothing is changed;
-- run as an account that can't write the file, it is refused before anything is written;
+- a `global_config.php` with a setting made from `__DIR__` (`$site_data_dir = __DIR__ . "/data"`) takes an `--edit`, dry run and `--apply`: the result is checked in the file's own directory, so the setting reads as in the file, and no check file is left there;
+- run as an account that can't write the file's directory, it is refused at that check; one that may write the directory but not the file is refused at the write; either way before anything is written;
 - `php_value_text()`, `cluster_set_option()`, `php_string_value()` and `php_key_like()` give the expected results.
 
 ## clusters_slurm_test.sh (ultrascan-tickets#1411)
@@ -101,7 +102,7 @@ Runs as root in the same images. It runs `uslims_clusters.php --slurm-memory-on`
 - `--apply` with given values writes them, each in its place (a commented `#TaskPlugin=` line taken over, `cgroup.conf` made with mode 644 when missing). It restarts `slurmctld`, then `slurmd`, backs up and logs (the probe included), and the same again changes nothing;
 - `--slurm-memory-off` drops `_Memory`, comments out `DefMemPerCPU` and sets `ConstrainRAMSpace=no`, keeping `RealMemory`; on again takes the commented line back;
 - a probe with the wrong limit stops with an error, puts `slurm.conf` back, removes the `cgroup.conf` it made, and restarts Slurm with them;
-- queued jobs, a `RealMemory` above the host's memory, a run as us3, several nodes, an unsupported `SelectTypeParameters`, `--real-memory` with off, and another mode are refused before anything changes;
+- queued jobs, an `squeue` that fails (exit 1, a message on stderr, nothing on stdout: the queue is unknown, so neither file is written, nothing restarts and no backup directory is made, on or off), a `RealMemory` above the host's memory, a run as us3, several nodes, an unsupported `SelectTypeParameters`, `--real-memory` with off, and another mode are refused before anything changes;
 - `slurm_conf_edited()` replaces, takes a commented line, comments out the rest, inserts after a named line, appends and sets `RealMemory` as us3lims-roles' `slurm_conf_tool.py` does; `slurm_conf_nodes()` and `slurm_probe_problem()` give the expected results.
 
 Run against a copy whose probe check always passes, the bad-probe checks fail.

@@ -60,7 +60,7 @@ echo 77
 SH
 printf '#!/bin/sh\necho "NodeName=localhost CPUs=16 Boards=1 SocketsPerBoard=16 CoresPerSocket=1 ThreadsPerCore=1 RealMemory=24001"\n' > $work/bin/slurmd
 printf '#!/bin/sh\n[ "$1" = is-active ] && { echo active; exit 0; }\necho "$*" >> %s/systemctl.log\n' $work > $work/bin/systemctl
-printf '#!/bin/sh\n[ -n "${QUEUED:-}" ] && echo "$QUEUED"\nexit 0\n' > $work/bin/squeue
+printf '#!/bin/sh\n[ -n "${SQUEUE_FAILS:-}" ] && { echo "squeue: error: controller unavailable" >&2; exit 1; }\n[ -n "${QUEUED:-}" ] && echo "$QUEUED"\nexit 0\n' > $work/bin/squeue
 printf '#!/bin/sh\necho " 0"\n' > $work/bin/ps
 # MariaDB's settings as the test VM had them (2960 MB of buffers), so the recommendation is known.
 printf '#!/bin/sh\n[ "$*" = "--verbose --help" ] || exit 1\nprintf "%%s\\n" "innodb-buffer-pool-size 2147483648" "key-buffer-size 268435456" "aria-pagecache-buffer-size 134217728" "query-cache-size 536870912" "innodb-log-buffer-size 16777216"\n' > $work/bin/mariadbd
@@ -125,6 +125,17 @@ reset
 QUEUED=123 tool --slurm-memory-on --apply
 has $work/out "Slurm has jobs queued or running (123); turn memory limits on when none is; nothing was changed" "jobs queued"
 cmp -s $work/slurm.conf.orig $etc/slurm.conf && ok "and nothing changed" || bad "queued: changed"
+# squeue failing prints nothing on stdout, like an idle queue: the queue is unknown, so nothing changes (review on #73).
+reset
+SQUEUE_FAILS=1 tool --slurm-memory-on --apply
+[ "$(rc)" != 0 ] && ok "a failed squeue stops the switch (exit $(rc))" || bad "a failed squeue: exit 0"
+has $work/out "could not read Slurm's queue (squeue exited 1: squeue: error: controller unavailable), so whether jobs are queued or running is unknown; nothing was changed" "... saying the queue is unknown"
+cmp -s $work/slurm.conf.orig $etc/slurm.conf && [ ! -e $etc/cgroup.conf ] && ok "... slurm.conf as it was, no cgroup.conf written" || bad "a failed squeue: files changed"
+[ ! -e $work/systemctl.log ] && ok "... and no restart" || bad "a failed squeue: restarted: $(cat $work/systemctl.log)"
+ls -d ~us3/lims/etc/uslims_clusters-backup-* >/dev/null 2>&1 && bad "a failed squeue left a backup directory" || ok "... and no backup directory"
+reset
+SQUEUE_FAILS=1 tool --slurm-memory-off --apply
+[ "$(rc)" != 0 ] && [ ! -e $work/systemctl.log ] && cmp -s $work/slurm.conf.orig $etc/slurm.conf && ok "--slurm-memory-off stops the same way" || bad "--slurm-memory-off with a failed squeue: exit $(rc)"
 tool --slurm-memory-on --real-memory 30000
 has $work/out "RealMemory 30000 MB and DefMemPerCPU 995 MB: both above 0, RealMemory at most this host's 24001 MB" "RealMemory above the host's memory"
 su -s /bin/bash us3 -c "cd $work/run && PATH=$work/bin:\$PATH SLURM_FIXTURE_DIR=$work php /repo/uslims_clusters.php --slurm-memory-on --apply" > $work/out 2>&1
