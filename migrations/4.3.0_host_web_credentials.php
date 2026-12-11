@@ -29,11 +29,13 @@ return [
             return;
         }
 
-        $text = '';
+        $text     = '';
+        $sections = [];
         foreach ( [ 'gfac', 'globalstats' ] as $section ) {
             if ( !isset( $all[ $section ] ) || !is_array( $all[ $section ] ) ) {
                 continue;
             }
+            $sections[] = $section;
             $text .= "[$section]\n";
             foreach ( $all[ $section ] as $key => $value ) {
                 if ( preg_match( '/[\r\n"]/', (string) $value ) ) {
@@ -45,9 +47,7 @@ return [
             $text .= "\n";
         }
 
-        report( 'todo', "make $web_ini (mode 0640, group $web_group) with the sections "
-                       . trim( implode( ' ', preg_grep( '/^\[/', explode( "\n", $text ) ) ) )
-                       . "; then make $host_ini mode 0600 for the host account only (an operator step)" );
+        report( 'todo', "make $web_ini (mode 0640, group $web_group) with the sections " . implode( ', ', $sections ) );
 
         if ( !$apply ) {
             return;
@@ -76,7 +76,7 @@ return [
         ## The file made in the account's home has a label the web tier cannot read until restorecon.
         shell_exec( 'command -v restorecon >/dev/null 2>&1 && restorecon ' . escapeshellarg( $web_ini ) . ' >/dev/null 2>&1' );
         $changes++;
-        report( 'done', "$web_ini made; mode of $host_ini is " . sprintf( '%04o', fileperms( $host_ini ) & 0777 )
-                       . " (make it 0600 with chmod once the web tier reads the new file)" );
+        report( 'done', "$web_ini made; once the web tier reads it, make $host_ini mode 0600 (an operator step; now "
+                       . sprintf( '%04o', fileperms( $host_ini ) & 0777 ) . ")" );
     },
 ];
