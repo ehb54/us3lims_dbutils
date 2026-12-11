@@ -160,7 +160,8 @@ except db_config.php, which the backout put back from pre-upgrade-db_config.php:
 
   1. a copy is the original: put global_config.php, listen-config.php,
      dbinst-base.v1.php, runtime_advisory_<family>.json, known_hosts.<account>,
-     authorized_keys.<account>, the cron files, us3.crontab and lims-common-alias.conf back,
+     authorized_keys.<account>, crontab, cron.d_<name> (to /etc/cron.d/<name>), us3.crontab and
+     lims-common-alias.conf back,
      and each config.<name> to the instance, webinfo or newinst config.php it came from,
      ultrascan-airavata-bridge to common/class/ (--remove-retired moved it there), and
      lims-bin-cluster_config.php to ~us3/lims/bin/cluster_config.php (step 3 moved it
@@ -216,6 +217,18 @@ Options
                                end says how many notes were left out. An --apply's report file
                                still has every line
 --apply                      : make the changes (each changed file is backed up first)
+--cron-off                   : only turn the live LIMS cron lines off for an upgrade, in us3's
+                               crontab, /etc/crontab and /etc/cron.d, each marked #lims-upgrade#,
+                               and stop; nothing else is checked or changed. A line counts when
+                               it runs a LIMS program; one that only names it (test -f) runs on. With --apply it
+                               makes the change, backing up each crontab first; without, it
+                               lists the lines. Step 1 needs these lines off. Run it at step 1 of
+                               README.md's "Upgrading a host" (dbutils 4.3.0 or later)
+--cron-on                    : only turn back on the LIMS cron lines marked #lims-upgrade#, and
+                               stop, with or without --apply as for --cron-off. A retired
+                               gridctl.php, gridctl_pro.php or gridctl_dev.php line stays off, and
+                               a line commented out without the mark is left alone: it may be off
+                               on purpose. Run it once --apply has finished
 --yes                        : no longer needed: --apply makes the changes --check lists
                                without asking. Settings with no value to propose are reported
                                as [input] and refuse --apply until given.
@@ -290,6 +303,8 @@ $single_tenant = null;
 $site_admin_email = null;
 $convert_http  = false;
 $status_mode   = false;
+## --cron-off or --cron-on: 'off', 'on', or '' for a normal run.
+$cron_mode     = '';
 $remove_retired = false;
 $advisory_source     = null;
 $advisory_off        = false;
@@ -327,6 +342,14 @@ while ( count( $u_argv ) && substr( $u_argv[ 0 ], 0, 1 ) == "-" ) {
             break;
         case "--status":
             $status_mode = true;
+            break;
+        case "--cron-off":
+        case "--cron-on":
+            $mode = $opt === '--cron-off' ? 'off' : 'on';
+            if ( $cron_mode !== '' && $cron_mode !== $mode ) {
+                error_exit( "--cron-off and --cron-on cannot be combined" );
+            }
+            $cron_mode = $mode;
             break;
         case "--quiet":
             $quiet = true;
@@ -406,6 +429,9 @@ if ( count( $u_argv ) ) {
 if ( $status_mode && $apply ) {
     error_exit( "--status only reports; it cannot be combined with --apply" );
 }
+if ( $status_mode && $cron_mode !== '' ) {
+    error_exit( "--status cannot be combined with --cron-$cron_mode" );
+}
 
 if ( !is_admin() ) {
     error_exit( "you must be root to run $self" );
@@ -413,7 +439,7 @@ if ( !is_admin() ) {
 
 ## --apply first runs the same checks without --apply and refuses, before any change, while an
 ## [input] it cannot resolve is open. The check pass itself has USLIMS_UPGRADE_PREFLIGHT set.
-if ( $apply && getenv( 'USLIMS_UPGRADE_PREFLIGHT' ) === false ) {
+if ( $apply && $cron_mode === '' && getenv( 'USLIMS_UPGRADE_PREFLIGHT' ) === false ) {
     echo "Checking for settings this run cannot resolve before changing anything...\n";
     $check   = capture( apply_check_command( PHP_BINARY, $self, array_slice( $argv, 1 ), interactive() ) );
     $refusal = apply_refusal( $check[ 0 ], $check[ 1 ] );
@@ -503,6 +529,12 @@ if ( $apply ) {
         return $buffer;
     }, 1 );
     register_shutdown_function( 'apply_log_close' );
+}
+
+## --cron-off and --cron-on change the LIMS cron lines only, so they stop here.
+if ( $cron_mode !== '' ) {
+    $apply_exit_code = cron_mode_run( $cron_mode );
+    exit( $apply_exit_code );
 }
 
 ## ------------------------------------------------------------- helpers
@@ -801,9 +833,16 @@ function ensure_backup_dir() {
     return $util_backup_dir;
 }
 
-## Where backup_file() puts a copy of $path, and a place to save other originals.
+## The name a file's copy gets in the run's backup directory: its own name, except a file in
+## /etc/cron.d, which gets cron.d_<name>, so /etc/cron.d/crontab's copy can't take the place of
+## /etc/crontab's. Pure.
+function backup_copy_name( $path ) {
+    return dirname( (string) $path ) === '/etc/cron.d' ? 'cron.d_' . basename( $path ) : basename( (string) $path );
+}
+
+## Where write_file() puts a copy of $path, and a place to save other originals.
 function backup_path( $name ) {
-    return ensure_backup_dir() . '/' . basename( $name );
+    return ensure_backup_dir() . '/' . backup_copy_name( $name );
 }
 
 ## The $common_dir value every other on-disk default already assumes for a
@@ -927,8 +966,15 @@ function write_file( $path, $contents, $verify = true ) {
     if ( is_file( $path ) ) {
         ## Once per run: a second rewrite would replace the original with the first rewrite.
         if ( !isset( $written_backups[ $path ] ) ) {
-            ensure_backup_dir();
-            backup_file( $path );
+            ## Under backup_copy_name(), not utility.php's backup_file(), which names every copy by its
+            ## basename alone, so /etc/cron.d/crontab's copy overwrote /etc/crontab's.
+            $copy = backup_path( $path );
+            if ( !copy( $path, $copy ) ) {
+                error_exit( "could not back up $path to $copy; nothing was written to it" );
+            }
+            ## Config copies hold database passwords: readable by root only.
+            chmod( $copy, 0600 );
+            echo "Original $path backed up in to " . dirname( $copy ) . ( basename( $copy ) !== basename( $path ) ? " as " . basename( $copy ) : '' ) . "\n";
             $written_backups[ $path ] = true;
         }
         $saved = backup_path( $path );
@@ -1261,6 +1307,166 @@ function heartbeat_cron_line( $script ) {
 function crontab_with_heartbeat( $text, $script ) {
     $base = rtrim( (string) $text, "\n" );
     return ( $base === '' ? '' : "$base\n" ) . lims_upgrade_cron_mark() . heartbeat_cron_line( $script ) . "\n";
+}
+
+## A live LIMS cron line: one that runs a LIMS program (lims_cron_line_program()), as step 1's idle check
+## reads it. A line that only names a LIMS file, such as an inventory job's test -f, is not one, and runs
+## on through the upgrade. $system: the line is from /etc/crontab or /etc/cron.d.
+function lims_cron_line_live( $line, $system ) {
+    return lims_cron_line_program( $line, $system ) !== '';
+}
+
+## $text with each live LIMS cron line turned off with the upgrade's mark; $off gets those lines. Pure.
+function crontab_lims_off( $text, $system, &$off = null ) {
+    $off = [];
+    $lines = explode( "\n", (string) $text );
+    foreach ( $lines as $i => $line ) {
+        if ( lims_cron_line_live( $line, $system ) ) {
+            $lines[ $i ] = lims_upgrade_cron_mark() . $line;
+            $off[] = trim( $line );
+        }
+    }
+    return implode( "\n", $lines );
+}
+
+## $text with each line the upgrade's mark turned off back on; $on gets those lines. A retired
+## gridctl.php, gridctl_pro.php or gridctl_dev.php line stays off ($retired), as the roles' restore
+## leaves it. A LIMS line commented out some other way is left alone ($other): it may be off on purpose. Pure.
+function crontab_lims_on( $text, $system, &$on = null, &$retired = null, &$other = null ) {
+    $on = $retired = $other = [];
+    $mark = lims_upgrade_cron_mark();
+    $lines = explode( "\n", (string) $text );
+    foreach ( $lines as $i => $line ) {
+        if ( strpos( $line, $mark ) !== 0 ) {
+            if ( preg_match( '/^\s*#/', $line ) && lims_cron_line_program( $line, $system, $account, true ) !== '' ) {
+                $other[] = trim( $line );
+            }
+            continue;
+        }
+        $restored = substr( $line, strlen( $mark ) );
+        if ( gridctl_cron_line( $restored ) ) {
+            $retired[] = trim( $restored );
+            continue;
+        }
+        $lines[ $i ] = $restored;
+        $on[] = trim( $restored );
+    }
+    return implode( "\n", $lines );
+}
+
+## Installs $text as us3's crontab, first saving $before (what crontab -l printed) as us3.crontab in
+## this run's backup directory. Returns '' or why it failed.
+function install_us3_crontab( $before, $text ) {
+    $saved = backup_path( 'us3.crontab' );
+    if ( !is_file( $saved ) && file_put_contents( $saved, rtrim( $before, "\n" ) . "\n" ) === false ) {
+        return "could not save the current us3 crontab to $saved";
+    }
+    $tmp = tempnam( sys_get_temp_dir(), 'us3cron' );
+    ## crontab(1) rejects a file whose last line has no newline.
+    if ( $tmp === false || file_put_contents( $tmp, rtrim( $text, "\n" ) . "\n" ) === false ) {
+        return "could not stage the new us3 crontab";
+    }
+    list( $out, $err, $rc ) = capture( 'crontab -u us3 ' . escapeshellarg( $tmp ) );
+    unlink( $tmp );
+    if ( $rc !== 0 ) {
+        return "crontab -u us3 failed (exit $rc): " . reason( $err . ' ' . $out ) . "; the original is in $saved";
+    }
+    list( $now, $rb_err, $rb_rc ) = capture( 'crontab -l -u us3' );
+    if ( $rb_rc !== 0 || rtrim( $now, "\n" ) !== rtrim( $text, "\n" ) ) {
+        return "us3's crontab was written but does not read back as intended; the original is in $saved";
+    }
+    $GLOBALS[ 'changes' ]++;
+    return '';
+}
+
+## --cron-off and --cron-on: the LIMS cron lines in us3's crontab, /etc/crontab and /etc/cron.d,
+## turned off with the upgrade's mark or back on. Each file is backed up before it is changed, and
+## /etc/cron.d is read through each symlink once. Returns the exit code: 1 if anything failed.
+function cron_mode_run( $mode ) {
+    global $apply, $failures, $pending, $changes;
+    step( $mode === 'off' ? "LIMS cron lines off for the upgrade (" . lims_upgrade_cron_mark() . ")"
+                          : "LIMS cron lines back on after the upgrade" );
+    $tabs = lims_crontab_texts( $error );
+    if ( $error !== '' ) {
+        report( 'FAIL', "could not read the us3 crontab, so it was left as it is: " . reason( $error ) );
+        unset( $tabs[ 'us3' ] );
+    }
+    $seen = [];
+    $touched = 0;
+    foreach ( $tabs as $where => $text ) {
+        if ( $where !== 'us3' ) {
+            $real = realpath( $where ) ?: $where;
+            if ( isset( $seen[ $real ] ) || !is_file( $where ) ) {
+                continue;
+            }
+            $seen[ $real ] = true;
+        }
+        $label = $where === 'us3' ? "us3's crontab" : $where;
+        if ( $mode === 'off' ) {
+            $new = crontab_lims_off( $text, $where !== 'us3', $lines );
+            $retired = $other = [];
+        } else {
+            $new = crontab_lims_on( $text, $where !== 'us3', $lines, $retired, $other );
+        }
+        foreach ( $retired as $line ) {
+            report( 'note', "$label: left off, retired (per-job monitors handle jobs): $line" );
+        }
+        foreach ( $other as $line ) {
+            report( 'note', "$label: left as it is, commented out without " . lims_upgrade_cron_mark()
+                            . ", so it may be off on purpose: $line", true );
+        }
+        if ( !$lines ) {
+            continue;
+        }
+        $touched++;
+        $verb = $mode === 'off' ? 'off' : 'on';
+        if ( !$apply ) {
+            foreach ( $lines as $line ) {
+                report( 'todo', "$label: turn $verb: $line" );
+            }
+            continue;
+        }
+        if ( $where === 'us3' ) {
+            $why = install_us3_crontab( $text, $new );
+        } else {
+            ## A crontab is not PHP, so this write must not be lint-checked.
+            write_file( $where, $new, false );
+            $why = (string) @file_get_contents( $where ) === $new ? '' : "$where does not read back as written; the original is in "
+                                                                        . backup_path( $where );
+        }
+        if ( $why !== '' ) {
+            report( 'FAIL', "$label: " . $why );
+            continue;
+        }
+        foreach ( $lines as $line ) {
+            report( 'done', "$label: turned $verb: $line" );
+        }
+    }
+    if ( !$touched ) {
+        report( 'ok', $mode === 'off' ? "no LIMS cron line is live" : "no LIMS cron line is off for an upgrade ("
+                                                                       . lims_upgrade_cron_mark() . ")" );
+    }
+    ## What step 1 will see: with the lines off, no live one may be left.
+    if ( $mode === 'off' && $apply && $touched ) {
+        $live = live_lims_crontabs();
+        if ( $error !== '' ) {
+            unset( $live[ 'us3' ] );
+        }
+        foreach ( $live as $where => $lines ) {
+            report( 'FAIL', ( $where === 'us3' ? "us3's crontab" : $where ) . " still has a live LIMS line: "
+                            . reason( implode( ' | ', $lines ) ) );
+        }
+    }
+    echo "\n";
+    if ( !$apply ) {
+        echo "Dry run: nothing was changed. "
+           . ( $pending ? "$pending line(s) would be turned " . ( $mode === 'off' ? 'off' : 'on' ) . "; rerun with --apply.\n"
+                        : "Nothing to change.\n" );
+    } else {
+        echo "$changes crontab(s) changed.\n";
+    }
+    echo "SUMMARY failures=$failures pending=$pending input=0 changes=$changes instance_failures=0\n";
+    return $failures ? 1 : 0;
 }
 
 ## Give an account a key (if it has none) and authorize it for a local login
@@ -1910,7 +2116,6 @@ function cleanup_claims( $us3_home ) {
 ## or a file path. An upgrade needs these commented out: left running, cron
 ## restarts the listener or a controller partway through.
 function live_lims_crontabs() {
-    $lims = lims_cron_script_regex();
     list( $us3_tab, $err, $rc ) = capture( 'crontab -l -u us3' );
     $tabs = [ 'us3' => $rc === 0 ? $us3_tab : '' ];
     ## Keyed by realpath, not the glob path, so a symlink under /etc/cron.d
@@ -1931,11 +2136,9 @@ function live_lims_crontabs() {
     $live = [];
     foreach ( $tabs as $where => $text ) {
         foreach ( explode( "\n", $text ) as $line ) {
-            ## A commented entry is exactly what the operator is asked to leave.
-            if ( preg_match( '/^\s*#/', $line ) || trim( $line ) === '' ) {
-                continue;
-            }
-            if ( preg_match( $lims, $line ) ) {
+            ## A line that runs a LIMS program; a commented one is exactly what the operator is asked to
+            ## leave, and one that only names a LIMS file (an inventory job's test -f) runs none.
+            if ( lims_cron_line_live( $line, $where !== 'us3' ) ) {
                 $live[ $where ][] = trim( $line );
             }
         }
@@ -2687,7 +2890,7 @@ if ( $live_crons ) {
         report_in_use( "$where still has " . count( $lines ) . " active LIMS cron entr"
                         . ( count( $lines ) === 1 ? 'y' : 'ies' ) . ": " . reason( implode( ' | ', $lines ) ) );
     }
-    $busy[] = 'LIMS cron entries active';
+    $busy[] = "LIMS cron entries active; php $self --cron-off --apply turns them off";
 } else {
     report( 'ok', "no LIMS cron entry is active" );
 }
@@ -4657,18 +4860,14 @@ if ( $apply && !$failures && !$needs_input && !$declined ) {
     ## services run as us3, by the unit's User=us3 or sudo -u us3: as root they would leave root-owned state.
     $unit_loaded = us3_listen_unit_loaded( $unit_state );
     echo "\nFinish the upgrade in this order:\n"
-       . "  1. re-enable the LIMS cron entries that were commented out for the upgrade,\n"
-       . "     including the dispatch heartbeat check if step 6 added it (" . lims_upgrade_cron_mark() . "),\n"
-       . "     except any leftover gridctl.php, gridctl_pro.php or gridctl_dev.php entries\n"
-       . "     removed by step 6. Those scripts are no longer used; per-job monitors already\n"
-       . "     handle jobs.\n"
+       . "  1. turn the LIMS cron lines back on:\n"
+       . "     php $self --cron-on --apply\n"
+       . "     It turns on each line marked " . lims_upgrade_cron_mark() . ", the dispatch heartbeat check step 6\n"
+       . "     added among them, and lists what it turned on. A retired gridctl.php,\n"
+       . "     gridctl_pro.php or gridctl_dev.php line stays off: per-job monitors handle jobs.\n"
        . "  2. " . services_start_hint( $unit_loaded, $unit_state === 'active' ) . "\n"
        . "  3. refresh the cluster health table once, so no cluster shows as stale:\n"
-       . "     sudo -u us3 php $gridctl_dir/cluster_status.php\n"
-       . "  4. verify that only the LIMS cron entries active before the upgrade were restored,\n"
-       . "     plus the dispatch heartbeat check; do not restore entries removed by step 6.\n"
-       . "     This prints nothing when none of the retired scripts is back:\n"
-       . "     crontab -l -u us3 2>/dev/null | grep -E 'gridctl(_pro|_dev)?\\.php' ; grep -rE 'gridctl(_pro|_dev)?\\.php' /etc/crontab /etc/cron.d 2>/dev/null\n";
+       . "     sudo -u us3 php $gridctl_dir/cluster_status.php\n";
 }
 ## See upgrade_exit_code(). The summary line is for callers that read --check's outcome.
 echo "SUMMARY failures=$failures pending=$pending input=$needs_input changes=$changes instance_failures=$instance_failures\n";
