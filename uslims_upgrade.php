@@ -1259,12 +1259,14 @@ function lims_crontab_texts( &$error = null ) {
     return $tabs;
 }
 
-## Where a line names $script, live or commented out, in crontab texts keyed by where they are. Pure.
-function cron_places_naming( array $tabs, $script ) {
+## Where a line runs $program, live or commented out (it may be off on purpose), in crontab texts keyed
+## by where they are: 'us3' (no account field) or a system file. A line that only names the file, such
+## as test -f on it, doesn't count. Pure.
+function cron_places_running( array $tabs, $program ) {
     $places = [];
     foreach ( $tabs as $where => $text ) {
         foreach ( explode( "\n", (string) $text ) as $line ) {
-            if ( strpos( $line, $script ) !== false ) {
+            if ( lims_cron_line_program( $line, $where !== 'us3', $account, true ) === $program ) {
                 $places[] = $where;
                 break;
             }
@@ -4169,11 +4171,12 @@ if ( !$old_crons ) {
 ## pool is active, and it runs only from cron, as us3. us3lims-roles adds its line on a host the play
 ## builds; on a host upgraded by hand nothing did. It goes in commented out with the idle step's mark:
 ## live, it would fail a rerun's idle check and alert on the worker stopped for the upgrade. A line
-## already there, live or not, is left alone, since a commented-out one may be off on purpose.
+## already running it, live or not, is left alone, since a commented-out one may be off on purpose; a
+## line that only names the file (test -f on it) doesn't count.
 $heartbeat_script = "$gridctl_dir/dispatch_heartbeat_check.php";
 if ( is_file( $heartbeat_script ) ) {
     $cron_tabs = lims_crontab_texts( $cron_tab_error );
-    $heartbeat_places = cron_places_naming( $cron_tabs, 'dispatch_heartbeat_check.php' );
+    $heartbeat_places = cron_places_running( $cron_tabs, 'dispatch_heartbeat_check.php' );
     if ( $heartbeat_places ) {
         report( 'ok', "a cron line runs the dispatch heartbeat check ("
                       . implode( ', ', array_map( function ( $w ) { return $w === 'us3' ? 'us3 crontab' : $w; }, $heartbeat_places ) ) . ")" );
