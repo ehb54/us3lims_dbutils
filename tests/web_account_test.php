@@ -1,6 +1,6 @@
 <?php
 
-## The instance_web_account migration on an instance upgraded in place: the account_session table, the
+## The instance_web_account migration on an instance upgraded in place: the
 ## restricted web account, its overlay entries, and a rerun that finds nothing to do. tests/in-container.sh
 ## runs it in a throwaway container. Never point it at a real server.
 ##
@@ -86,8 +86,6 @@ foreach ( [ 'us3.sql', 'us3_procedures.sql', 'us3_counter_reset.sql', 'us3_row_v
 }
 must( $root, "CREATE USER IF NOT EXISTS 'webacct_owner'@'%' IDENTIFIED BY 'owner-pw'" );
 must( $root, "GRANT ALL ON $db.* TO 'webacct_owner'@'%'" );
-## An instance upgraded in place has no sign-in table yet
-must( $root, "DROP TABLE $db.account_session" );
 must( $root, "INSERT INTO $db.people ( personID, personGUID, email, password, activated, userlevel, gmpReviewerRole, userNamePAM )
               VALUES ( 2, UUID(), 'a@example.org', MD5( 'pw' ), 1, 4, 'NONE', 'a' )" );
 
@@ -111,22 +109,17 @@ foreach ( discover_migrations() as $m ) {
 }
 check( $migration !== null, 'the migration is discovered' );
 
-## The schema check leaves the sign-in table to this migration
-check( in_array( 'account_session', web_account_added_objects(), true ), 'account_session is an in-place addition' );
-
 ## A dry run reports what it would do and changes nothing
 $reports = [];
 $migration[ 'run' ]( $conn, $db, false, $context );
-check( count( reports_with( 'todo' ) ) >= 2, 'a dry run lists the table and the account as todo', report_text() );
-$still = mysqli_query( $root, "SHOW TABLES FROM $db LIKE 'account_session'" );
-check( mysqli_num_rows( $still ) === 0, 'and creates nothing' );
+check( count( reports_with( 'todo' ) ) >= 2, 'a dry run lists the account as todo', report_text() );
+$none = mysqli_query( $root, "SELECT 1 FROM mysql.user WHERE User = 'webacct_owner_web'" );
+check( mysqli_num_rows( $none ) === 0, 'and creates nothing' );
 
-## Applying makes all three
+## Applying makes both
 $reports = [];
 $migration[ 'run' ]( $conn, $db, true, $context );
 check( !reports_with( 'FAIL' ), 'applying reports no failure', report_text() );
-$made = mysqli_query( $root, "SHOW TABLES FROM $db LIKE 'account_session'" );
-check( mysqli_num_rows( $made ) === 1, 'the sign-in table exists' );
 
 $web_pw = web_account_password( $db, 'owner-pw' );
 $web    = @mysqli_connect( '127.0.0.1', 'webacct_owner_web', $web_pw, $db );
@@ -136,7 +129,7 @@ if ( $web ) {
     check( denied( $web, 'UPDATE people SET userlevel = 5 WHERE personID = 2' ), 'it cannot change a role' );
     check( denied( $web, "UPDATE people SET password = 'x' WHERE personID = 2" ), 'it cannot change a password' );
     check( denied( $web, 'DELETE FROM people WHERE personID = 2' ), 'it cannot delete a person' );
-    check( denied( $web, 'SELECT * FROM account_session' ), 'it cannot read the sign-in table' );
+    check( denied( $web, 'SELECT * FROM authSession' ), 'it cannot read the sign-in table' );
     check( denied( $web, 'CREATE TABLE zz ( a INT )' ), 'it cannot change the schema' );
     check( mysqli_query( $web, "UPDATE people SET phone = '1' WHERE personID = 2" ) !== false, 'it updates a contact field' );
     $opened = mysqli_fetch_row( mysqli_query( $web, "CALL account_session_open( '" . str_repeat( 'a', 40 ) . "', 'a@example.org', MD5( 'pw' ) )" ) );

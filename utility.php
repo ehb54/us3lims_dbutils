@@ -1523,7 +1523,7 @@ function web_account_password( $db, $instance_password ) {
 
 ## The tables the web account migration adds in place, which the schema check leaves to it.
 function web_account_added_objects() {
-    return array_merge( [ 'account_session' ], access_tables() );
+    return access_tables();
 }
 
 ## The access administration tables (us3_sql us3.sql), created in place by instance_access_tables, in dependency order.

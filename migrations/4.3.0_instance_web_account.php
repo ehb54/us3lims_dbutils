@@ -1,5 +1,5 @@
 <?php
-## Gives an instance upgraded in place what its account administration needs: the account_session table, the
+## Gives an instance upgraded in place what its account administration needs: the
 ## restricted web account ('<dbuser>_web', granted by us3_sql's tools/web_runtime_account.sh), and the
 ## overlay's web_dbusername and web_dbpasswd, which make the pages connect as that account. dbusername and
 ## dbpasswd stay the instance owner's, which these tools use. Creating the account needs MariaDB root's
@@ -8,7 +8,7 @@ return [
     'id'            => 'instance_web_account',
     'since_version' => '4.3.0',
     'scope'         => 'instance',
-    'description'   => "Makes each instance's restricted web account, its sign-in table and its overlay entries.",
+    'description'   => "Makes each instance's restricted web account and its overlay entries.",
     'run'           => function ( $conn, $db, $apply, $context ) {
         global $changes;
 
@@ -31,26 +31,7 @@ return [
             }
         }
 
-        ## 1. The sign-in table, from us3.sql's own definition
-        $present = mysqli_query( $conn, "SHOW TABLES LIKE 'account_session'" );
-        if ( $present && mysqli_num_rows( $present ) > 0 ) {
-            report( 'ok', "$label ($db): has the account_session table" );
-        } else {
-            report( 'todo', "$label ($db): create the account_session table (sign-in tokens for account changes)" );
-            if ( $apply ) {
-                $sql = (string) @file_get_contents( "$sql_dir/us3.sql" );
-                if ( !preg_match( '/CREATE TABLE IF NOT EXISTS account_session \(.*?\)\s*ENGINE\s*=\s*InnoDB[^;]*;/s', $sql, $m )
-                     || !mysqli_query( $conn, $m[ 0 ] ) ) {
-                    report( 'FAIL', "$label ($db): could not create account_session: "
-                                  . reason( isset( $m[ 0 ] ) ? mysqli_error( $conn ) : 'its definition is not in us3.sql' ) );
-                    return;
-                }
-                $changes++;
-                report( 'done', "$label ($db): created the account_session table" );
-            }
-        }
-
-        ## 2. The web account and its grants, current when its marker matches what the tool would grant now
+        ## 1. The web account and its grants, current when its marker matches what the tool would grant now
         $web_user = $cfg[ 'dbusername' ] . '_web';
         $web_pw   = web_account_password( $db, $cfg[ 'dbpasswd' ] );
         $opts     = tempnam( sys_get_temp_dir(), 'dbutils-my' );
@@ -113,7 +94,7 @@ return [
             report( 'done', "$label ($db): made the web account $web_user with this release's grants" );
         }
 
-        ## 3. The overlay entries, once the account exists: legacy config.php files cannot carry them
+        ## 2. The overlay entries, once the account exists: legacy config.php files cannot carry them
         $path = $context[ 'instance_path' ] ?? null;
         $contract = null;
         if ( is_string( $path ) && is_file( $path ) && strpos( (string) file_get_contents( $path ), "'schema_version'" ) !== false ) {

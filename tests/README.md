@@ -28,10 +28,10 @@ The container starts two servers with `skip-name-resolve`, as config-lims-databa
 
 ## web_account_test.php
 
-The `instance_web_account` migration on an instance with no sign-in table. The tests check that:
+The `instance_web_account` migration on an instance upgraded in place. The tests check that:
 
 - a dry run lists the work and changes nothing;
-- applying creates `account_session` and `<dbuser>_web`, which connects with the derived password, reads `people`, updates a contact field and opens a sign-in through its procedure, and cannot change a role, a password, the schema, delete a person or read the sign-in table;
+- applying creates `<dbuser>_web`, which connects with the derived password, reads `people`, updates a contact field and opens a sign-in through its procedure, and cannot change a role, a password, the schema, delete a person or read the sign-in table;
 - the overlay names the web account and keeps the owner for the tools;
 - a rerun finds nothing to do, a changed grant set is granted again, a missing root password is reported, and a legacy configuration gets a note.
 
