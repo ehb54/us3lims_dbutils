@@ -246,7 +246,10 @@ Options
                                only listed.
 --www path                   : web root (default $wwwpath)
 --web-user name              : account the web code runs as (default: the PHP-FPM pool user, else apache, else www-data)
---local-cluster name         : cluster used for GUI requests naming 'localhost'; sets or changes it
+--default-local-cluster name : \$default_local_cluster, the cluster a request naming 'localhost' (UltraScan's
+                               desktop) goes to; sets or changes it. Every entry with 'localhost' => true
+                               stays local either way. Without it, step 3 takes the only local entry, or with
+                               several the one global_config.php.template names. --local-cluster: the old name
 --site-admin-email address   : who receives the site's submission-failure and outage notices
                                (\$global_site_admin_email); sets or changes it. Needed when listen-config.php
                                still has the roles' former default address, which it then also replaces there.
@@ -381,10 +384,11 @@ while ( count( $u_argv ) && substr( $u_argv[ 0 ], 0, 1 ) == "-" ) {
                 error_exit( "--web-user needs an account name" );
             }
             break;
+        case "--default-local-cluster":
         case "--local-cluster":
             $local_cluster = opt_value( $u_argv, $opt );
             if ( $local_cluster === '' ) {
-                error_exit( "--local-cluster needs a cluster name" );
+                error_exit( "$opt needs a cluster name" );
             }
             break;
         case "--allow-login":
@@ -2965,6 +2969,40 @@ function marked_local_clusters( array $active ) {
     } ) );
 }
 
+## The cluster step 3 sets $default_local_cluster to, with $why: the one --default-local-cluster gives,
+## else the only local entry, else, of several local entries, the one the template names ($template);
+## null when none of these settles it. Pure.
+function default_local_cluster_proposal( $given, array $local, $template, &$why = null ) {
+    $why = '';
+    if ( $given !== null ) {
+        $why = '--default-local-cluster';
+        return $given;
+    }
+    if ( count( $local ) === 1 ) {
+        $why = 'the only local entry';
+        return $local[ 0 ];
+    }
+    if ( $template !== null && count( $local ) > 1 && in_array( $template, $local, true ) ) {
+        $why = "the template's choice among the local entries " . implode( ', ', $local );
+        return $template;
+    }
+    return null;
+}
+
+## The $default_local_cluster of the deployed global_config.php.template, or null.
+function template_default_local_cluster() {
+    static $value = false;
+    global $wwwpath;
+
+    if ( $value === false ) {
+        $file  = "$wwwpath/common/global_config.php.template";
+        $vars  = is_file( $file ) ? config_vars( $file ) : null;
+        $value = is_string( $vars[ 'default_local_cluster' ] ?? null ) && $vars[ 'default_local_cluster' ] !== ''
+               ? $vars[ 'default_local_cluster' ] : null;
+    }
+    return $value;
+}
+
 ## A metascheduler pool is recognized the one way anything in this stack
 ## recognizes it -- a 'clusters' list -- which is this function's copy of
 ## gridctl's dispatch_is_pool_entry() (dispatch_policy.php). It has no host of its own to run env_script_lines/node-sizing/SSH
@@ -3195,26 +3233,30 @@ if ( !array_key_exists( 'single_tenant_deployment', $gc ) ) {
     report( 'ok', "\$single_tenant_deployment is " . var_export( (bool) $gc[ 'single_tenant_deployment' ], true ) );
 }
 
-## GUI requests name the host's own cluster 'localhost'
+## GUI requests name the host's own cluster 'localhost': $default_local_cluster says which entry that is.
+## It does not decide what is local; every entry with 'localhost' => true is (common's remote_exec).
 if ( !isset( $gc[ 'default_local_cluster' ] ) || !isset( $active[ $gc[ 'default_local_cluster' ] ] ) ) {
-    $marked   = marked_local_clusters( $active );
-    $proposal = $local_cluster ?? ( count( $marked ) === 1 ? $marked[ 0 ] : null );
+    $marked     = marked_local_clusters( $active );
+    $proposal   = default_local_cluster_proposal( $local_cluster, $marked,
+                                                  count( $marked ) > 1 ? template_default_local_cluster() : null, $proposal_why );
+    $candidates = ( $marked ? 'local entries: ' . implode( ', ', $marked ) : 'active entries: ' . implode( ', ', array_keys( $active ) ) );
     if ( $proposal !== null && !isset( $active[ $proposal ] ) ) {
         ## Writing the rest of the block around a bad cluster name would leave
         ## global_config.php naming a cluster that does not exist.
-        fatal( "--local-cluster '$proposal' is not an active cluster (candidates: "
-               . implode( ', ', array_keys( $active ) ) . ")" );
+        fatal( "--default-local-cluster '$proposal' is not an active cluster ($candidates)" );
     } elseif ( $proposal === null ) {
-        report( 'input', "set \$default_local_cluster (pass --local-cluster; candidates: " . implode( ', ', array_keys( $active ) ) . ")" );
+        report( 'input', "set \$default_local_cluster, the cluster a request naming 'localhost' goes to; every entry with"
+                         . " 'localhost' => true stays local either way (pass --default-local-cluster; $candidates)" );
     } else {
-        report( 'todo', "set \$default_local_cluster = '$proposal'" );
+        report( 'todo', "set \$default_local_cluster = '$proposal'"
+                        . ( $local_cluster === null && count( $marked ) > 1 ? " ($proposal_why; --default-local-cluster picks another)" : '' ) );
         $managed[] = '$default_local_cluster = ' . var_export( $proposal, true ) . ';';
     }
 } elseif ( $local_cluster !== null && $local_cluster !== $gc[ 'default_local_cluster' ] ) {
     if ( !isset( $active[ $local_cluster ] ) ) {
-        report( 'FAIL', "--local-cluster '$local_cluster' is not an active cluster" );
+        report( 'FAIL', "--default-local-cluster '$local_cluster' is not an active cluster" );
     } else {
-        report( 'todo', "change \$default_local_cluster from '{$gc['default_local_cluster']}' to '$local_cluster' (--local-cluster)" );
+        report( 'todo', "change \$default_local_cluster from '{$gc['default_local_cluster']}' to '$local_cluster' (--default-local-cluster)" );
         $managed[] = '$default_local_cluster = ' . var_export( $local_cluster, true ) . ';';
         $proposal  = $local_cluster;
     }

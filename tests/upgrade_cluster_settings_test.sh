@@ -26,6 +26,7 @@ $remove_retired = in_array('--remove-retired', $argv, true);
 $single_tenant = null;
 $web_user = 'us3';
 $local_cluster = $convert_http ? 'us3iab-node0' : 'node';
+if (in_array('--no-local-cluster', $argv, true)) { $local_cluster = null; }
 if ($convert_http) { $single_tenant = true; }
 $site_admin_email = $advisory_source = $cluster_values_file = null;
 $old_listen = ['admin_email' => 'admin@example.test'];
@@ -217,4 +218,67 @@ done
             || $global_max_run_time_hours !== 0 || $global_max_queue_time_hours !== 0) { exit(1); }
         echo "All nine legacy national entries retained their site login and work directory.\n";' "$config"
 }
+# Two local entries (a bigmem copy of the node) and no $default_local_cluster: with no
+# --default-local-cluster, step 3 takes the one the template names, and says why; with a template that
+# names neither, it asks, listing only the local entries (ultrascan-tickets#1418).
+cat > two-local.php <<'PHP'
+<?php
+$cluster_details = [
+    'node' => ['name'=>'node','queue'=>'batch','localhost'=>true,'active'=>true,
+               'env_script_lines'=>'x', 'single_node'=>true, 'ppn'=>16, 'maxproc'=>16, 'ppbj'=>8],
+    'node-bigmem' => ['name'=>'node','queue'=>'batch','localhost'=>true,'active'=>true,
+               'env_script_lines'=>'x', 'single_node'=>true, 'ppn'=>16, 'maxproc'=>8, 'ppbj'=>8, 'mempercore'=>2000],
+    'remote' => ['active'=>true,'queue'=>'normal','login'=>'us3@remote','status_script'=>'/s','env_script_lines'=>''],
+];
+$global_max_queue_time_hours = 0;
+$global_max_run_time_hours = 0;
+$single_tenant_deployment = true;
+$global_site_admin_email = 'admin@example.test';
+PHP
+printf '<?php\n$default_local_cluster = %s;\n$cluster_details = [];\n' "'node'" > common/global_config.php.template
+cp two-local.php "$config"
+run --check --no-local-cluster
+grep -qF "set \$default_local_cluster = 'node' (the template's choice among the local entries node, node-bigmem; --default-local-cluster picks another)" output \
+    || { echo "the template's choice was not taken"; cat output; exit 1; }
+grep -q 'input=0' output || { cat output; exit 1; }
+run --apply --no-local-cluster
+php -r 'require $argv[1]; exit($default_local_cluster === "node" ? 0 : 1);' "$config" || { echo "not set to node"; cat output; exit 1; }
+for tpl in "'elsewhere'" "''"; do
+    printf '<?php\n$default_local_cluster = %s;\n$cluster_details = [];\n' "$tpl" > common/global_config.php.template
+    cp two-local.php "$config"
+    run --check --no-local-cluster
+    grep -qF "set \$default_local_cluster, the cluster a request naming 'localhost' goes to; every entry with 'localhost' => true stays local either way (pass --default-local-cluster; local entries: node, node-bigmem)" output \
+        || { echo "template $tpl: no [input] naming the local entries"; cat output; exit 1; }
+    grep -q 'input=1' output || { cat output; exit 1; }
+done
+rm common/global_config.php.template
+cp two-local.php "$config"
+run --check --no-local-cluster
+grep -qF "(pass --default-local-cluster; local entries: node, node-bigmem)" output || { echo "no template: no [input]"; cat output; exit 1; }
+# One local entry needs no template; the given cluster wins over the template's.
+printf '<?php\n$default_local_cluster = %s;\n$cluster_details = [];\n' "'node'" > common/global_config.php.template
+sed "/'node-bigmem' =>/,/'mempercore'=>2000\],/d" two-local.php > "$config"
+run --check --no-local-cluster
+grep -qF "set \$default_local_cluster = 'node'" output && ! grep -q "template's choice" output || { echo "one local entry"; cat output; exit 1; }
+cp two-local.php "$config"
+run --check
+grep -qF "set \$default_local_cluster = 'node'" output && ! grep -q "picks another" output || { echo "the given cluster"; cat output; exit 1; }
+rm common/global_config.php.template
+# Both option names are read; an empty value is refused with the name given.
+for option in --default-local-cluster --local-cluster; do
+    php "$repo/uslims_upgrade.php" --check "$option" '' > output 2>&1 && { echo "$option '' was accepted"; exit 1; }
+    grep -qF -- "$option needs a cluster name" output || { echo "$option was not read"; cat output; exit 1; }
+done
+# The proposal on its own.
+php -r '
+$src = file_get_contents($argv[1]);
+preg_match("/^function default_local_cluster_proposal\\(.*?^}\\n/ms", $src, $m) || exit(2);
+eval($m[0]);
+$r = [];
+foreach ([["x", ["a","b"], "a"], [null, ["a"], "b"], [null, ["a","b"], "b"], [null, ["a","b"], "c"], [null, ["a","b"], null], [null, [], "a"]] as $c) {
+    $r[] = var_export(default_local_cluster_proposal($c[0], $c[1], $c[2], $why), true) . "/" . $why;
+}
+$want = ["\x27x\x27/--default-local-cluster", "\x27a\x27/the only local entry",
+         "\x27b\x27/the template\x27s choice among the local entries a, b", "NULL/", "NULL/", "NULL/"];
+if ($r !== $want) { echo implode(" | ", $r), "\n"; exit(1); }' "$repo/uslims_upgrade.php" || { echo "default_local_cluster_proposal()"; exit 1; }
 echo 'Step 3 cluster settings regressions passed.'
