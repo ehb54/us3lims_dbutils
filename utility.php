@@ -1511,6 +1511,82 @@ function lims_cron_script_regex() {
          . '|save-jobstats\.sh)#';
 }
 
+## The LIMS program a cron line runs, or '' when it runs none. That is the command word itself (a
+## script run directly) or the script an interpreter (php, sh, bash) runs, after the wrappers LIMS
+## crontabs use: "cd dir;", cronic, nice, nohup, env, timeout, ionice and VAR=value. A line that
+## only names a LIMS file, such as "test -f .../dispatch_heartbeat_check.php", runs none. $system:
+## the line is from /etc/crontab or /etc/cron.d, which name the account after the schedule; $account
+## gets it ('' otherwise). $commented: read a line commented out (by #lims-upgrade# or any leading
+## #) as the invocation it would be; otherwise a commented-out line runs none. Pure.
+function lims_cron_line_program( $line, $system, &$account = null, $commented = false ) {
+    $account = '';
+    $text = trim( (string) $line );
+    if ( $commented ) {
+        $text = trim( preg_replace( '/^(?:#lims-upgrade#|#\s*)+/', '', $text ) );
+    } elseif ( strpos( $text, '#' ) === 0 ) {
+        return '';
+    }
+    ## The schedule: an @keyword, or five time fields (*, numbers, ranges, steps, lists, three-letter
+    ## names), so prose in a comment is not read as a line.
+    $one   = '(?:\*|\d+(?:-\d+)?|[a-z]{3}(?:-[a-z]{3})?)(?:\/\d+)?';
+    $field = "$one(?:,$one)*";
+    if ( !preg_match( "/^(@[a-z]+|(?:$field\\s+){4}$field)\\s+(.+)\$/i", $text, $m ) ) {
+        return '';
+    }
+    $command = $m[ 2 ];
+    if ( $system ) {
+        if ( !preg_match( '/^(\S+)\s+(.+)$/', $command, $m ) ) {
+            return '';
+        }
+        $account = $m[ 1 ];
+        $command = $m[ 2 ];
+    }
+    $program  = '#^' . substr( lims_cron_script_regex(), 1, -1 ) . '$#';
+    $wrappers = [ 'cronic', 'nice', 'nohup', 'env', 'timeout', 'ionice' ];
+    foreach ( preg_split( '/\s*(?:;|&&|\|\||\|)\s*/', $command ) as $simple ) {
+        $words = preg_split( '/\s+/', trim( $simple ), -1, PREG_SPLIT_NO_EMPTY );
+        $i = 0;
+        $n = count( $words );
+        while ( $i < $n ) {
+            $base = basename( $words[ $i ] );
+            if ( preg_match( '/^[A-Za-z_]\w*=/', $words[ $i ] ) ) {
+                $i++;
+                continue;
+            }
+            if ( in_array( $base, $wrappers, true ) ) {
+                $i++;
+                ## Its options, and the value nice -n and timeout take.
+                while ( $i < $n && ( $words[ $i ][ 0 ] === '-' || preg_match( '/^[A-Za-z_]\w*=/', $words[ $i ] ) ) ) {
+                    $i += in_array( $words[ $i ], [ '-n', '-c', '-s', '-k' ], true ) ? 2 : 1;
+                }
+                if ( $base === 'timeout' && $i < $n && preg_match( '/^\d/', $words[ $i ] ) ) {
+                    $i++;
+                }
+                continue;
+            }
+            break;
+        }
+        if ( $i >= $n ) {
+            continue;
+        }
+        $base = basename( $words[ $i ] );
+        if ( preg_match( $program, $base ) ) {
+            return $base;
+        }
+        if ( preg_match( '/^(php[\d.]*|php-cli|sh|bash)$/', $base ) ) {
+            $i++;
+            ## Interpreter options; -d, -c and -z take a value, -f names the script.
+            while ( $i < $n && $words[ $i ][ 0 ] === '-' ) {
+                $i += in_array( $words[ $i ], [ '-d', '-c', '-z' ], true ) ? 2 : 1;
+            }
+            if ( $i < $n && preg_match( $program, basename( $words[ $i ] ) ) ) {
+                return basename( $words[ $i ] );
+            }
+        }
+    }
+    return '';
+}
+
 ## Tables in $db_tables that $schema_tables lacks and an export may leave out.
 function schema_extra_tables( array $db_tables, array $schema_tables ) {
     return array_values( array_diff( $db_tables, $schema_tables, dbutils_owned_tables(), dispatch_tables_newer_than_schema_revs() ) );

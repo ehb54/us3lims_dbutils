@@ -66,7 +66,9 @@ Runs as root in the same images. It takes `git_cmd()`, `git_update()`, `give_bac
 
 Runs as root in the same images, since step 6 writes `/etc/crontab`. It runs `uslims_upgrade.php` step 6 alone, as `upgrade_cluster_settings_test.sh` runs step 3, with gridctl in a fixture directory and a stand-in `crontab` for us3's. The tests check that:
 
-- `crontab_with_heartbeat()` appends the line, marked `#lims-upgrade#`, after the text and ends in one newline; `cron_places_naming()` counts commented-out lines;
+- `crontab_with_heartbeat()` appends the line, marked `#lims-upgrade#`, after the text and ends in one newline; `cron_places_running()` counts a commented-out line that runs the script, and not one that only names it;
+- `lims_cron_line_program()` (`utility.php`) finds the program a line runs through `cd dir;`, `cronic`, `nice -n`, `timeout`, `env`, assignments and php options, for the roles' and gridctl's line formats, `@reboot`, and a script run directly; `test -f`, `ls` and prose in a comment run nothing; a commented-out line counts only when asked;
+- an inventory line in `/etc/cron.d` that runs `test -f` on the script doesn't count: `--apply` adds exactly one marked line, leaves the inventory line alone, and a rerun adds no second one;
 - with no `dispatch_heartbeat_check.php` in gridctl (before 4.3.0), step 6 says nothing about it and leaves `/etc/crontab` alone;
 - `--check` lists the addition as a pending change, naming the line, and writes nothing;
 - `--apply` adds it at the end of `/etc/crontab` as one change, keeps every other line, and backs up the original; the roles' printed restore (`sed ... s/^#lims-upgrade#//`) turns it into the line the roles' own cron task writes;

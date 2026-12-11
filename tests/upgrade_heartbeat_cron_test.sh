@@ -50,15 +50,44 @@ has()  { grep -qF -- "$1" output && ok "$2" || { bad "$2"; echo "     wanted: $1
 hasnt() { grep -qF -- "$1" output && { bad "$2"; sed 's/^/     got: /' output; } || ok "$2"; }
 
 # The pure parts
-{ echo '<?php'; awk '/^function (lims_upgrade_cron_mark|heartbeat_cron_line|crontab_with_heartbeat|cron_places_naming)\(/,/^}/' "$repo/uslims_upgrade.php"; } > f.php
-r=$(php -r 'require $argv[1];
+{ echo '<?php'; awk '/^function (lims_upgrade_cron_mark|heartbeat_cron_line|crontab_with_heartbeat|cron_places_running)\(/,/^}/' "$repo/uslims_upgrade.php"; } > f.php
+H0=/home/us3/lims/bin/dispatch_heartbeat_check.php
+r=$(cd "$repo" && php -r 'require "utility.php"; require $argv[1];
     echo json_encode([crontab_with_heartbeat("SHELL=/bin/bash\n# keep\n\n", "/h/d.php"), crontab_with_heartbeat("", "/h/d.php"),
                       crontab_with_heartbeat("x", "/h/d.php"),
-                      cron_places_naming(["us3" => "", "/etc/crontab" => "#lims-upgrade#*/5 x d.php\n", "/etc/cron.d/a" => "d.php"], "d.php")]);' f.php)
+                      cron_places_running(["us3" => "", "/etc/crontab" => "#lims-upgrade#*/5 * * * * us3 php /h/dispatch_heartbeat_check.php\n",
+                                           "/etc/cron.d/a" => "*/5 * * * * root /usr/bin/php /h/dispatch_heartbeat_check.php\n",
+                                           "/etc/cron.d/inv" => "0 1 * * * us3 /usr/bin/test -f /h/dispatch_heartbeat_check.php\n"], "dispatch_heartbeat_check.php")]);' "$fixture/f.php")
 want='["SHELL=\/bin\/bash\n# keep\n#lims-upgrade#*\/5 * * * * us3 \/usr\/bin\/php \/h\/d.php >\/dev\/null 2>&1\n","#lims-upgrade#*\/5 * * * * us3 \/usr\/bin\/php \/h\/d.php >\/dev\/null 2>&1\n","x\n#lims-upgrade#*\/5 * * * * us3 \/usr\/bin\/php \/h\/d.php >\/dev\/null 2>&1\n",["\/etc\/crontab","\/etc\/cron.d\/a"]]'
 [ "$r" = "$want" ] \
-    && ok "crontab_with_heartbeat() appends the marked line after the text, ending in one newline; cron_places_naming() counts commented lines" \
+    && ok "crontab_with_heartbeat() appends the marked line after the text, ending in one newline; cron_places_running() counts a commented-out run and not test -f" \
     || { bad "pure functions"; echo "     got:    $r"; echo "     wanted: $want"; }
+
+# lims_cron_line_program(): what a line runs, through the wrappers LIMS crontabs use
+r=$(cd "$repo" && php -r 'require "utility.php";
+    $cases = [
+        ["*/5 * * * * us3 /usr/bin/php $argv[1] >/dev/null 2>&1", true, false],
+        ["*/12 * * * * us3 /usr/bin/cronic php /home/us3/lims/bin/cluster_status.php", true, false],
+        ["*/5 * * * *   cd /home/us3/lims/bin; /usr/bin/php $argv[1] >/dev/null 2>&1", false, false],
+        ["*/12 * * * *  cd /home/us3/lims/bin; cronic /usr/bin/php /home/us3/lims/bin/update_notice.php", false, false],
+        ["15 2 * * * /home/us3/lims/bin/save-jobstats.sh", false, false],
+        ["@reboot us3 cd /home/us3/lims/bin && php listen.php", true, false],
+        ["0 3 * * * root nice -n 10 timeout 2h env X=1 php -d memory_limit=1G /u/uslims_daily_backup.php", true, false],
+        ["0 1 * * * us3 /usr/bin/test -f $argv[1]", true, false],
+        ["0 1 * * * us3 ls -l $argv[1] | mail root", true, false],
+        ["#*/5 * * * * us3 /usr/bin/php $argv[1]", true, false],
+        ["#*/5 * * * * us3 /usr/bin/php $argv[1]", true, true],
+        ["#lims-upgrade#*/5 * * * * us3 /usr/bin/php $argv[1]", true, true],
+        ["# the dispatch worker heartbeat check, see $argv[1]", true, true],
+        ["MAILTO=root", true, false],
+    ];
+    $out = [];
+    foreach ($cases as $c) { $p = lims_cron_line_program($c[0], $c[1], $a, $c[2]); $out[] = $p === "" ? "-" : $p . ($a !== "" ? "@$a" : ""); }
+    echo implode(" ", $out);' "$H0")
+want="dispatch_heartbeat_check.php@us3 cluster_status.php@us3 dispatch_heartbeat_check.php update_notice.php save-jobstats.sh listen.php@us3 uslims_daily_backup.php@root - - - dispatch_heartbeat_check.php@us3 dispatch_heartbeat_check.php@us3 - -"
+[ "$r" = "$want" ] \
+    && ok "lims_cron_line_program() sees through cd, cronic, nice, timeout, env and php options; test -f, ls and prose run nothing; a commented line counts only when asked" \
+    || { bad "lims_cron_line_program()"; echo "     got:    $r"; echo "     wanted: $want"; }
 
 # No heartbeat script (a gridctl before 4.3.0): nothing about it
 printf 'SHELL=/bin/bash\n#lims-upgrade#*/12 * * * * us3 /usr/bin/cronic php /home/us3/lims/bin/cluster_status.php\n' > /etc/crontab
@@ -90,6 +119,17 @@ cp /etc/crontab crontab.added
 run --apply
 has "[ok   ] a cron line runs the dispatch heartbeat check (/etc/crontab)" "a rerun finds it"
 cmp -s /etc/crontab crontab.added && ok "... and adds no second line" || bad "rerun changed /etc/crontab"
+
+# A line that only checks the file exists runs nothing: the check is still added, once
+cp crontab.orig /etc/crontab
+printf '0 1 * * * us3 /usr/bin/test -f %s\n' "$H" > /etc/cron.d/inventory
+run --apply
+has "/etc/crontab: dispatch heartbeat check added" "an inventory line (test -f on the script) doesn't count: the check is added"
+[ "$(grep -cxF "#lims-upgrade#$LINE" /etc/crontab)" = 1 ] && ok "... exactly one marked entry" || { bad "marked entries:"; grep -n heartbeat /etc/crontab; }
+[ "$(cat /etc/cron.d/inventory)" = "0 1 * * * us3 /usr/bin/test -f $H" ] && ok "... and the inventory line is left as it is" || bad "the inventory line changed"
+run --apply
+[ "$(grep -cxF "#lims-upgrade#$LINE" /etc/crontab)" = 1 ] && ok "... and a rerun adds no second one" || bad "a rerun added another"
+rm /etc/cron.d/inventory
 
 # A line elsewhere, live or commented out (possibly off on purpose): left alone
 cp crontab.orig /etc/crontab
