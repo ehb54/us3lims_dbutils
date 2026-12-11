@@ -61,3 +61,48 @@ Runs as root in the same images. It takes `git_cmd()`, `git_update()`, `give_bac
 - a root-owned symlink in the checkout that points outside it is handed back itself (`chown -h`), and its target stays root's, also after the `chown -R` the updates do;
 - a checkout reached through a symlink (`/opt/ultrascan3` -> `/home/<someone>/ultrascan3`) behaves like a real one: it's trusted by its real path, so a status as root works on git 2.43; an update leaves nothing root-owned; and the hand-back and `own_checkout_cmd()` (the `chown -R` the updates do) change the checkout, not only the link;
 - no git call in a checkout in `uslims_git_info.php` goes around `git_cmd()`.
+
+## clusters_test.sh (ultrascan-tickets#1411)
+
+Runs as root in the same images. It runs `uslims_clusters.php --compare` and `--slurm-memory` on a fixture document root (a `global_config.php`, its template, common's `VERSION` and a stand-in for `jobsubmit::site_directive_error()`), with no `db_config.php`. A stand-in `scontrol` prints `fixtures/slurm/{off,on}-*.txt`. These were cut from a Slurm 26.05.5 host before and after us3lims-roles' `upgrade-lims-slurm` turned its memory limits on (`RealMemory` 15809, `DefMemPerCPU` 988). The tests check that:
+
+- `--compare` shows a value that differs, keys and entries only one side has, and not what is the same;
+- with common at 4.3.0-dev, an active entry gets a problem line for no `env_script_lines`, a remote entry for no `status_script`, a `mempercore` that `sbatch_directives` override, and what `site_directive_error()` refuses; an inactive entry gets none;
+- with common at 4.2.0, the entries are still compared, with no problem lines, and a note says why;
+- `--slurm-memory` with the limits off names what is missing, says a job with no memory request has no limit, and says Slurm refuses one that asks for memory;
+- with the limits on, a job with no request is held to `DefMemPerCPU` times its tasks, a `mempercore` past `RealMemory` is refused, and a `--mem=4G` directive is read as 4096 MB;
+- with stand-in `slurmd -C`, `mariadbd --verbose --help` and `ps`, the recommendation is memory minus MariaDB's buffers and 1 GB minus the headroom: `RealMemory` 15921 MB, `DefMemPerCPU` 995 MB. `recommended_slurm_memory()` also covers a large host, no MariaDB, a MariaDB holding more than its buffers, and a host too small for any;
+- with no `scontrol`, it says so and still lists the local entries;
+- `--compare` alone prints no instance listing, while `--compare --list` goes on to it;
+- `slurm_mem_mb()`, `slurm_records()`, `slurm_config_values()` and `mariadb_help_values()` read Slurm's sizes, `-o` records, `show config` lines and MariaDB's settings.
+
+## clusters_edit_test.sh (ultrascan-tickets#1411)
+
+Runs as root in the same images. It runs `uslims_clusters.php --add`, `--activate` and `--deactivate` on a fixture document root: a `global_config.php` with a `$subport` reference and a later line that sets one entry, and a `uslims3_newlims` list with double-quoted keys. The tests check that:
+
+- a dry run shows the change as a diff, changes nothing and makes no backup directory;
+- `--add --from` copies the source entry's own text (`$subport` included), placed right after it. `--set` changes a key in place, or adds it on a line of its own, lined up with the others;
+- `--apply` writes a file that parses, and the new entry reads as the source with the `--set` keys. Every other entry reads as before. Owner and mode are kept. The original goes into a backup directory (mode 700, copies 600), with a log of the command and the change;
+- an existing name, a missing source, a name with a space, `--add` with no source, `--set` without `--add`, `--apply` alone and an edit with a report are refused;
+- `--set` reads a JSON array, a JSON string with a line break and plain text, and writes PHP literals. `--from-template` copies the template's entry;
+- after `--add` or `--activate --apply` leaves the entry active, a stand-in `cluster_status.php` runs as us3, from gridctl's directory, with us3's HOME. `--deactivate` and an entry added inactive don't run it. A missing one is said so, and a failing one gets the command to run by hand, while the edit still succeeds;
+- `--edit name --set key=value` changes a key of an existing entry where it stands and adds a new one on a line of its own, lined up; nothing else changes. A key already at that value is said so, and an active entry's edit runs `cluster_status.php`. `--edit` with no `--set`, of a missing entry, or with `--in-lists` is refused, as is one a later line would undo;
+- `--activate` and `--deactivate` change `active` only, and with `--in-lists` do the same in the instance list. An entry already in that state is left alone;
+- `--add --in-lists` copies the source's list entry in the list's own quotes, backs the list up too, and warns that the roles may replace the `uslims3_newlims` list;
+- an edit that a later line would undo is refused, with that line named, and nothing is changed;
+- a `global_config.php` with a setting made from `__DIR__` (`$site_data_dir = __DIR__ . "/data"`) takes an `--edit`, dry run and `--apply`, also through a symlinked document root and a relative one (`--wwwpath ../www`): the result is checked in the file's own directory, compared resolved, so the setting reads as in the file, and no check file is left there;
+- run as an account that can't write the file's directory, it is refused at that check; one that may write the directory but not the file is refused at the write; either way before anything is written;
+- `php_value_text()`, `cluster_set_option()`, `php_string_value()` and `php_key_like()` give the expected results.
+
+## clusters_slurm_test.sh (ultrascan-tickets#1411)
+
+Runs as root in the same images. It runs `uslims_clusters.php --slurm-memory-on` and `--slurm-memory-off` against stand-ins for `systemctl`, `scontrol`, `slurmd`, `sbatch`, `squeue`, `ps` and `mariadbd`. The stand-ins read the fixture's own `slurm.conf` and `cgroup.conf`, in a temporary directory named by `SLURM_CONF`, so Slurm "reads" what the tool wrote. The probe job reports a limit from those files; `PROBE=bad` makes it report a wrong one. No system file is touched. The tests check that:
+
+- a dry run shows each change as a diff, with the recommendation's values, and writes and restarts nothing;
+- `--apply` with given values writes them, each in its place (a commented `#TaskPlugin=` line taken over, `cgroup.conf` made with mode 644 when missing). It restarts `slurmctld`, then `slurmd`, backs up and logs (the probe included), and the same again changes nothing;
+- `--slurm-memory-off` drops `_Memory`, comments out `DefMemPerCPU` and sets `ConstrainRAMSpace=no`, keeping `RealMemory`; on again takes the commented line back;
+- a probe with the wrong limit stops with an error, puts `slurm.conf` back, removes the `cgroup.conf` it made, and restarts Slurm with them;
+- queued jobs, an `squeue` that fails (exit 1, a message on stderr, nothing on stdout: the queue is unknown, so neither file is written, nothing restarts and no backup directory is made, on or off), a `RealMemory` above the host's memory, a run as us3, several nodes, an unsupported `SelectTypeParameters`, `--real-memory` with off, and another mode are refused before anything changes;
+- `slurm_conf_edited()` replaces, takes a commented line, comments out the rest, inserts after a named line, appends and sets `RealMemory` as us3lims-roles' `slurm_conf_tool.py` does; `slurm_conf_nodes()` and `slurm_probe_problem()` give the expected results.
+
+Run against a copy whose probe check always passes, the bad-probe checks fail.
