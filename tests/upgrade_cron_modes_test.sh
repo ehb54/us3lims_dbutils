@@ -56,6 +56,10 @@ MAILTO="root"
 30 1 * * * root /usr/local/sbin/unrelated.sh
 # nightly inventory: only checks that the file is there
 0 1 * * * us3 /usr/bin/test -f /home/us3/lims/bin/dispatch_heartbeat_check.php
+# nightly lint: only checks the syntax
+0 2 * * * us3 php -l /home/us3/lims/bin/dispatch_heartbeat_check.php
+# a monitor started through the shell's exec
+*/5 * * * * us3 exec /usr/bin/php /home/us3/lims/bin/jobmonitor.php
 TAB
 # A file in /etc/cron.d named like /etc/crontab, with its own LIMS line: its backup must not take /etc/crontab's place
 printf '*/20 * * * * us3 /usr/bin/cronic php /home/us3/lims/bin/update_notice.php\n' > /etc/cron.d/crontab
@@ -64,14 +68,23 @@ ln -sf /etc/cron.d/lims-backup /etc/cron.d/lims-backup-link
 printf '*/12 * * * * cd /home/us3/lims/bin; cronic /usr/bin/php /home/us3/lims/bin/update_notice.php\n15 2 * * * /home/us3/lims/bin/save-jobstats.sh\n0 * * * * php /home/us3/lims/bin/gridctl.php\n' > "$fixture/crontab.us3"
 cp /etc/crontab "$fixture/etc.orig"; cp /etc/cron.d/lims-backup "$fixture/crond.orig"; cp /etc/cron.d/crontab "$fixture/crond-crontab.orig"; cp "$fixture/crontab.us3" "$fixture/us3.orig"
 INV="0 1 * * * us3 /usr/bin/test -f /home/us3/lims/bin/dispatch_heartbeat_check.php"
+LINT="0 2 * * * us3 php -l /home/us3/lims/bin/dispatch_heartbeat_check.php"
+EXEC="*/5 * * * * us3 exec /usr/bin/php /home/us3/lims/bin/jobmonitor.php"
+# While live, the exec'd monitor blocks step 1's idle check; the inventory and lint lines don't (review on #75)
+{ echo '<?php'; awk '/^function (lims_cron_line_live|live_lims_crontabs)\(/,/^}/' "$UP"; } > "$fixture/g.php"
+r=$(cd "$fixture/utils" && php -r 'require "utility.php"; require $argv[1]; $l = live_lims_crontabs(); echo json_encode($l["/etc/crontab"] ?? []);' "$fixture/g.php")
+case "$r" in *jobmonitor.php*) ok "the exec'd monitor blocks step 1 while live";; *) bad "step 1 misses the exec'd monitor: $r";; esac
+case "$r" in *test\ -f*|*php\ -l*) bad "step 1 counts the inventory or lint line: $r";; *) ok "... and the inventory and lint lines don't";; esac
 
 echo "== --cron-off"
 run --cron-off
 rc 0 "a dry run exits 0"
 has "[todo ] /etc/crontab: turn off: */12 * * * * us3 /usr/bin/cronic php /home/us3/lims/bin/cluster_status.php" "a dry run lists each live line"
 has "[todo ] us3's crontab: turn off: 0 * * * * php /home/us3/lims/bin/gridctl.php" "... in us3's crontab too"
-has "Dry run: nothing was changed. 7 line(s) would be turned off; rerun with --apply." "... seven lines, nothing changed"
+has "Dry run: nothing was changed. 8 line(s) would be turned off; rerun with --apply." "... eight lines, nothing changed"
 hasnt "turn off: $INV" "... not the inventory line, which only checks the file"
+hasnt "turn off: $LINT" "... nor the lint line, which only checks the syntax"
+has "turn off: $EXEC" "... and the exec'd monitor among them"
 n=$(grep -c 'uslims_daily_backup' "$fixture/out"); [ "$n" = 1 ] && ok "a symlink in /etc/cron.d is read once" || bad "symlinked cron.d file listed $n times"
 hasnt "0. Stack code" "no other step runs"
 same /etc/crontab "$fixture/etc.orig" "a dry run leaves /etc/crontab alone"
@@ -82,9 +95,11 @@ run --cron-off --apply
 rc 0 "--cron-off --apply exits 0"
 has "[done ] /etc/crontab: turned off: */5 * * * * us3 /usr/bin/php /home/us3/lims/bin/dispatch_heartbeat_check.php >/dev/null 2>&1" "--apply turns each line off and says so"
 has "4 crontab(s) changed." "four crontabs changed"
-sed -e 's|^\*/12 \* \* \* \* us3 /usr/bin/cronic|#lims-upgrade#&|' -e 's|^\*/5 \* \* \* \* us3 /usr/bin/php|#lims-upgrade#&|' "$fixture/etc.orig" > "$fixture/etc.want"
+sed -e 's|^\*/12 \* \* \* \* us3 /usr/bin/cronic|#lims-upgrade#&|' -e 's|^\*/5 \* \* \* \* us3 /usr/bin/php|#lims-upgrade#&|' -e 's|^\*/5 \* \* \* \* us3 exec|#lims-upgrade#&|' "$fixture/etc.orig" > "$fixture/etc.want"
 same /etc/crontab "$fixture/etc.want" "/etc/crontab: only the two live LIMS lines marked; the line off on purpose, the unrelated line and the inventory line as they were"
 grep -qxF "$INV" /etc/crontab && ok "... the inventory line still runs through the upgrade" || bad "the inventory line was turned off"
+grep -qxF "$LINT" /etc/crontab && ok "... the lint line too" || bad "the lint line was turned off"
+grep -qxF "#lims-upgrade#$EXEC" /etc/crontab && ok "... and the exec'd monitor is marked off" || bad "the exec'd monitor was left live"
 r=$(cd "$fixture/utils" && php -r 'require "utility.php"; require $argv[1]; echo json_encode(live_lims_crontabs());' "$fixture/f.php")
 [ "$r" = "[]" ] && ok "step 1's idle check sees no live LIMS line after --cron-off, the inventory line included" || bad "step 1 still sees live lines: $r"
 [ "$(cat /etc/cron.d/lims-backup)" = "#lims-upgrade#0 3 * * * root php /home/us3/lims/database/utils/uslims_daily_backup.php" ] && ok "/etc/cron.d: the backup line marked, through the file and not twice through its link" || { bad "/etc/cron.d/lims-backup:"; cat /etc/cron.d/lims-backup; }
@@ -120,6 +135,8 @@ same /etc/crontab "$fixture/etc.back" "/etc/crontab is as before --cron-off, plu
 same /etc/cron.d/lims-backup "$fixture/crond.orig" "/etc/cron.d is as before"
 same /etc/cron.d/crontab "$fixture/crond-crontab.orig" "... /etc/cron.d/crontab too"
 grep -qxF "$INV" /etc/crontab && ok "... and the inventory line is still as it was" || bad "the inventory line changed after --cron-on"
+grep -qxF "$LINT" /etc/crontab && ok "... the lint line too" || bad "the lint line changed after --cron-on"
+grep -qxF "$EXEC" /etc/crontab && ok "... and the exec'd monitor is back on" || bad "the exec'd monitor wasn't restored"
 grep -v gridctl.php "$fixture/us3.orig" > "$fixture/us3.back"; echo "#lims-upgrade#0 * * * * php /home/us3/lims/bin/gridctl.php" >> "$fixture/us3.back"
 same "$fixture/crontab.us3" "$fixture/us3.back" "us3's crontab is as before, but the retired controller stays off"
 run --cron-on --apply
