@@ -106,3 +106,18 @@ Runs as root in the same images. It runs `uslims_clusters.php --slurm-memory-on`
 - `slurm_conf_edited()` replaces, takes a commented line, comments out the rest, inserts after a named line, appends and sets `RealMemory` as us3lims-roles' `slurm_conf_tool.py` does; `slurm_conf_nodes()` and `slurm_probe_problem()` give the expected results.
 
 Run against a copy whose probe check always passes, the bad-probe checks fail.
+
+## upgrade_heartbeat_cron_test.sh (ultrascan-tickets#1415)
+
+Runs as root in the same images, since step 6 writes `/etc/crontab`. It runs `uslims_upgrade.php` step 6 alone, as `upgrade_cluster_settings_test.sh` runs step 3, with gridctl in a fixture directory and a stand-in `crontab` for us3's. The tests check that:
+
+- `crontab_with_heartbeat()` appends the line, marked `#lims-upgrade#`, after the text and ends in one newline; `cron_places_running()` counts a commented-out line that runs the script, and not one that only names it;
+- `lims_cron_line_program()` (`utility.php`) finds the program a line runs through `cd dir;`, `cronic`, `nice -n`, `timeout`, `env`, `flock`, `sudo -u`, `su - us3 -c "..."`, `runuser`, `sh -c`, assignments and php options, for the roles' and gridctl's line formats, `@reboot`, and a script run directly; `exec`, `command`; `test -f`, `ls`, `grep`, php in a mode that doesn't run the script (`-l`, `--syntax-check`) and `bash -n` run nothing, nor does prose in a comment; a commented-out line counts only when asked;
+- an inventory line in `/etc/cron.d` that runs `test -f` on the script doesn't count: `--apply` adds exactly one marked line, leaves the inventory line alone, and a rerun adds no second one; nor does a lint job (`php -l` on the script), next to which `--apply` adds exactly one marked line;
+- with no `dispatch_heartbeat_check.php` in gridctl (before 4.3.0), step 6 says nothing about it and leaves `/etc/crontab` alone;
+- `--check` lists the addition as a pending change, naming the line, and writes nothing;
+- `--apply` adds it at the end of `/etc/crontab` as one change, keeps every other line, and backs up the original; the roles' printed restore (`sed ... s/^#lims-upgrade#//`) turns it into the line the roles' own cron task writes;
+- a rerun finds it and adds no second line;
+- a line in `/etc/cron.d`, even commented out, or gridctl's `crontab_us3.txt` line in us3's crontab, counts, and `/etc/crontab` is left alone;
+- with us3's crontab unreadable, nothing is added, with a note;
+- with no `/etc/crontab`, one is created holding the line and listed in `created.txt`.
