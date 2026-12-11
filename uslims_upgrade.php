@@ -160,7 +160,8 @@ except db_config.php, which the backout put back from pre-upgrade-db_config.php:
 
   1. a copy is the original: put global_config.php, listen-config.php,
      dbinst-base.v1.php, runtime_advisory_<family>.json, known_hosts.<account>,
-     authorized_keys.<account>, the cron files, us3.crontab and lims-common-alias.conf back,
+     authorized_keys.<account>, crontab, cron.d_<name> (to /etc/cron.d/<name>), us3.crontab and
+     lims-common-alias.conf back,
      and each config.<name> to the instance, webinfo or newinst config.php it came from,
      ultrascan-airavata-bridge to common/class/ (--remove-retired moved it there), and
      lims-bin-cluster_config.php to ~us3/lims/bin/cluster_config.php (step 3 moved it
@@ -218,7 +219,8 @@ Options
 --apply                      : make the changes (each changed file is backed up first)
 --cron-off                   : only turn the live LIMS cron lines off for an upgrade, in us3's
                                crontab, /etc/crontab and /etc/cron.d, each marked #lims-upgrade#,
-                               and stop; nothing else is checked or changed. With --apply it
+                               and stop; nothing else is checked or changed. A line counts when
+                               it runs a LIMS program; one that only names it (test -f) runs on. With --apply it
                                makes the change, backing up each crontab first; without, it
                                lists the lines. Step 1 needs these lines off. Run it at step 1 of
                                README.md's "Upgrading a host" (dbutils 4.3.0 or later)
@@ -831,9 +833,16 @@ function ensure_backup_dir() {
     return $util_backup_dir;
 }
 
-## Where backup_file() puts a copy of $path, and a place to save other originals.
+## The name a file's copy gets in the run's backup directory: its own name, except a file in
+## /etc/cron.d, which gets cron.d_<name>, so /etc/cron.d/crontab's copy can't take the place of
+## /etc/crontab's. Pure.
+function backup_copy_name( $path ) {
+    return dirname( (string) $path ) === '/etc/cron.d' ? 'cron.d_' . basename( $path ) : basename( (string) $path );
+}
+
+## Where write_file() puts a copy of $path, and a place to save other originals.
 function backup_path( $name ) {
-    return ensure_backup_dir() . '/' . basename( $name );
+    return ensure_backup_dir() . '/' . backup_copy_name( $name );
 }
 
 ## The $common_dir value every other on-disk default already assumes for a
@@ -957,8 +966,15 @@ function write_file( $path, $contents, $verify = true ) {
     if ( is_file( $path ) ) {
         ## Once per run: a second rewrite would replace the original with the first rewrite.
         if ( !isset( $written_backups[ $path ] ) ) {
-            ensure_backup_dir();
-            backup_file( $path );
+            ## Under backup_copy_name(), not utility.php's backup_file(), which names every copy by its
+            ## basename alone, so /etc/cron.d/crontab's copy overwrote /etc/crontab's.
+            $copy = backup_path( $path );
+            if ( !copy( $path, $copy ) ) {
+                error_exit( "could not back up $path to $copy; nothing was written to it" );
+            }
+            ## Config copies hold database passwords: readable by root only.
+            chmod( $copy, 0600 );
+            echo "Original $path backed up in to " . dirname( $copy ) . ( basename( $copy ) !== basename( $path ) ? " as " . basename( $copy ) : '' ) . "\n";
             $written_backups[ $path ] = true;
         }
         $saved = backup_path( $path );
@@ -1293,17 +1309,19 @@ function crontab_with_heartbeat( $text, $script ) {
     return ( $base === '' ? '' : "$base\n" ) . lims_upgrade_cron_mark() . heartbeat_cron_line( $script ) . "\n";
 }
 
-## A live LIMS cron line: not blank, not a comment, and naming a LIMS script, as step 1's idle check reads it.
-function lims_cron_line_live( $line ) {
-    return trim( $line ) !== '' && !preg_match( '/^\s*#/', $line ) && preg_match( lims_cron_script_regex(), $line );
+## A live LIMS cron line: one that runs a LIMS program (lims_cron_line_program()), as step 1's idle check
+## reads it. A line that only names a LIMS file, such as an inventory job's test -f, is not one, and runs
+## on through the upgrade. $system: the line is from /etc/crontab or /etc/cron.d.
+function lims_cron_line_live( $line, $system ) {
+    return lims_cron_line_program( $line, $system ) !== '';
 }
 
 ## $text with each live LIMS cron line turned off with the upgrade's mark; $off gets those lines. Pure.
-function crontab_lims_off( $text, &$off = null ) {
+function crontab_lims_off( $text, $system, &$off = null ) {
     $off = [];
     $lines = explode( "\n", (string) $text );
     foreach ( $lines as $i => $line ) {
-        if ( lims_cron_line_live( $line ) ) {
+        if ( lims_cron_line_live( $line, $system ) ) {
             $lines[ $i ] = lims_upgrade_cron_mark() . $line;
             $off[] = trim( $line );
         }
@@ -1314,13 +1332,13 @@ function crontab_lims_off( $text, &$off = null ) {
 ## $text with each line the upgrade's mark turned off back on; $on gets those lines. A retired
 ## gridctl.php, gridctl_pro.php or gridctl_dev.php line stays off ($retired), as the roles' restore
 ## leaves it. A LIMS line commented out some other way is left alone ($other): it may be off on purpose. Pure.
-function crontab_lims_on( $text, &$on = null, &$retired = null, &$other = null ) {
+function crontab_lims_on( $text, $system, &$on = null, &$retired = null, &$other = null ) {
     $on = $retired = $other = [];
     $mark = lims_upgrade_cron_mark();
     $lines = explode( "\n", (string) $text );
     foreach ( $lines as $i => $line ) {
         if ( strpos( $line, $mark ) !== 0 ) {
-            if ( preg_match( '/^\s*#/', $line ) && preg_match( lims_cron_script_regex(), $line ) ) {
+            if ( preg_match( '/^\s*#/', $line ) && lims_cron_line_program( $line, $system, $account, true ) !== '' ) {
                 $other[] = trim( $line );
             }
             continue;
@@ -1385,10 +1403,10 @@ function cron_mode_run( $mode ) {
         }
         $label = $where === 'us3' ? "us3's crontab" : $where;
         if ( $mode === 'off' ) {
-            $new = crontab_lims_off( $text, $lines );
+            $new = crontab_lims_off( $text, $where !== 'us3', $lines );
             $retired = $other = [];
         } else {
-            $new = crontab_lims_on( $text, $lines, $retired, $other );
+            $new = crontab_lims_on( $text, $where !== 'us3', $lines, $retired, $other );
         }
         foreach ( $retired as $line ) {
             report( 'note', "$label: left off, retired (per-job monitors handle jobs): $line" );
@@ -2098,7 +2116,6 @@ function cleanup_claims( $us3_home ) {
 ## or a file path. An upgrade needs these commented out: left running, cron
 ## restarts the listener or a controller partway through.
 function live_lims_crontabs() {
-    $lims = lims_cron_script_regex();
     list( $us3_tab, $err, $rc ) = capture( 'crontab -l -u us3' );
     $tabs = [ 'us3' => $rc === 0 ? $us3_tab : '' ];
     ## Keyed by realpath, not the glob path, so a symlink under /etc/cron.d
@@ -2119,11 +2136,9 @@ function live_lims_crontabs() {
     $live = [];
     foreach ( $tabs as $where => $text ) {
         foreach ( explode( "\n", $text ) as $line ) {
-            ## A commented entry is exactly what the operator is asked to leave.
-            if ( preg_match( '/^\s*#/', $line ) || trim( $line ) === '' ) {
-                continue;
-            }
-            if ( preg_match( $lims, $line ) ) {
+            ## A line that runs a LIMS program; a commented one is exactly what the operator is asked to
+            ## leave, and one that only names a LIMS file (an inventory job's test -f) runs none.
+            if ( lims_cron_line_live( $line, $where !== 'us3' ) ) {
                 $live[ $where ][] = trim( $line );
             }
         }

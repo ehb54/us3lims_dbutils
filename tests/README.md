@@ -81,9 +81,9 @@ Runs as root in the same images, since step 6 writes `/etc/crontab`. It runs `us
 
 Runs as root in the same images, since the modes write `/etc/crontab`, `/etc/cron.d` and us3's crontab (through a stand-in `crontab`). It runs `uslims_upgrade.php --cron-off` and `--cron-on` whole, on crontabs laid out as the roles leave them, plus a line off on purpose, an unrelated line, a symlink in `/etc/cron.d` and a leftover `gridctl.php` line in us3's crontab. The tests check that:
 
-- `crontab_lims_off()` marks only live LIMS lines, and a second call changes nothing; `crontab_lims_on()` unmarks all but a retired gridctl line, and lists a LIMS line commented out without the mark;
+- `crontab_lims_off()` marks only lines that run a LIMS program, not an inventory job's `test -f` on one, and a second call changes nothing; `crontab_lims_on()` unmarks all but a retired gridctl line, and lists a LIMS line commented out without the mark;
 - a dry run lists each line it would change, reads a symlinked `/etc/cron.d` file once, runs no other step, and changes and creates nothing;
-- `--cron-off --apply` marks exactly the live LIMS lines in all three places, keeps the link a link, backs up `/etc/crontab` and us3's crontab, and keeps the run's report; a second run changes nothing;
-- `--cron-on` lists the retired controller it leaves off and the line off on purpose it leaves alone; with `--apply` the crontabs are as they were before `--cron-off`, except that the retired controller stays off and step 6's heartbeat line is on; a second run changes nothing;
+- `--cron-off --apply` marks exactly the live LIMS lines in all three places, leaves the inventory line running, keeps the link a link, and keeps the run's report; step 1's idle check then sees no live LIMS line; `/etc/crontab` and a distinct `/etc/cron.d/crontab` are backed up as `crontab` and `cron.d_crontab`, each byte for byte, so both restore as the README's table says, and us3's crontab as `us3.crontab`; a second run changes nothing;
+- `--cron-on` lists the retired controller it leaves off and the line off on purpose it leaves alone; with `--apply` the crontabs are as they were before `--cron-off`, the inventory line and `/etc/cron.d/crontab` included, except that the retired controller stays off and step 6's heartbeat line is on; a second run changes nothing;
 - `--cron-off` with `--cron-on`, or either with `--status`, is refused; with us3's crontab unreadable the run fails, saying so, and still turns off the lines elsewhere.
 
