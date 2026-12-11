@@ -1537,18 +1537,76 @@ function token_account_password( $role, $db, $instance_password ) {
     return substr( hash_hmac( 'sha256', "us3-token-$role:$db", (string) $instance_password ), 0, 32 );
 }
 
+## The overlay values that point the issuer and the save executable at their accounts.
+function token_overlay_values( $db, $dbuser, $instance_password ) {
+    $names = token_account_names( $dbuser );
+    return [ 'lims_token_issuer_user'     => $names[ 'issuer' ],
+             'lims_token_issuer_password' => token_account_password( 'issuer', $db, $instance_password ),
+             'token_save_user'            => $names[ 'consumer' ],
+             'token_save_password'        => token_account_password( 'consumer', $db, $instance_password ) ];
+}
+
+## Puts those values in a base+overlay instance's overlay, mode 0640 at most; a legacy config.php gets a note.
+function token_overlay_step( $label, $db, $cfg, $context, $apply ) {
+    $path = $context[ 'instance_path' ] ?? null;
+    $contract = null;
+    if ( is_string( $path ) && is_file( $path ) && strpos( (string) file_get_contents( $path ), "'schema_version'" ) !== false ) {
+        $contract = ( function ( $file ) { return include $file; } )( $path );
+    }
+    if ( !is_array( $contract ) || !isset( $contract[ 'values' ] ) ) {
+        report( 'note', "$label ($db): its configuration is not a base+overlay one; add the token account credentials to it by hand"
+                      . " or migrate it with dbinst's tools/migrate_instance_config.php" );
+        return;
+    }
+    $want = token_overlay_values( $db, $cfg[ 'dbusername' ], $cfg[ 'dbpasswd' ] );
+    if ( array_intersect_key( $contract[ 'values' ], $want ) === $want && ( fileperms( $path ) & 0007 ) === 0 ) {
+        report( 'ok', "$label ($db): the overlay has the token account credentials" );
+        return;
+    }
+    report( 'todo', "$label ($db): put the token account credentials in the overlay" );
+    if ( !$apply ) {
+        return;
+    }
+    $contract[ 'values' ] = array_merge( $contract[ 'values' ], $want );
+    $source = "<?php\n"
+            . "/* Generated configuration; do not edit by hand (that means replacing this\n"
+            . " * file wholesale -- adding or changing one of the three allowlisted keys\n"
+            . " * in 'values' below is a normal, supported edit; see CONFIGURATION.md,\n"
+            . " * \"Turning PAM or GMP on for one instance\"). */\n"
+            . 'return ' . var_export( $contract, true ) . ";\n";
+    write_file( $path, $source );
+    chmod( $path, fileperms( $path ) & 0640 );
+    report( 'done', "$label ($db): the overlay has the token account credentials" );
+}
+
 ## The routines the save executable may call with a token. It cannot create a session.
 function token_consumer_routines() {
     return [ 'validate_user', 'get_user_info', 'solution_save_capabilities', 'save_solution', 'save_solution_in_import',
              'delete_buffer', 'delete_analyte', 'get_experiment_info_by_runID', 'new_experiment', 'get_experiment_info',
              'delete_speedsteps', 'delete_rawData', 'delete_experiment_solutions', 'delete_cell_experiments',
              'new_cell_experiment', 'new_rawData', 'upload_aucData', 'new_experiment_solution',
-             'renew_session', 'end_session', 'confirm_password' ];
+             'renew_session', 'end_session', 'confirm_password', 'get_person_info' ];
+}
+
+## The functions the save executable's database layer reads an error with after a refused call.
+function token_consumer_functions() {
+    return [ 'last_error', 'last_errno' ];
+}
+
+## Routine names of one type ( PROCEDURE or FUNCTION ) in an instance database.
+function instance_routine_names( $conn, $db, $type ) {
+    $names = [];
+    $res   = mysqli_query( $conn, "SELECT ROUTINE_NAME FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = '"
+                                  . mysqli_real_escape_string( $conn, $db ) . "' AND ROUTINE_TYPE = '$type'" );
+    while ( $res && ( $row = mysqli_fetch_row( $res ) ) ) {
+        $names[] = $row[ 0 ];
+    }
+    return $names;
 }
 
 ## The statements that make the two accounts, grant them and register the issuer, each safe to run again.
 ## $routines: the instance's routine names; a consumer routine the release lacks is left out.
-function token_account_statements( $db, $dbuser, $instance_password, array $routines ) {
+function token_account_statements( $db, $dbuser, $instance_password, array $routines, array $functions = [] ) {
     $names  = token_account_names( $dbuser );
     $out    = [];
     $q      = function ( $v ) { return str_replace( [ '\\', "'" ], [ '\\\\', "''" ], (string) $v ); };
@@ -1563,6 +1621,11 @@ function token_account_statements( $db, $dbuser, $instance_password, array $rout
             foreach ( $grant as $routine ) {
                 $out[] = "GRANT EXECUTE ON PROCEDURE `$db`.`$routine` TO $acct";
             }
+            if ( $role === 'consumer' ) {
+                foreach ( array_intersect( token_consumer_functions(), $functions ) as $function ) {
+                    $out[] = "GRANT EXECUTE ON FUNCTION `$db`.`$function` TO $acct";
+                }
+            }
         }
     }
     $out[] = "INSERT IGNORE INTO `$db`.authSessionIssuer ( dbUser ) VALUES ( '" . $q( $names[ 'issuer' ] ) . "' )";
@@ -1574,16 +1637,12 @@ function token_account_statements( $db, $dbuser, $instance_password, array $rout
 ## with its password hidden and the error number: the server's message can quote the password.
 function apply_token_accounts( $root, $db, $dbuser, $instance_password ) {
     sql_identifier_or_die( $db );
-    $routines = [];
-    $res = mysqli_query( $root, "SELECT ROUTINE_NAME FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = '"
-                                . mysqli_real_escape_string( $root, $db ) . "' AND ROUTINE_TYPE = 'PROCEDURE'" );
-    while ( $res && ( $row = mysqli_fetch_row( $res ) ) ) {
-        $routines[] = $row[ 0 ];
-    }
+    $routines  = instance_routine_names( $root, $db, 'PROCEDURE' );
+    $functions = instance_routine_names( $root, $db, 'FUNCTION' );
     if ( !in_array( 'create_session_for', $routines, true ) ) {
         return "$db has no create_session_for procedure; load this release's procedures first";
     }
-    foreach ( token_account_statements( $db, $dbuser, $instance_password, $routines ) as $statement ) {
+    foreach ( token_account_statements( $db, $dbuser, $instance_password, $routines, $functions ) as $statement ) {
         try {
             $ok = @mysqli_query( $root, $statement );
         } catch ( mysqli_sql_exception $e ) {
