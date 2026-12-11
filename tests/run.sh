@@ -1,8 +1,9 @@
 #!/bin/bash
 # Regression tests for the GRANTS export (grants_export.php), the instance grants
 # (instance_grants.php), uslims_upgrade.php's --apply log, uslims_permissions.php --gfac-grants,
-# uslims_git_info.php's checkout ownership, uslims_upgrade.php's dispatch heartbeat cron line and
-# its --cron-off and --cron-on, in throwaway containers:
+# uslims_git_info.php's checkout ownership, uslims_clusters.php (reports and edits),
+# uslims_upgrade.php's dispatch heartbeat cron line and its --cron-off and --cron-on, in throwaway
+# containers:
 #   el8:  OL8,  MariaDB 10.3,  PHP 7.4
 #   el10: OL10, MariaDB 10.11, PHP 8.3
 # usage: tests/run.sh [el8|el10]...      (default: both)
@@ -24,6 +25,9 @@ for p in "$@"; do
     $ENGINE run --rm --security-opt label=disable --user root -v "$PWD":/repo:ro $img bash /repo/tests/upgrade_log_test.sh || rc=1
     $ENGINE run --rm --security-opt label=disable --user root -v "$PWD":/repo:ro $img bash /repo/tests/gfac_grants_test.sh || rc=1
     $ENGINE run --rm --security-opt label=disable --user root -v "$PWD":/repo:ro $img bash /repo/tests/git_info_owner_test.sh || rc=1
+    $ENGINE run --rm --security-opt label=disable --user root -v "$PWD":/repo:ro $img bash /repo/tests/clusters_test.sh || rc=1
+    $ENGINE run --rm --security-opt label=disable --user root -v "$PWD":/repo:ro $img bash /repo/tests/clusters_edit_test.sh || rc=1
+    $ENGINE run --rm --security-opt label=disable --user root -v "$PWD":/repo:ro $img bash /repo/tests/clusters_slurm_test.sh || rc=1
     $ENGINE run --rm --security-opt label=disable --user root -v "$PWD":/repo:ro $img bash /repo/tests/upgrade_heartbeat_cron_test.sh || rc=1
     $ENGINE run --rm --security-opt label=disable --user root -v "$PWD":/repo:ro $img bash /repo/tests/upgrade_cron_modes_test.sh || rc=1
 done
