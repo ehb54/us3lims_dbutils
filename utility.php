@@ -1513,8 +1513,9 @@ function lims_cron_script_regex() {
 
 ## The LIMS program a cron line runs, or '' when it runs none. That is the command word itself (a
 ## script run directly) or the script an interpreter (php, sh, bash) runs, after the wrappers LIMS
-## crontabs use: "cd dir;", cronic, nice, nohup, env, timeout, ionice and VAR=value. A line that
-## only names a LIMS file, such as "test -f .../dispatch_heartbeat_check.php", runs none. $system:
+## crontabs use: "cd dir;", cronic, nice, nohup, env, timeout, ionice, flock, sudo, su, runuser and
+## VAR=value; quotes are dropped, so sh -c '...' and su -c "..." are read through. A line that only
+## names a LIMS file, such as "test -f .../dispatch_heartbeat_check.php", runs none. $system:
 ## the line is from /etc/crontab or /etc/cron.d, which name the account after the schedule; $account
 ## gets it ('' otherwise). $commented: read a line commented out (by #lims-upgrade# or any leading
 ## #) as the invocation it would be; otherwise a commented-out line runs none. Pure.
@@ -1542,7 +1543,8 @@ function lims_cron_line_program( $line, $system, &$account = null, $commented = 
         $command = $m[ 2 ];
     }
     $program  = '#^' . substr( lims_cron_script_regex(), 1, -1 ) . '$#';
-    $wrappers = [ 'cronic', 'nice', 'nohup', 'env', 'timeout', 'ionice' ];
+    $wrappers = [ 'cronic', 'chronic', 'nice', 'nohup', 'env', 'timeout', 'ionice', 'flock', 'sudo', 'su', 'runuser' ];
+    $command  = str_replace( [ '"', "'" ], ' ', $command );
     foreach ( preg_split( '/\s*(?:;|&&|\|\||\|)\s*/', $command ) as $simple ) {
         $words = preg_split( '/\s+/', trim( $simple ), -1, PREG_SPLIT_NO_EMPTY );
         $i = 0;
@@ -1555,12 +1557,20 @@ function lims_cron_line_program( $line, $system, &$account = null, $commented = 
             }
             if ( in_array( $base, $wrappers, true ) ) {
                 $i++;
-                ## Its options, and the value nice -n and timeout take.
+                ## Its options, with the value nice -n, ionice -c, timeout -s/-k and sudo/runuser -u take
+                ## (su -c and runuser -c are followed by the command itself).
                 while ( $i < $n && ( $words[ $i ][ 0 ] === '-' || preg_match( '/^[A-Za-z_]\w*=/', $words[ $i ] ) ) ) {
-                    $i += in_array( $words[ $i ], [ '-n', '-c', '-s', '-k' ], true ) ? 2 : 1;
+                    $value = in_array( $words[ $i ], [ '-n', '-s', '-k', '-u', '-g', '-w', '-E' ], true )
+                          || ( $words[ $i ] === '-c' && !in_array( $base, [ 'su', 'runuser' ], true ) );
+                    $i += $value ? 2 : 1;
                 }
-                if ( $base === 'timeout' && $i < $n && preg_match( '/^\d/', $words[ $i ] ) ) {
+                ## The duration timeout takes, the lock file flock takes, the account su takes.
+                if ( in_array( $base, [ 'timeout', 'flock', 'su' ], true ) && $i < $n
+                     && ( $base !== 'timeout' || preg_match( '/^\d/', $words[ $i ] ) ) ) {
                     $i++;
+                    while ( $base === 'su' && $i < $n && $words[ $i ][ 0 ] === '-' ) {
+                        $i++;
+                    }
                 }
                 continue;
             }

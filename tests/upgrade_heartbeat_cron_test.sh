@@ -80,13 +80,19 @@ r=$(cd "$repo" && php -r 'require "utility.php";
         ["#lims-upgrade#*/5 * * * * us3 /usr/bin/php $argv[1]", true, true],
         ["# the dispatch worker heartbeat check, see $argv[1]", true, true],
         ["MAILTO=root", true, false],
+        ["@reboot root sudo -u us3 php /x/listen.php", true, false],
+        ["@reboot root su - us3 -c \"cd /x; php listen.php\"", true, false],
+        ["*/5 * * * * us3 flock -n /tmp/l /usr/bin/php $argv[1]", true, false],
+        ["*/5 * * * * us3 /bin/sh -c \"php /x/cluster_status.php\"", true, false],
+        ["*/5 * * * * root runuser -u us3 -- php /x/cluster_status.php", true, false],
+        ["0 1 * * * us3 grep -q x /x/cluster_status.php && echo ok", true, false],
     ];
     $out = [];
     foreach ($cases as $c) { $p = lims_cron_line_program($c[0], $c[1], $a, $c[2]); $out[] = $p === "" ? "-" : $p . ($a !== "" ? "@$a" : ""); }
     echo implode(" ", $out);' "$H0")
-want="dispatch_heartbeat_check.php@us3 cluster_status.php@us3 dispatch_heartbeat_check.php update_notice.php save-jobstats.sh listen.php@us3 uslims_daily_backup.php@root - - - dispatch_heartbeat_check.php@us3 dispatch_heartbeat_check.php@us3 - -"
+want="dispatch_heartbeat_check.php@us3 cluster_status.php@us3 dispatch_heartbeat_check.php update_notice.php save-jobstats.sh listen.php@us3 uslims_daily_backup.php@root - - - dispatch_heartbeat_check.php@us3 dispatch_heartbeat_check.php@us3 - - listen.php@root listen.php@root dispatch_heartbeat_check.php@us3 cluster_status.php@us3 cluster_status.php@root -"
 [ "$r" = "$want" ] \
-    && ok "lims_cron_line_program() sees through cd, cronic, nice, timeout, env and php options; test -f, ls and prose run nothing; a commented line counts only when asked" \
+    && ok "lims_cron_line_program() sees through cd, cronic, nice, timeout, env, flock, sudo, su, runuser, sh -c and php options; test -f, ls, grep and prose run nothing; a commented line counts only when asked" \
     || { bad "lims_cron_line_program()"; echo "     got:    $r"; echo "     wanted: $want"; }
 
 # No heartbeat script (a gridctl before 4.3.0): nothing about it
