@@ -1,8 +1,6 @@
 <?php
-## The web tier reads ~us3/lims/.us3lims-web.ini when it exists, so a tenant's PHP no longer reaches the host
-## credential file. It holds the sections web pages use: [gfac] and, when the host has one, [globalstats].
-## The host file stays as it is for the command-line tools. Making the host file private to the host account
-## is an operator step, listed in the report, not done here: it stops every web page still reading it.
+## Copies the [gfac] and [globalstats] sections of the host credential file into the web tier's own file.
+## Making the host file private to the host account is an operator step, not done here.
 return [
     'id'            => 'host_web_credentials',
     'since_version' => '4.3.0',
@@ -75,7 +73,7 @@ return [
         if ( function_exists( 'posix_getgrnam' ) && posix_getgrnam( $web_group ) !== false ) {
             @chgrp( $web_ini, $web_group );
         }
-        ## Made in the account's home, the file has the home label until the host's file contexts apply to it, and the web tier cannot read that.
+        ## The file made in the account's home has a label the web tier cannot read until restorecon.
         shell_exec( 'command -v restorecon >/dev/null 2>&1 && restorecon ' . escapeshellarg( $web_ini ) . ' >/dev/null 2>&1' );
         $changes++;
         report( 'done', "$web_ini made; mode of $host_ini is " . sprintf( '%04o', fileperms( $host_ini ) & 0777 )

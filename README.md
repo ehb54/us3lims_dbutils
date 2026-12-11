@@ -106,17 +106,9 @@ the tools ask (the backup tool and stage2 ask y/n). The blocks call `command cp`
    `read -rsp 'MariaDB root password: ' DBPW; export DBPW`, and `unset DBPW` after the gfac commands. `--apply` needs `DBPW` set again, to create each instance's restricted web account, and fails that step without it. Run the
    `ALTER TABLE` it prints with `mysql -u root -p -e '<the statement>'`.
 
-   The same applies on a host whose instances already have the web account: `--apply` compares the
-   account's grants with a checksum kept in `_dbutils_web_account` and, when this release changes
-   them (it narrows the account's rights on the GMP signature history and operation records), rewrites
-   them as MariaDB root, so `--check` reports a to-do and `--apply` needs `DBPW` there too.
+   On a host whose instances already have the web account, `--apply` also rewrites its grants as MariaDB root when this release changes them, so `DBPW` is needed there too.
 
-   Before the first `--apply` of this release on a production host, with the web server still
-   stopped, run the read-only GMP preflight on each instance: `mysql <instance database> <
-   ~us3/lims/database/sql/tools/gmp_integrity_report.sql`. It changes nothing; each section lists
-   one kind of stored signing anomaly (for example a signing that completed without a history row),
-   and a section with no rows has none. Look at any rows first: this release's database triggers
-   refuse changes to signed GMP evidence, so a stored anomaly cannot be corrected by an update afterwards.
+   Before the first `--apply` on a production host, with the web server stopped, run `mysql <instance database> < ~us3/lims/database/sql/tools/gmp_integrity_report.sql` on each instance. It changes nothing; look at any rows first, since this release's triggers refuse changes to signed GMP evidence.
 9. Finish as `--apply` prints at its end: uncomment the LIMS cron lines you commented out in
    step 1, except any leftover `gridctl.php`, `gridctl_pro.php` or `gridctl_dev.php` lines `--apply`
    removed (the others, such as `cluster_status.php` and the nightly backup, stay off until you do,
