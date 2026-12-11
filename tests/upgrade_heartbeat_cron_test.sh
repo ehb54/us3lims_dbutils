@@ -86,13 +86,19 @@ r=$(cd "$repo" && php -r 'require "utility.php";
         ["*/5 * * * * us3 /bin/sh -c \"php /x/cluster_status.php\"", true, false],
         ["*/5 * * * * root runuser -u us3 -- php /x/cluster_status.php", true, false],
         ["0 1 * * * us3 grep -q x /x/cluster_status.php && echo ok", true, false],
+        ["0 1 * * * us3 php -l $argv[1]", true, false],
+        ["0 1 * * * us3 /usr/bin/php -d x=1 --syntax-check $argv[1]", true, false],
+        ["15 2 * * * us3 bash -n /x/save-jobstats.sh", true, false],
+        ["*/5 * * * * us3 exec /usr/bin/php /x/jobmonitor.php", true, false],
+        ["*/5 * * * * us3 command php /x/jobmonitor.php", true, false],
+        ["*/5 * * * * us3 /usr/bin/php $argv[1] -l", true, false],
     ];
     $out = [];
     foreach ($cases as $c) { $p = lims_cron_line_program($c[0], $c[1], $a, $c[2]); $out[] = $p === "" ? "-" : $p . ($a !== "" ? "@$a" : ""); }
     echo implode(" ", $out);' "$H0")
-want="dispatch_heartbeat_check.php@us3 cluster_status.php@us3 dispatch_heartbeat_check.php update_notice.php save-jobstats.sh listen.php@us3 uslims_daily_backup.php@root - - - dispatch_heartbeat_check.php@us3 dispatch_heartbeat_check.php@us3 - - listen.php@root listen.php@root dispatch_heartbeat_check.php@us3 cluster_status.php@us3 cluster_status.php@root -"
+want="dispatch_heartbeat_check.php@us3 cluster_status.php@us3 dispatch_heartbeat_check.php update_notice.php save-jobstats.sh listen.php@us3 uslims_daily_backup.php@root - - - dispatch_heartbeat_check.php@us3 dispatch_heartbeat_check.php@us3 - - listen.php@root listen.php@root dispatch_heartbeat_check.php@us3 cluster_status.php@us3 cluster_status.php@root - - - - jobmonitor.php@us3 jobmonitor.php@us3 dispatch_heartbeat_check.php@us3"
 [ "$r" = "$want" ] \
-    && ok "lims_cron_line_program() sees through cd, cronic, nice, timeout, env, flock, sudo, su, runuser, sh -c and php options; test -f, ls, grep and prose run nothing; a commented line counts only when asked" \
+    && ok "lims_cron_line_program() sees through cd, exec, command, cronic, nice, timeout, env, flock, sudo, su, runuser, sh -c and php options; test -f, ls, grep, php -l/--syntax-check, bash -n and prose run nothing; a commented line counts only when asked" \
     || { bad "lims_cron_line_program()"; echo "     got:    $r"; echo "     wanted: $want"; }
 
 # No heartbeat script (a gridctl before 4.3.0): nothing about it
@@ -136,6 +142,14 @@ has "/etc/crontab: dispatch heartbeat check added" "an inventory line (test -f o
 run --apply
 [ "$(grep -cxF "#lims-upgrade#$LINE" /etc/crontab)" = 1 ] && ok "... and a rerun adds no second one" || bad "a rerun added another"
 rm /etc/cron.d/inventory
+# A lint job (php -l on the script) checks syntax only and runs nothing: the check is still added, once (review on #74)
+cp crontab.orig /etc/crontab
+printf '0 1 * * * us3 php -l %s\n' "$H" > /etc/cron.d/lint
+run --apply
+has "/etc/crontab: dispatch heartbeat check added" "a lint job (php -l on the script) doesn't count: the check is added"
+[ "$(grep -cxF "#lims-upgrade#$LINE" /etc/crontab)" = 1 ] && ok "... exactly one marked entry" || { bad "marked entries:"; grep -n heartbeat /etc/crontab; }
+[ "$(cat /etc/cron.d/lint)" = "0 1 * * * us3 php -l $H" ] && ok "... alongside the lint job, left as it is" || bad "the lint job changed"
+rm /etc/cron.d/lint
 
 # A line elsewhere, live or commented out (possibly off on purpose): left alone
 cp crontab.orig /etc/crontab
