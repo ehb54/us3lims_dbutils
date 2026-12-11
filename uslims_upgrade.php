@@ -121,7 +121,9 @@ Steps
     advisory pilot table -- optional, pilot-scoped; a missing SQL
     file or no CREATE privilege is a note here, not a failure)
 6 : removes leftover cron entries for the retired gridctl.php, gridctl_pro.php and
-    gridctl_dev.php, if any (normally none)
+    gridctl_dev.php, if any (normally none), and adds gridctl's dispatch heartbeat check
+    to /etc/crontab when no cron line runs it, commented out with #lims-upgrade# like the
+    other LIMS lines while the host is idle, so it comes back on with them
 7 : installs the Content-Security-Policy as Report-Only unless a policy is already
     configured (enforcing it is a later step), and installs the /common/{css,images,js}
     Apache alias us3lims-roles' config-lims-apache role normally provides, unless one is
@@ -1210,6 +1212,53 @@ function old_controller_crontabs( &$error = null ) {
         }
     }
     return $found;
+}
+
+## us3's crontab, /etc/crontab and /etc/cron.d/*, as [ where => text ]: 'us3' or a file path. $error is set
+## when us3's crontab could not be read at all, which is not the same as there being none.
+function lims_crontab_texts( &$error = null ) {
+    $error = '';
+    list( $us3_tab, $err, $rc ) = capture( 'crontab -l -u us3' );
+    if ( $rc !== 0 && !preg_match( '/no crontab for/i', $err ) ) {
+        $error = $err;
+    }
+    $tabs = [ 'us3' => $rc === 0 ? $us3_tab : '' ];
+    foreach ( array_merge( [ '/etc/crontab' ], glob( '/etc/cron.d/*' ) ?: [] ) as $file ) {
+        $tabs[ $file ] = is_file( $file ) ? (string) @file_get_contents( $file ) : '';
+    }
+    return $tabs;
+}
+
+## Where a line names $script, live or commented out, in crontab texts keyed by where they are. Pure.
+function cron_places_naming( array $tabs, $script ) {
+    $places = [];
+    foreach ( $tabs as $where => $text ) {
+        foreach ( explode( "\n", (string) $text ) as $line ) {
+            if ( strpos( $line, $script ) !== false ) {
+                $places[] = $where;
+                break;
+            }
+        }
+    }
+    return $places;
+}
+
+## The mark the upgrade's idle step puts before each LIMS cron line (the roles' printed steps: sed
+## ... s/^/#lims-upgrade#/, and back with s/^#lims-upgrade#//). Pure.
+function lims_upgrade_cron_mark() {
+    return '#lims-upgrade#';
+}
+
+## The dispatch heartbeat check's /etc/crontab line, as us3lims-roles' start-lims-services writes it. Pure.
+function heartbeat_cron_line( $script ) {
+    return "*/5 * * * * us3 /usr/bin/php $script >/dev/null 2>&1";
+}
+
+## /etc/crontab's text with the heartbeat line added at its end, off like the other LIMS lines while the
+## host is idle, so it comes back on with them. Ends in a newline, which cron needs. Pure.
+function crontab_with_heartbeat( $text, $script ) {
+    $base = rtrim( (string) $text, "\n" );
+    return ( $base === '' ? '' : "$base\n" ) . lims_upgrade_cron_mark() . heartbeat_cron_line( $script ) . "\n";
 }
 
 ## Give an account a key (if it has none) and authorize it for a local login
@@ -3928,6 +3977,42 @@ if ( !$old_crons ) {
     report( 'ok', "no gridctl.php, gridctl_pro.php or gridctl_dev.php cron entries remain" );
 }
 
+## gridctl's dispatch_heartbeat_check.php is how anyone hears that the dispatch worker died while a
+## pool is active, and it runs only from cron, as us3. us3lims-roles adds its line on a host the play
+## builds; on a host upgraded by hand nothing did. It goes in commented out with the idle step's mark:
+## live, it would fail a rerun's idle check and alert on the worker stopped for the upgrade. A line
+## already there, live or not, is left alone, since a commented-out one may be off on purpose.
+$heartbeat_script = "$gridctl_dir/dispatch_heartbeat_check.php";
+if ( is_file( $heartbeat_script ) ) {
+    $cron_tabs = lims_crontab_texts( $cron_tab_error );
+    $heartbeat_places = cron_places_naming( $cron_tabs, 'dispatch_heartbeat_check.php' );
+    if ( $heartbeat_places ) {
+        report( 'ok', "a cron line runs the dispatch heartbeat check ("
+                      . implode( ', ', array_map( function ( $w ) { return $w === 'us3' ? 'us3 crontab' : $w; }, $heartbeat_places ) ) . ")" );
+    } elseif ( $cron_tab_error !== '' ) {
+        report( 'note', "the dispatch heartbeat check was not added: the us3 crontab could not be read, and a line there may run it" );
+    } else {
+        report( 'todo', "/etc/crontab: add the dispatch heartbeat check (" . heartbeat_cron_line( $heartbeat_script )
+                        . "), commented out with " . lims_upgrade_cron_mark() . " like the other LIMS lines while the host is idle" );
+        if ( $apply && confirm( "Add the dispatch heartbeat check to /etc/crontab?" ) ) {
+            $crontab_before = $cron_tabs[ '/etc/crontab' ];
+            ## A crontab is not PHP, so this write must not be lint-checked.
+            write_file( '/etc/crontab', crontab_with_heartbeat( $crontab_before, $heartbeat_script ), false );
+            $crontab_after = (string) @file_get_contents( '/etc/crontab' );
+            $crontab_lost = array_values( array_diff( array_filter( explode( "\n", $crontab_before ), 'strlen' ), explode( "\n", $crontab_after ) ) );
+            if ( $crontab_lost ) {
+                report( 'FAIL', "/etc/crontab lost " . count( $crontab_lost ) . " line(s) adding the dispatch heartbeat check; the original is in "
+                                . backup_path( '/etc/crontab' ) . ": " . reason( implode( ' | ', $crontab_lost ) ) );
+            } elseif ( strpos( $crontab_after, lims_upgrade_cron_mark() . heartbeat_cron_line( $heartbeat_script ) ) === false ) {
+                report( 'FAIL', "/etc/crontab was written but does not have the dispatch heartbeat check" );
+            } else {
+                report( 'done', "/etc/crontab: dispatch heartbeat check added, commented out with " . lims_upgrade_cron_mark()
+                                . "; it comes back on with the other LIMS lines (original in " . backup_path( '/etc/crontab' ) . ")" );
+            }
+        }
+    }
+}
+
 ## Joins a backslash-continued directive ("Header set \\\nContent-Security-
 ## Policy ...") onto one line, so a single-line match can see both halves.
 ## \r?\n, not just \n: a file with CRLF line endings (which Apache accepts)
@@ -4570,16 +4655,15 @@ if ( $apply && !$failures && !$needs_input && !$declined ) {
     $unit_loaded = us3_listen_unit_loaded( $unit_state );
     echo "\nFinish the upgrade in this order:\n"
        . "  1. re-enable the LIMS cron entries that were commented out for the upgrade,\n"
+       . "     including the dispatch heartbeat check if step 6 added it (" . lims_upgrade_cron_mark() . "),\n"
        . "     except any leftover gridctl.php, gridctl_pro.php or gridctl_dev.php entries\n"
        . "     removed by step 6. Those scripts are no longer used; per-job monitors already\n"
-       . "     handle jobs. If the host has no dispatch heartbeat check yet (us3lims-roles\n"
-       . "     adds it), add it to /etc/crontab:\n"
-       . "     */5 * * * * us3 /usr/bin/php $us3bin/dispatch_heartbeat_check.php >/dev/null 2>&1\n"
+       . "     handle jobs.\n"
        . "  2. " . services_start_hint( $unit_loaded, $unit_state === 'active' ) . "\n"
        . "  3. refresh the cluster health table once, so no cluster shows as stale:\n"
        . "     sudo -u us3 php $gridctl_dir/cluster_status.php\n"
        . "  4. verify that only the LIMS cron entries active before the upgrade were restored,\n"
-       . "     plus the dispatch heartbeat above; do not restore entries removed by step 6.\n"
+       . "     plus the dispatch heartbeat check; do not restore entries removed by step 6.\n"
        . "     This prints nothing when none of the retired scripts is back:\n"
        . "     crontab -l -u us3 2>/dev/null | grep -E 'gridctl(_pro|_dev)?\\.php' ; grep -rE 'gridctl(_pro|_dev)?\\.php' /etc/crontab /etc/cron.d 2>/dev/null\n";
 }

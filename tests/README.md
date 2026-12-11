@@ -61,3 +61,16 @@ Runs as root in the same images. It takes `git_cmd()`, `git_update()`, `give_bac
 - a root-owned symlink in the checkout that points outside it is handed back itself (`chown -h`), and its target stays root's, also after the `chown -R` the updates do;
 - a checkout reached through a symlink (`/opt/ultrascan3` -> `/home/<someone>/ultrascan3`) behaves like a real one: it's trusted by its real path, so a status as root works on git 2.43; an update leaves nothing root-owned; and the hand-back and `own_checkout_cmd()` (the `chown -R` the updates do) change the checkout, not only the link;
 - no git call in a checkout in `uslims_git_info.php` goes around `git_cmd()`.
+
+## upgrade_heartbeat_cron_test.sh (ultrascan-tickets#1415)
+
+Runs as root in the same images, since step 6 writes `/etc/crontab`. It runs `uslims_upgrade.php` step 6 alone, as `upgrade_cluster_settings_test.sh` runs step 3, with gridctl in a fixture directory and a stand-in `crontab` for us3's. The tests check that:
+
+- `crontab_with_heartbeat()` appends the line, marked `#lims-upgrade#`, after the text and ends in one newline; `cron_places_naming()` counts commented-out lines;
+- with no `dispatch_heartbeat_check.php` in gridctl (before 4.3.0), step 6 says nothing about it and leaves `/etc/crontab` alone;
+- `--check` lists the addition as a pending change, naming the line, and writes nothing;
+- `--apply` adds it at the end of `/etc/crontab` as one change, keeps every other line, and backs up the original; the roles' printed restore (`sed ... s/^#lims-upgrade#//`) turns it into the line the roles' own cron task writes;
+- a rerun finds it and adds no second line;
+- a line in `/etc/cron.d`, even commented out, or gridctl's `crontab_us3.txt` line in us3's crontab, counts, and `/etc/crontab` is left alone;
+- with us3's crontab unreadable, nothing is added, with a note;
+- with no `/etc/crontab`, one is created holding the line and listed in `created.txt`.

@@ -1,0 +1,122 @@
+#!/bin/bash
+# Run by tests/run.sh inside a test container, as root: step 6 writes /etc/crontab.
+# uslims_upgrade.php step 6 adds gridctl's dispatch heartbeat check to /etc/crontab, commented out
+# with #lims-upgrade# like the other LIMS lines while the host is idle, when no cron line names it
+# (ultrascan-tickets#1415). Runs step 6 alone, as upgrade_cluster_settings_test.sh runs step 3.
+set -u
+repo=/repo
+fixture=$(mktemp -d)
+trap 'rm -rf "$fixture"' EXIT
+cd "$fixture"
+mkdir backups bin gridctl
+cp "$repo"/{utility,migrations}.php .
+awk '
+    /^step\( "6\. Crontabs/ { print "fixture_step_six:" }
+    /^step\( "7\. Apache/ { print "echo \"STEP 6 FINISHED pending=$pending changes=$changes failures=$failures\\n\"; return;" }
+    { print }
+    /^require_once __DIR__ .*migrations.php/ { print "require __DIR__ . \"/setup.php\"; goto fixture_step_six;" }
+' "$repo/uslims_upgrade.php" > driver.php
+cat > setup.php <<'PHP'
+<?php
+$us3bin = __DIR__;
+$gridctl_dir = __DIR__ . '/gridctl';
+$util_backup_dir = __DIR__ . '/backups';
+$apply = in_array('--apply', $argv, true);
+$assume_yes = true;
+$failures = $pending = $needs_input = $changes = 0;
+PHP
+# crontab -l -u us3: from $fixture/us3.crontab, "no crontab" when absent, unreadable when $fixture/us3.broken exists
+cat > bin/crontab <<SH
+#!/bin/sh
+[ -f $fixture/us3.broken ] && { echo "crontab: permission denied" >&2; exit 1; }
+[ -f $fixture/us3.crontab ] && { cat $fixture/us3.crontab; exit 0; }
+echo "no crontab for us3" >&2; exit 1
+SH
+chmod +x bin/crontab
+export PATH="$fixture/bin:$PATH"
+H=$fixture/gridctl/dispatch_heartbeat_check.php
+LINE="*/5 * * * * us3 /usr/bin/php $H >/dev/null 2>&1"
+mkdir -p /etc/cron.d
+
+fail=0
+ok()  { echo "ok   $1"; }
+bad() { echo "FAIL $1"; fail=1; }
+run() {
+    rm -rf backups; mkdir backups
+    php driver.php "$@" > output 2>&1
+    grep -q 'STEP 6 FINISHED' output && ! grep -Eq 'PHP (Warning|Fatal|Notice|Deprecated)' output || { echo "     step 6 did not finish:"; sed 's/^/     /' output; }
+}
+has()  { grep -qF -- "$1" output && ok "$2" || { bad "$2"; echo "     wanted: $1"; sed 's/^/     got: /' output; }; }
+hasnt() { grep -qF -- "$1" output && { bad "$2"; sed 's/^/     got: /' output; } || ok "$2"; }
+
+# The pure parts
+{ echo '<?php'; awk '/^function (lims_upgrade_cron_mark|heartbeat_cron_line|crontab_with_heartbeat|cron_places_naming)\(/,/^}/' "$repo/uslims_upgrade.php"; } > f.php
+r=$(php -r 'require $argv[1];
+    echo json_encode([crontab_with_heartbeat("SHELL=/bin/bash\n# keep\n\n", "/h/d.php"), crontab_with_heartbeat("", "/h/d.php"),
+                      crontab_with_heartbeat("x", "/h/d.php"),
+                      cron_places_naming(["us3" => "", "/etc/crontab" => "#lims-upgrade#*/5 x d.php\n", "/etc/cron.d/a" => "d.php"], "d.php")]);' f.php)
+want='["SHELL=\/bin\/bash\n# keep\n#lims-upgrade#*\/5 * * * * us3 \/usr\/bin\/php \/h\/d.php >\/dev\/null 2>&1\n","#lims-upgrade#*\/5 * * * * us3 \/usr\/bin\/php \/h\/d.php >\/dev\/null 2>&1\n","x\n#lims-upgrade#*\/5 * * * * us3 \/usr\/bin\/php \/h\/d.php >\/dev\/null 2>&1\n",["\/etc\/crontab","\/etc\/cron.d\/a"]]'
+[ "$r" = "$want" ] \
+    && ok "crontab_with_heartbeat() appends the marked line after the text, ending in one newline; cron_places_naming() counts commented lines" \
+    || { bad "pure functions"; echo "     got:    $r"; echo "     wanted: $want"; }
+
+# No heartbeat script (a gridctl before 4.3.0): nothing about it
+printf 'SHELL=/bin/bash\n#lims-upgrade#*/12 * * * * us3 /usr/bin/cronic php /home/us3/lims/bin/cluster_status.php\n' > /etc/crontab
+cp /etc/crontab crontab.orig
+run --apply
+hasnt "dispatch heartbeat" "no heartbeat script: step 6 says nothing about it"
+cmp -s /etc/crontab crontab.orig && ok "... and leaves /etc/crontab alone" || bad "/etc/crontab changed without the script"
+
+echo '<?php' > "$H"
+# --check: listed as a change, nothing written
+run --check
+has "[todo ] /etc/crontab: add the dispatch heartbeat check" "--check lists the addition as a change"
+has "/etc/crontab: add the dispatch heartbeat check ($LINE), commented out with #lims-upgrade# like the other LIMS lines while the host is idle" "... naming the line and how it goes in"
+has "pending=1" "... counted as pending"
+cmp -s /etc/crontab crontab.orig && ok "--check writes nothing" || bad "--check wrote /etc/crontab"
+
+# --apply: added at the end, commented out, every other line kept, the original backed up
+run --apply
+has "/etc/crontab: dispatch heartbeat check added, commented out with #lims-upgrade#; it comes back on with the other LIMS lines" "--apply adds it"
+has "changes=1" "... as one change"
+{ cat crontab.orig; echo "#lims-upgrade#$LINE"; } > crontab.want
+cmp -s /etc/crontab crontab.want && ok "... at the end of /etc/crontab, the other lines unchanged" || { bad "/etc/crontab after --apply:"; cat /etc/crontab; }
+cmp -s backups/crontab crontab.orig && ok "... the original backed up" || bad "no backup of the original /etc/crontab"
+# The roles' printed restore turns it on, in the line the roles' own cron task writes
+sed -E '/gridctl(_pro|_dev)?[.]php/!s/^#lims-upgrade#//' /etc/crontab | grep -qxF "$LINE" && ok "the roles' restore sed turns it on as the roles write it" || bad "restore did not give the roles' line"
+
+# A rerun: it is there now, commented out, so it is left alone
+cp /etc/crontab crontab.added
+run --apply
+has "[ok   ] a cron line runs the dispatch heartbeat check (/etc/crontab)" "a rerun finds it"
+cmp -s /etc/crontab crontab.added && ok "... and adds no second line" || bad "rerun changed /etc/crontab"
+
+# A line elsewhere, live or commented out (possibly off on purpose): left alone
+cp crontab.orig /etc/crontab
+printf '# off on purpose\n#*/5 * * * * us3 /usr/bin/php %s\n' "$H" > /etc/cron.d/lims
+run --apply
+has "a cron line runs the dispatch heartbeat check (/etc/cron.d/lims)" "a commented-out line in /etc/cron.d counts"
+cmp -s /etc/crontab crontab.orig && ok "... and /etc/crontab is left alone" || bad "/etc/crontab changed with a line in /etc/cron.d"
+rm /etc/cron.d/lims
+# gridctl's crontab_us3.txt line
+printf '*/5 * * * *   cd /home/us3/lims/bin; /usr/bin/php /home/us3/lims/bin/dispatch_heartbeat_check.php >/dev/null 2>&1\n' > us3.crontab
+run --apply
+has "a cron line runs the dispatch heartbeat check (us3 crontab)" "gridctl's crontab_us3.txt line in us3's crontab counts"
+cmp -s /etc/crontab crontab.orig && ok "... and /etc/crontab is left alone" || bad "/etc/crontab changed with a line in us3's crontab"
+rm us3.crontab
+
+# us3's crontab unreadable: not added, and said so
+touch us3.broken
+run --apply
+has "[note ] the dispatch heartbeat check was not added: the us3 crontab could not be read, and a line there may run it" "an unreadable us3 crontab: not added, with a note"
+cmp -s /etc/crontab crontab.orig && ok "... and /etc/crontab is left alone" || bad "/etc/crontab changed with us3's crontab unreadable"
+rm us3.broken
+
+# No /etc/crontab at all: created with the line
+rm -f /etc/crontab
+run --apply
+[ "$(cat /etc/crontab)" = "#lims-upgrade#$LINE" ] && ok "no /etc/crontab: created holding the line" || { bad "/etc/crontab created as:"; cat /etc/crontab; }
+grep -qxF /etc/crontab backups/created.txt && ok "... and listed in created.txt" || bad "created /etc/crontab not in created.txt"
+
+[ $fail = 0 ] && echo "upgrade heartbeat cron: all passed" || echo "upgrade heartbeat cron: FAILURES"
+exit $fail
