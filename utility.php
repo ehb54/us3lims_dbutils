@@ -245,6 +245,18 @@ function cluster_entry_is_local( $localhost ) {
     return is_string( $localhost ) ? filter_var( $localhost, FILTER_VALIDATE_BOOLEAN ) : (bool) $localhost;
 }
 
+## The directory a job's script changed into before it ran: the last "cd" line, which common's
+## submit_slurm.php writes after the cluster's env_script_lines, recorded in
+## HPCAnalysisResult.jobfile. A remote job's is <workdir>/ultrascan/<submitting host>/<database>-<request>
+## (ultrascan-tickets#1422). null for a script without one. gridctl's cleanup.php reads it the same
+## way; submission accepts only letters, digits, '.', '_', '-' and '/' in it.
+function job_dir_from_script( $script ) {
+    if ( !preg_match_all( '#^cd ([A-Za-z0-9._/-]+)$#m', (string) $script, $m ) ) {
+        return null;
+    }
+    return end( $m[ 1 ] );
+}
+
 ## global_config.php for a listen-config $class_dir, found by name from its parent, so a $class_dir
 ## that no longer exists (a 4.2.0 config's common/class_local/ after common moves to 4.3.0) still
 ## finds it; "$class_dir/../" does not resolve through a missing directory.

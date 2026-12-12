@@ -143,3 +143,7 @@ Runs as root in the same images, since the modes write `/etc/crontab`, `/etc/cro
 - `--cron-on` lists the retired controller it leaves off and the line off on purpose it leaves alone; with `--apply` the crontabs are as they were before `--cron-off`, the inventory and lint lines, the `exec`'d monitor and `/etc/cron.d/crontab` included, except that the retired controller stays off and step 6's heartbeat line is on; a second run changes nothing;
 - `--cron-off` with `--cron-on`, or either with `--status`, is refused; with us3's crontab unreadable the run fails, saying so, and still turns off the lines elsewhere.
 
+
+## job_dir_test.sh (ultrascan-tickets#1422)
+
+Runs in the same images. `uslims_jobs.php --getrundir`, `--getrun` and `--copyrun` take a request's run directory from the last `cd` line of its job script (`HPCAnalysisResult.jobfile`), through `utility.php`'s `job_dir_from_script()`. A remote job runs in `<workdir>/ultrascan/<submitting host>/<database>-<request>`. The tests check that it takes the last `cd` line when the cluster's env_script_lines change directory first, and that it takes none from a script without one, from no script, from a `cd` with characters submission refuses, or from a CRLF line. A relative workdir is kept as it is.

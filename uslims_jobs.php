@@ -2011,9 +2011,15 @@ if ( $getrundir || $getrun || $copyrun ) {
     ## instance's own $job['database']['host'], not a literal "localhost".
     $inputfile = "hpcinput-$dbhost-$db-$padreqid.tar";
 
-    ## submit_slurm's direct-ssh layout: one deterministic directory per
-    ## request, not the Airavata PROCESS_*/ directory this used to glob for.
-    $rundir = rtrim( $workdir, '/' ) . '/' . $db . sprintf( "-%06d", $reqid );
+    ## submit_slurm's direct-ssh layout: one directory per request, not the
+    ## Airavata PROCESS_*/ directory this used to glob for. The job's script names
+    ## it (a remote job's is <workdir>/ultrascan/<submitting host>/<database>-<request>,
+    ## ultrascan-tickets#1422); a request whose script names none is in the layout
+    ## before that, <workdir>/<database>-<request>.
+    $jobres = db_obj_result( $db_handle, "select jobfile from $db.HPCAnalysisResult where HPCAnalysisRequestID=" . (int) $reqid
+                                         . " order by HPCAnalysisResultID desc limit 1", false, true );
+    $rundir = job_dir_from_script( $jobres ? $jobres->{ 'jobfile' } : '' )
+              ?? rtrim( $workdir, '/' ) . '/' . $db . sprintf( "-%06d", $reqid );
 
     echoline();
     echo "$login:$rundir\n";
