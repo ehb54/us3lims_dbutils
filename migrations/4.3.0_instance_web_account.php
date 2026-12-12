@@ -116,13 +116,7 @@ return [
         }
         $contract[ 'values' ][ 'web_dbusername' ] = $web_user;
         $contract[ 'values' ][ 'web_dbpasswd' ]   = $web_pw;
-        $source = "<?php\n"
-                . "/* Generated configuration; do not edit by hand (that means replacing this\n"
-                . " * file wholesale -- adding or changing one of the three allowlisted keys\n"
-                . " * in 'values' below is a normal, supported edit; see CONFIGURATION.md,\n"
-                . " * \"Turning PAM or GMP on for one instance\"). */\n"
-                . 'return ' . var_export( $contract, true ) . ";\n";
-        write_file( $path, $source );
+        write_overlay_contract( $path, $contract );
         report( 'done', "$label ($db): the pages now connect as $web_user" );
     },
 ];

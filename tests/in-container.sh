@@ -46,4 +46,5 @@ if [ -d /us3_sql ] && [ -r /us3_sql/us3_sessions.sql ]; then
 fi
 SRC_SOCK=/var/tmp/source.sock US3_SQL_DIR=/us3_sql php /repo/tests/host_migrations_test.php || rc=1
 php /repo/tests/web_pool_test.php || rc=1
+php /repo/tests/token_overlay_test.php || rc=1
 exit $rc

@@ -1546,6 +1546,12 @@ function token_overlay_values( $db, $dbuser, $instance_password ) {
              'token_save_password'        => token_account_password( 'consumer', $db, $instance_password ) ];
 }
 
+## Writes an instance's overlay file (schema_version, instance and values).
+function write_overlay_contract( $path, $contract ) {
+    write_file( $path, "<?php\n/* Generated configuration; edit the values by hand only as CONFIGURATION.md describes. */\n"
+                     . 'return ' . var_export( $contract, true ) . ";\n" );
+}
+
 ## Puts those values in a base+overlay instance's overlay, mode 0640 at most; a legacy config.php gets a note.
 function token_overlay_step( $label, $db, $cfg, $context, $apply ) {
     $path = $context[ 'instance_path' ] ?? null;
@@ -1559,7 +1565,7 @@ function token_overlay_step( $label, $db, $cfg, $context, $apply ) {
         return;
     }
     $want = token_overlay_values( $db, $cfg[ 'dbusername' ], $cfg[ 'dbpasswd' ] );
-    if ( array_intersect_key( $contract[ 'values' ], $want ) === $want && ( fileperms( $path ) & 0007 ) === 0 ) {
+    if ( array_intersect_key( $contract[ 'values' ], $want ) == $want && ( fileperms( $path ) & 0007 ) === 0 ) {
         report( 'ok', "$label ($db): the overlay has the token account credentials" );
         return;
     }
@@ -1568,13 +1574,7 @@ function token_overlay_step( $label, $db, $cfg, $context, $apply ) {
         return;
     }
     $contract[ 'values' ] = array_merge( $contract[ 'values' ], $want );
-    $source = "<?php\n"
-            . "/* Generated configuration; do not edit by hand (that means replacing this\n"
-            . " * file wholesale -- adding or changing one of the three allowlisted keys\n"
-            . " * in 'values' below is a normal, supported edit; see CONFIGURATION.md,\n"
-            . " * \"Turning PAM or GMP on for one instance\"). */\n"
-            . 'return ' . var_export( $contract, true ) . ";\n";
-    write_file( $path, $source );
+    write_overlay_contract( $path, $contract );
     chmod( $path, fileperms( $path ) & 0640 );
     report( 'done', "$label ($db): the overlay has the token account credentials" );
 }
