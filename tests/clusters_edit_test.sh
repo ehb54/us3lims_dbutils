@@ -616,5 +616,65 @@ $d = 2;'
 r=$(php -r 'require $argv[1]; echo json_encode( [ template_placeholder( "x" ), template_placeholder( "## TODO: x" ), template_placeholder( [ "a", "TODO" ] ), template_placeholder( "TODOS" ), template_placeholder( 1 ) ] );' $work/s.php)
 [ "$r" = '[false,true,true,false,false]' ] && ok "template_placeholder() finds a TODO" || bad "template_placeholder(): $r"
 
+# uslims_upgrade.php's [input] for an active entry with no env_script_lines names a uslims_clusters.php
+# command on the upgrade's --www root, and --compare names commands on its --wwwpath. Run as printed,
+# each changes the selected root's global_config.php and not the default root's. A copy of the tool has
+# its default root moved to $work/default-www, a stand-in for /srv/www/htdocs. The selected root has a
+# space and a quote in its name, so the printed command has to quote it.
+tools=$work/tools
+def=$work/default-www
+sel="$work/the site's www"
+mkdir -p $tools "$def/common" "$sel/common"
+cp /repo/utility.php $tools/
+php -r '$n = 0; $t = str_replace( "\$wwwpath             = \"/srv/www/htdocs\";", "\$wwwpath             = \"" . $argv[3] . "\";", file_get_contents( $argv[1] ), $n ); file_put_contents( $argv[2], $t ); exit( $n === 1 ? 0 : 1 );' /repo/uslims_clusters.php $tools/uslims_clusters.php "$def" \
+    && ok "a copy of the tool whose default root is $def" || bad "could not move the copy's default root"
+{ echo '<?php'; awk '/^function (is_metascheduler_pool_entry|placeholder_value|clusters_without_env_script_lines)\(/,/^}/' /repo/uslims_upgrade.php
+  awk '/^function shell_word\(/,/^}/' /repo/utility.php; } > $tools/m.php
+cat > $work/gc-www.php <<'PHP'
+<?php
+$cluster_details = [
+    'copyme' => [ 'active' => true, 'queue' => 'batch' ],
+    'byhand' => [ 'active' => true, 'queue' => 'batch' ],
+];
+PHP
+cat > $work/tpl-www.php <<'PHP'
+<?php
+$cluster_details = [
+    'copyme' => [ 'active' => true, 'queue' => 'batch', 'env_script_lines' => "module purge\nmodule load ultrascan/mpi" ],
+    'byhand' => [ 'active' => true, 'queue' => 'batch', 'env_script_lines' => "module purge\n## TODO: load the modules" ],
+];
+PHP
+for r in "$def" "$sel"; do
+    cp $work/gc-www.php "$r/common/global_config.php"; cp $work/tpl-www.php "$r/common/global_config.php.template"
+    chown us3:us3 "$r/common/global_config.php"; chmod 644 "$r/common/global_config.php"
+done
+cp "$def/common/global_config.php" $work/def-before
+rm -rf ~us3/lims/etc/uslims_clusters-backup-*
+(cd $work/run && php $tools/uslims_clusters.php --wwwpath "$sel" --compare --cluster copyme) > $work/out 2>&1
+cmd=$(perl -ne 'print "$1\n" if /to copy keys from the template: (php .*?) \(a diff/' $work/out)
+eval "set -- $cmd"
+[ "$#" = 8 ] && [ "$2 $3" = "$tools/uslims_clusters.php --wwwpath" ] && [ "$4" = "$sel" ] && [ "$5 $6" = "--edit copyme" ] \
+    && ok "--compare names its command on the --wwwpath root, quoted for the shell" || { bad "--compare's command: $cmd"; cat $work/out; }
+php -r 'require $argv[1]; $read = function ( $f ) { include $f; return $cluster_details; };
+        foreach ( clusters_without_env_script_lines( $read( "$argv[2]/common/global_config.php" ),
+                  $read( "$argv[2]/common/global_config.php.template" ), $argv[2] ) as $m ) { echo "$m\n"; }' $tools/m.php "$sel" > $work/msgs
+perl -ne 'print "$1\n" if /: (php .*? --apply) /' $work/msgs > $work/cmds
+[ "$(wc -l < $work/cmds)" -eq 2 ] && grep -qF -- "--wwwpath '$work/the site'\\''s www' --edit copyme --set-from-template env_script_lines --apply" $work/cmds \
+    && grep -qF -- "--edit byhand --set 'env_script_lines=<setup lines>' --apply" $work/cmds \
+    && ok "the [input] names both commands with --wwwpath and the selected root" || { bad "the [input] commands"; cat $work/msgs; }
+: > $work/out
+while IFS= read -r cmd; do (cd $work/run && bash -c "$cmd") >> $work/out 2>&1 || echo "rc $? for: $cmd" >> $work/out; done < $work/cmds
+hasnt $work/out "rc " "both commands run as printed and exit 0"
+r=$(php -r 'include $argv[1]; echo json_encode( [ $cluster_details["copyme"]["env_script_lines"] ?? null, $cluster_details["byhand"]["env_script_lines"] ?? null ], JSON_UNESCAPED_SLASHES );' "$sel/common/global_config.php")
+[ "$r" = '["module purge\nmodule load ultrascan/mpi","<setup lines>"]' ] \
+    && ok "they set env_script_lines in the selected root's global_config.php: the template's, and the --set placeholder as one word" || { bad "the selected root: $r"; cat $work/out; }
+cmp -s "$def/common/global_config.php" $work/def-before && ok "the default root's global_config.php is unchanged" || { bad "the default root changed"; diff $work/def-before "$def/common/global_config.php"; }
+# The same command without --wwwpath, as printed before ultrascan-tickets#1418's review, edits the default root.
+cmd=$(head -1 $work/cmds | perl -pe 's/ --wwwpath .*? --edit / --edit /')
+(cd $work/run && bash -c "$cmd") > $work/out 2>&1
+cmp -s "$def/common/global_config.php" $work/def-before && { bad "without --wwwpath the stand-in default root was not edited: the check above proves nothing"; cat $work/out; } \
+    || ok "without --wwwpath the same command edits the default root instead (the check above can fail)"
+rm -rf ~us3/lims/etc/uslims_clusters-backup-*
+
 [ $fail = 0 ] && echo "clusters edit: all passed" || echo "clusters edit: FAILURES"
 exit $fail

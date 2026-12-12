@@ -1151,6 +1151,13 @@ function fix_single_quote( $str, $rplc = "" ) {
     return str_replace( "'", $rplc, $str );
 }
 
+## $s as one word of a command printed for an operator to run: as it is when the shell reads it as
+## itself, else single-quoted (escapeshellarg), so a path or name with a space or quote still works.
+function shell_word( $s ) {
+    $s = (string) $s;
+    return preg_match( '#^[A-Za-z0-9_@%+=:,./-]+$#', $s ) ? $s : escapeshellarg( $s );
+}
+
 ## squash an object
 ## credit https://gist.github.com/woganmay/9a98dda059246bca664c
 

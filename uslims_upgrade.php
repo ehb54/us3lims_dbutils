@@ -2405,29 +2405,31 @@ function unprobed_active_clusters( $final_clusters ) {
 }
 
 ## Active clusters whose entry has no 'env_script_lines' key, each with the uslims_clusters.php command
-## that sets it: a copy of the template's when $template (its cluster entries by name) has one for the
-## entry with no TODO in it, else the cluster's own lines. Submission refuses every job to such an entry
-## (the key is required; '' says the cluster needs no setup), and the upgrade does not add it. Pure.
-function clusters_without_env_script_lines( $final_clusters, array $template = [] ) {
-    $tool    = __DIR__ . '/uslims_clusters.php';
+## that sets it in $wwwpath's global_config.php (the upgrade's --www, given as --wwwpath): a copy of the
+## template's when $template (its cluster entries by name) has one for the entry with no TODO in it, else
+## the cluster's own lines. Submission refuses every job to such an entry (the key is required; '' says
+## the cluster needs no setup), and the upgrade does not add it. Pure.
+function clusters_without_env_script_lines( $final_clusters, array $template, $wwwpath ) {
+    $tool    = 'php ' . shell_word( __DIR__ . '/uslims_clusters.php' ) . ' --wwwpath ' . shell_word( $wwwpath );
     $missing = [];
     foreach ( $final_clusters as $name => $c ) {
         if ( is_array( $c ) && ( $c[ 'active' ] ?? false ) && !is_metascheduler_pool_entry( $c )
              && !array_key_exists( 'env_script_lines', $c ) ) {
+            $edit   = "$tool --edit " . shell_word( $name );
             $theirs = $template[ $name ][ 'env_script_lines' ] ?? null;
             $missing[] = "$name has no 'env_script_lines': " . ( is_string( $theirs ) && !placeholder_value( $theirs )
-                ? "php $tool --edit $name --set-from-template env_script_lines --apply copies the template's"
+                ? "$edit --set-from-template env_script_lines --apply copies the template's"
                   . " (without --apply it shows the change), or --set env_script_lines= if the cluster needs none"
-                : "php $tool --edit $name --set 'env_script_lines=<the cluster's lines>' --apply sets it"
-                  . " (--set env_script_lines= if the cluster needs none)" );
+                : "$edit --set 'env_script_lines=<setup lines>' --apply sets it, with the cluster's module and"
+                  . " environment setup in place of <setup lines> (--set env_script_lines= if the cluster needs none)" );
         }
     }
     return $missing;
 }
 
 ## A setting only the operator can give, so an open [input] (exit 3), not a failure.
-function report_clusters_without_env_script_lines( $final_clusters, array $template = [] ) {
-    foreach ( clusters_without_env_script_lines( $final_clusters, $template ) as $why ) {
+function report_clusters_without_env_script_lines( $final_clusters, array $template, $wwwpath ) {
+    foreach ( clusters_without_env_script_lines( $final_clusters, $template, $wwwpath ) as $why ) {
         report_input( $why, false );
     }
 }
@@ -4692,7 +4694,7 @@ if ( $verify_all ) {
                 $template_entries[ $entry_name ] = $template_entry;
             }
         }
-        report_clusters_without_env_script_lines( $final_clusters, $template_entries );
+        report_clusters_without_env_script_lines( $final_clusters, $template_entries, $wwwpath );
 
         ## sbatch_directives the submission code refuses, checked with its own rule (common's jobsubmit).
         $jobsubmit_file = rtrim( common_dir_default( $wwwpath ), '/' ) . '/class/jobsubmit.php';

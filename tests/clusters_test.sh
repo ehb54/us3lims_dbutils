@@ -118,18 +118,19 @@ has $work/out 'settings that differ from the template: $global_max_queue_time_ho
 has $work/out 'settings only the template has: $global_cluster_abandon_hours' "a setting only the template has"
 has $work/out 'settings only this host has: $subport' "a setting only this host has"
 has $work/out "--compare --setting name[,name...] shows their values" "it says how to see their values"
+has $work/out "shows their values; php /repo/uslims_clusters.php --wwwpath $www --set-from-template name[,name...] copies the template's" "and names the command that copies them, on its --wwwpath"
 
 # --compare --cluster: only the entries named, each value in full, the template's for a key this host lacks.
 tool --compare --cluster us3iab-node0
 [ "$(cat $work/rc)" = 0 ] && ok "--compare --cluster exits 0" || { bad "--compare --cluster exit $(cat $work/rc)"; cat $work/out; }
 grep -A2 '^   maxproc$' $work/out | tr -s ' ' | tr '\n' '|' | grep -qF ' maxproc| this host 16| template 8|' && ok "a value that differs, both in full" || { bad "maxproc in full"; cat $work/out; }
 grep -A2 '^   fixed_capacity$' $work/out | tr -s ' ' | tr '\n' '|' | grep -qF ' fixed_capacity| this host (none)| template true|' && ok "a key only the template has, with its value" || { bad "fixed_capacity in full"; cat $work/out; }
-has $work/out "to copy keys from the template: php /repo/uslims_clusters.php --edit us3iab-node0 --set-from-template key[,key...]" "it names the command that copies keys"
+has $work/out "to copy keys from the template: php /repo/uslims_clusters.php --wwwpath $www --edit us3iab-node0 --set-from-template key[,key...]" "it names the command that copies keys"
 hasnt $work/out "remote1" "another entry is not compared"
 hasnt $work/out "Settings (" "no settings section with --cluster alone"
 hasnt $work/out "entries only the template has" "no list of the template's other entries"
 tool --compare --cluster anvil,nosuch
-has $work/out "only the template has it: php /repo/uslims_clusters.php --add anvil --from-template anvil adds it" "an entry only the template has: how to add it"
+has $work/out "only the template has it: php /repo/uslims_clusters.php --wwwpath $www --add anvil --from-template anvil adds it" "an entry only the template has: how to add it"
 has $work/out "neither this host nor the template has it" "an entry neither has"
 tool --compare --cluster us3iab-node0 --cluster us3iab-node0-bigmem
 has $work/out "us3iab-node0-bigmem (active, local)" "--cluster is repeatable"

@@ -748,6 +748,8 @@ function setting_set_text( $text, $var, $value, &$why = null ) {
 ## and the settings are listed by name.
 function report_compare( $wwwpath, array $only = [], array $only_settings = [] ) {
     global $self;
+    ## The commands it names act on this same document root.
+    $cmd = 'php ' . shell_word( $self ) . ' --wwwpath ' . shell_word( $wwwpath );
     $host_file = "$wwwpath/common/global_config.php";
     $tpl_file  = "$wwwpath/common/global_config.php.template";
     $all  = !$only && !$only_settings;
@@ -780,7 +782,8 @@ function report_compare( $wwwpath, array $only = [], array $only_settings = [] )
         foreach ( $only as $name ) {
             if ( !array_key_exists( $name, $host ) ) {
                 echo "\n$name\n   " . ( array_key_exists( $name, $template )
-                    ? "only the template has it: php $self --add $name --from-template $name adds it"
+                    ? "only the template has it: $cmd --add " . shell_word( $name )
+                      . " --from-template " . shell_word( $name ) . " adds it"
                     : "neither this host nor the template has it" ) . "\n";
             }
         }
@@ -819,7 +822,7 @@ function report_compare( $wwwpath, array $only = [], array $only_settings = [] )
                 if ( !$d[ 'differ' ] && !$d[ 'host_keys' ] && !$d[ 'template_keys' ] ) {
                     echo "   the same as the template\n";
                 } elseif ( $full && ( $d[ 'differ' ] || $d[ 'template_keys' ] ) ) {
-                    echo "   to copy keys from the template: php $self --edit $name --set-from-template key[,key...]"
+                    echo "   to copy keys from the template: $cmd --edit " . shell_word( $name ) . " --set-from-template key[,key...]"
                        . " (a diff; add --apply to make it)\n";
                 }
             }
@@ -865,7 +868,7 @@ function report_compare( $wwwpath, array $only = [], array $only_settings = [] )
             if ( !$lists[ 'that differ from the template' ] && !$lists[ 'only the template has' ] ) {
                 echo "   every setting the template has is set here to its value\n";
             } else {
-                echo "   --compare --setting name[,name...] shows their values; php $self --set-from-template"
+                echo "   --compare --setting name[,name...] shows their values; $cmd --set-from-template"
                    . " name[,name...] copies the template's (a diff; add --apply to make it)\n";
             }
             return;
