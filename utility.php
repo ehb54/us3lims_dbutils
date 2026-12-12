@@ -280,6 +280,18 @@ function capture( $cmd ) {
     return [ implode( "\n", $lines ), $err, $rc ];
 }
 
+## The account a PHP-FPM pool runs as, [ user, group ], from the first pool file that sets a user ('' for what it
+## leaves unset). The roles run user us3, group apache: the process holds the pool's group, not the user's primary one.
+function php_fpm_pool_account( array $pool_files ) {
+    foreach ( $pool_files as $pool ) {
+        $text = (string) @file_get_contents( $pool );
+        if ( preg_match( '/^[ \t]*user[ \t]*=[ \t]*(\S+)/m', $text, $u ) ) {
+            return [ $u[ 1 ], preg_match( '/^[ \t]*group[ \t]*=[ \t]*(\S+)/m', $text, $g ) ? $g[ 1 ] : '' ];
+        }
+    }
+    return [ '', '' ];
+}
+
 ## Variables a PHP config file defines, read in a separate process so that an
 ## old config's own helper functions cannot clash with utility.php's.
 ## $why is set to the reason when the file cannot be read.
@@ -584,6 +596,16 @@ function open_db() {
         write_logl( "could not connect to mysql: $dbhost, $user. exiting\n" );
         exit(-1);
     }
+    set_unattended_attribution( $db_handle );
+}
+
+## Marks $link's writes to row-versioned instance tables as an unattended dbutils tool's: no person,
+## and the tool as the client. Without it, a leftover @US3_ID from a procedure call would be recorded.
+function set_unattended_attribution( $link ) {
+    $version = trim( (string) @file_get_contents( __DIR__ . '/VERSION' ) );
+    $client  = substr( 'dbutils/' . basename( $_SERVER[ 'SCRIPT_NAME' ] ?? 'dbutils', '.php' ) . ( $version !== '' ? " $version" : '' ), 0, 64 );
+    return mysqli_query( $link, "SET @US3_ACTING_ID = 0, @US3_ID = NULL, @US3_CLIENT = '" // NOSONAR the one value is escaped
+                              . mysqli_real_escape_string( $link, $client ) . "'" );
 }    
     
 ## mysqldump command for the named gfac dispatch tables (uslims_daily_backup.php).
@@ -1210,7 +1232,7 @@ function squash($array, $prefix = '') {
 ## --only-extras export filter -- without this, each of those saw a
 ## migrated dbinstance as carrying an unexpected extra table.
 function dbutils_owned_tables() {
-    return [ '_dbutils_people_audit_utc_migrated', '_dbutils_people_audit_utc_boundary' ];
+    return [ '_dbutils_people_audit_utc_migrated', '_dbutils_people_audit_utc_boundary', '_dbutils_row_versions', '_dbutils_token_accounts' ];
 }
 
 ## Per-instance dispatch tables (us3_sql us3_dispatch.sql); a schema_rev#.sql
@@ -1224,7 +1246,8 @@ function dispatch_tables_newer_than_schema_revs() {
 ## created, a dump with a table its us3.sql does not define.
 function dbmigrate_export_command( $db, $dumpfile ) {
     sql_identifier_or_die( $db );
-    return "mysqldump --defaults-file=my.cnf -u root --no-create-info --complete-insert " . escapeshellarg( $db ) . " > "
+    ## No triggers: the importer loads them after the data and the counter reset.
+    return "mysqldump --defaults-file=my.cnf -u root --no-create-info --complete-insert --skip-triggers " . escapeshellarg( $db ) . " > "
          . escapeshellarg( $dumpfile );
 }
 
@@ -1417,10 +1440,28 @@ function sql_file_expanded( $dir, $file ) {
     return $missing ? null : $text;
 }
 
-## The release's stored procedures (us3_procedures.sql and the files it loads), as a checksum.
+## The release's stored procedures (us3_procedures.sql and the files it loads) and its row-version
+## triggers (us3_row_version_triggers.sql, when the checkout has it), as a checksum.
 function release_procedures_checksum( $sql_dir ) {
     $text = sql_file_expanded( $sql_dir, 'us3_procedures.sql' );
-    return $text === null ? null : hash( 'sha256', $text );
+    if ( $text === null ) {
+        return null;
+    }
+    $triggers = release_triggers_file( $sql_dir );
+    if ( $triggers !== null ) {
+        $trigger_text = @file_get_contents( $triggers );
+        if ( $trigger_text === false ) {
+            return null;
+        }
+        $text .= $trigger_text;
+    }
+    return hash( 'sha256', $text );
+}
+
+## The us3_sql checkout's row-version triggers file, or null for a checkout from before row versions.
+function release_triggers_file( $sql_dir ) {
+    $file = rtrim( $sql_dir, '/' ) . '/us3_row_version_triggers.sql';
+    return file_exists( $file ) ? $file : null;
 }
 
 ## The marker recorded in $db when its procedures were last loaded by dbutils; '' when never.
@@ -1437,13 +1478,19 @@ function instance_procedures_checksum( $conn, $db ) {
     return $row ? (string) $row[ 0 ] : '';
 }
 
-## The routines in $db as they stand (type, name, body), the marker excluded: [ "TYPE name" => body ].
+## The routines and triggers in $db as they stand (type, name, body), the marker excluded:
+## [ "TYPE name" => body ]. A trigger is keyed "TRIGGER name", with its table, timing and event.
 function instance_routines( $conn, $db ) {
     $res = schema_query( $conn, "SELECT ROUTINE_TYPE, ROUTINE_NAME, ROUTINE_DEFINITION FROM information_schema.ROUTINES"
                          . " WHERE ROUTINE_SCHEMA = ? AND ROUTINE_NAME <> '_dbutils_procedures_checksum'", $db );
     $out = [];
     while ( $res && ( $row = mysqli_fetch_row( $res ) ) ) {
         $out[ "{$row[0]} {$row[1]}" ] = (string) $row[ 2 ];
+    }
+    $res = schema_query( $conn, "SELECT TRIGGER_NAME, EVENT_OBJECT_TABLE, ACTION_TIMING, EVENT_MANIPULATION, ACTION_STATEMENT, SQL_MODE"
+                         . " FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = ?", $db );
+    while ( $res && ( $row = mysqli_fetch_row( $res ) ) ) {
+        $out[ "TRIGGER {$row[0]}" ] = "{$row[1]} {$row[2]} {$row[3]} {$row[5]}\n{$row[4]}";
     }
     ksort( $out );
     return $out;
@@ -1480,8 +1527,181 @@ function procedure_load_blocker( $log_bin, $trust_creators, $has_super ) {
          . " create functions; set log_bin_trust_function_creators=1 (SET GLOBAL and my.cnf), then rerun";
 }
 
-## Loads us3_procedures.sql into $db with the instance's own account (it holds ALL on its
-## database), then records $checksum (or what the callable $checksum returns once loaded).
+## The password of an instance's restricted web account: the first 32 hex digits of the HMAC-SHA256 of
+## "us3-web:<database>" keyed with the instance account's password. Keep it the same as us3_sql's
+## tools/web_runtime_account.sh, newinst's makeconfig.php and the playbooks' overlay-web-account.php.
+function web_account_password( $db, $instance_password ) {
+    return substr( hash_hmac( 'sha256', "us3-web:$db", (string) $instance_password ), 0, 32 );
+}
+
+## The sign-in session tables (us3_sql us3_sessions.sql), added in place by instance_token_accounts.
+function session_token_tables() {
+    return [ 'authSession', 'authSessionIssuer' ];
+}
+
+## The two database accounts of sign-in session tokens, named from the instance account's name.
+function token_account_names( $dbuser ) {
+    return [ 'issuer' => $dbuser . '_tokiss', 'consumer' => $dbuser . '_toksave' ];
+}
+
+## Their passwords: the first 32 hex digits of the HMAC-SHA256 of "us3-token-<role>:<database>" keyed with the
+## instance account's password, so nothing stores another secret. newinst's create_instance.php derives the same.
+function token_account_password( $role, $db, $instance_password ) {
+    return substr( hash_hmac( 'sha256', "us3-token-$role:$db", (string) $instance_password ), 0, 32 );
+}
+
+## The overlay values that point the issuer and the save executable at their accounts.
+function token_overlay_values( $db, $dbuser, $instance_password ) {
+    $names = token_account_names( $dbuser );
+    return [ 'lims_token_issuer_user'     => $names[ 'issuer' ],
+             'lims_token_issuer_password' => token_account_password( 'issuer', $db, $instance_password ),
+             'token_save_user'            => $names[ 'consumer' ],
+             'token_save_password'        => token_account_password( 'consumer', $db, $instance_password ) ];
+}
+
+## Writes an instance's overlay file (schema_version, instance and values).
+function write_overlay_contract( $path, $contract ) {
+    write_file( $path, "<?php\n/* Generated configuration; edit the values by hand only as CONFIGURATION.md describes. */\n"
+                     . 'return ' . var_export( $contract, true ) . ";\n" );
+}
+
+## Puts those values in a base+overlay instance's overlay, mode 0640 at most; a legacy config.php gets a note.
+function token_overlay_step( $label, $db, $cfg, $context, $apply ) {
+    $path = $context[ 'instance_path' ] ?? null;
+    $contract = null;
+    if ( is_string( $path ) && is_file( $path ) && strpos( (string) file_get_contents( $path ), "'schema_version'" ) !== false ) {
+        $contract = ( function ( $file ) { return include $file; } )( $path );
+    }
+    if ( !is_array( $contract ) || !isset( $contract[ 'values' ] ) ) {
+        report( 'note', "$label ($db): its configuration is not a base+overlay one; add the token account credentials to it by hand"
+                      . " or migrate it with dbinst's tools/migrate_instance_config.php" );
+        return;
+    }
+    $want = token_overlay_values( $db, $cfg[ 'dbusername' ], $cfg[ 'dbpasswd' ] );
+    if ( array_intersect_key( $contract[ 'values' ], $want ) == $want && ( fileperms( $path ) & 0007 ) === 0 ) {
+        report( 'ok', "$label ($db): the overlay has the token account credentials" );
+        return;
+    }
+    report( 'todo', "$label ($db): put the token account credentials in the overlay" );
+    if ( !$apply ) {
+        return;
+    }
+    $contract[ 'values' ] = array_merge( $contract[ 'values' ], $want );
+    write_overlay_contract( $path, $contract );
+    chmod( $path, fileperms( $path ) & 0640 );
+    report( 'done', "$label ($db): the overlay has the token account credentials" );
+}
+
+## The routines the save executable may call with a token. It cannot create a session.
+function token_consumer_routines() {
+    return [ 'validate_user', 'get_user_info', 'solution_save_capabilities', 'save_solution', 'save_solution_in_import',
+             'delete_buffer', 'delete_analyte', 'get_experiment_info_by_runID', 'new_experiment', 'get_experiment_info',
+             'delete_speedsteps', 'delete_rawData', 'delete_experiment_solutions', 'delete_cell_experiments',
+             'new_cell_experiment', 'new_rawData', 'upload_aucData', 'new_experiment_solution',
+             'renew_session', 'end_session', 'confirm_password', 'get_person_info' ];
+}
+
+## The functions the save executable's database layer reads an error with after a refused call.
+function token_consumer_functions() {
+    return [ 'last_error', 'last_errno' ];
+}
+
+## Routine names of one type ( PROCEDURE or FUNCTION ) in an instance database.
+function instance_routine_names( $conn, $db, $type ) {
+    $names = [];
+    $res   = mysqli_query( $conn, "SELECT ROUTINE_NAME FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = '"
+                                  . mysqli_real_escape_string( $conn, $db ) . "' AND ROUTINE_TYPE = '$type'" );
+    while ( $res && ( $row = mysqli_fetch_row( $res ) ) ) {
+        $names[] = $row[ 0 ];
+    }
+    return $names;
+}
+
+## The statements that make the two accounts, grant them and register the issuer, each safe to run again.
+## $routines: the instance's routine names; a consumer routine the release lacks is left out.
+function token_account_statements( $db, $dbuser, $instance_password, array $routines, array $functions = [] ) {
+    $names  = token_account_names( $dbuser );
+    $out    = [];
+    $q      = function ( $v ) { return str_replace( [ '\\', "'" ], [ '\\\\', "''" ], (string) $v ); };
+    foreach ( [ 'issuer', 'consumer' ] as $role ) {
+        $pw = token_account_password( $role, $db, $instance_password );
+        foreach ( [ 'localhost', '%' ] as $host ) {
+            $acct   = "'" . $q( $names[ $role ] ) . "'@'$host'";
+            $out[]  = "CREATE USER IF NOT EXISTS $acct IDENTIFIED BY '$pw'";
+            $out[]  = "ALTER USER $acct IDENTIFIED BY '$pw'";
+            $grant  = $role === 'issuer' ? [ 'create_session_for', 'renew_session', 'end_session' ]
+                                         : array_intersect( token_consumer_routines(), $routines );
+            foreach ( $grant as $routine ) {
+                $out[] = "GRANT EXECUTE ON PROCEDURE `$db`.`$routine` TO $acct";
+            }
+            if ( $role === 'consumer' ) {
+                foreach ( array_intersect( token_consumer_functions(), $functions ) as $function ) {
+                    $out[] = "GRANT EXECUTE ON FUNCTION `$db`.`$function` TO $acct";
+                }
+            }
+        }
+    }
+    $out[] = "INSERT IGNORE INTO `$db`.authSessionIssuer ( dbUser ) VALUES ( '" . $q( $names[ 'issuer' ] ) . "' )";
+    $out[] = "DELETE FROM `$db`.authSessionIssuer WHERE dbUser = '" . $q( $names[ 'consumer' ] ) . "'";
+    return $out;
+}
+
+## Makes the accounts on a connection that may grant (MariaDB root). '' when done, else the failed statement
+## with its password hidden and the error number: the server's message can quote the password.
+function apply_token_accounts( $root, $db, $dbuser, $instance_password ) {
+    sql_identifier_or_die( $db );
+    $routines  = instance_routine_names( $root, $db, 'PROCEDURE' );
+    $functions = instance_routine_names( $root, $db, 'FUNCTION' );
+    if ( !in_array( 'create_session_for', $routines, true ) ) {
+        return "$db has no create_session_for procedure; load this release's procedures first";
+    }
+    foreach ( token_account_statements( $db, $dbuser, $instance_password, $routines, $functions ) as $statement ) {
+        try {
+            $ok = @mysqli_query( $root, $statement );
+        } catch ( mysqli_sql_exception $e ) {
+            $ok = false;
+        }
+        if ( !$ok ) {
+            return preg_replace( "/IDENTIFIED BY '[^']*'/", "IDENTIFIED BY '...'", $statement ) . " failed, error " . mysqli_errno( $root );
+        }
+    }
+    return '';
+}
+
+## The tables the web account migration adds in place, which the schema check leaves to it.
+function web_account_added_objects() {
+    return access_tables();
+}
+
+## The access administration tables (us3_sql us3.sql), created in place by instance_access_tables, in dependency order.
+function access_tables() {
+    return [ 'access_entitlement', 'access_group', 'access_group_member', 'access_policy_baseline', 'access_policy_revision',
+             'access_policy_override', 'protocol_run_grant', 'run_delegation', 'component_reuse_grant', 'access_audit', 'access_accepted_run', 'access_run_import' ];
+}
+
+## Loads one us3_sql file into $db with the instance's own account. [ ok, error text ].
+function load_instance_sql_file( array $cfg, $sql_dir, $file, $client_options = '' ) {
+    $db = $cfg[ 'dbname' ];
+    sql_identifier_or_die( $db );
+    foreach ( [ 'dbhost', 'dbusername', 'dbpasswd' ] as $key ) {
+        if ( strpbrk( (string) $cfg[ $key ], "\r\n" ) !== false ) {
+            return [ false, "$key contains a line break; load $file into $db by hand" ];
+        }
+    }
+    $opts = tempnam( sys_get_temp_dir(), 'dbutils-my' );
+    chmod( $opts, 0600 );
+    file_put_contents( $opts, "[client]\nhost=" . $cfg[ 'dbhost' ] . "\nuser=" . $cfg[ 'dbusername' ]
+                            . "\npassword=\"" . addcslashes( (string) $cfg[ 'dbpasswd' ], '"\\' ) . "\"\n" );
+    $mysql = 'mysql --defaults-extra-file=' . escapeshellarg( $opts ) . ( $client_options !== '' ? " $client_options" : '' )
+           . ' ' . escapeshellarg( $db );
+    list( $out, $err, $rc ) = capture( 'cd ' . escapeshellarg( $sql_dir ) . " && $mysql < " . escapeshellarg( $file ) );
+    unlink( $opts );
+    return [ $rc === 0, trim( $err . ' ' . $out ) ];
+}
+
+## Loads us3_procedures.sql, then us3_row_version_triggers.sql when the checkout has it, into $db
+## with the instance's own account (it holds ALL on its database, and so is the triggers' definer),
+## then records $checksum (or what the callable $checksum returns once loaded).
 ## $client_options: extra mysql options. [ ok, error text ].
 function load_instance_procedures( array $cfg, $sql_dir, $checksum, $client_options = '' ) {
     $db = $cfg[ 'dbname' ];
@@ -1498,7 +1718,9 @@ function load_instance_procedures( array $cfg, $sql_dir, $checksum, $client_opti
                             . "\npassword=\"" . addcslashes( (string) $cfg[ 'dbpasswd' ], '"\\' ) . "\"\n" );
     $mysql = 'mysql --defaults-extra-file=' . escapeshellarg( $opts ) . ( $client_options !== '' ? " $client_options" : '' )
            . ' ' . escapeshellarg( $db );
-    list( $out, $err, $rc ) = capture( 'cd ' . escapeshellarg( $sql_dir ) . " && $mysql < us3_procedures.sql" );
+    ## Routines, then the row-version triggers, as every loader orders them
+    $triggers = release_triggers_file( $sql_dir ) !== null ? " && $mysql < us3_row_version_triggers.sql" : '';
+    list( $out, $err, $rc ) = capture( 'cd ' . escapeshellarg( $sql_dir ) . " && $mysql < us3_procedures.sql$triggers" );
     if ( $rc === 0 && is_callable( $checksum ) ) {
         $checksum = $checksum();
     }
@@ -1818,7 +2040,9 @@ function prepare_imported_instance_schema( $db_handle, $db ) {
     sql_identifier_or_die( $db );
     return create_people_audit_utc_migration_marker_table( $db_handle, $db )
         && create_people_audit_utc_boundary_table( $db_handle, $db )
-        && ensure_people_audit_utc_flag_column( $db_handle, $db );
+        && ensure_people_audit_utc_flag_column( $db_handle, $db )
+        && mysqli_query( $db_handle, "CREATE TABLE IF NOT EXISTS `$db`._dbutils_row_versions" // NOSONAR $db is validated above
+                                   . " ( step VARCHAR(64) NOT NULL PRIMARY KEY, doneAt TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ) ENGINE=InnoDB" );
 }
 
 ## The tables and columns a data-only dump writes to: [ table => [ column, ... ] ],

@@ -26,6 +26,28 @@ The container starts two servers with `skip-name-resolve`, as config-lims-databa
   - with a password policy that rejects every password, each grant is reported as error 1819;
   - neither report holds any part of a password.
 
+## web_account_test.php
+
+The `instance_web_account` migration on an instance upgraded in place. The tests check that:
+
+- a dry run lists the work and changes nothing;
+- applying creates `<dbuser>_web`, which connects with the derived password, reads `people`, updates a contact field and opens a sign-in through its procedure, and cannot change a role, a password, the schema, delete a person or read the sign-in table;
+- the overlay names the web account and keeps the owner for the tools;
+- a rerun finds nothing to do, a changed grant set is granted again, a missing root password is reported, and a legacy configuration gets a note.
+
+It needs `US3_SQL_DIR` with `tools/web_runtime_account.sh`.
+
+## host_migrations_test.php
+
+The `host_web_credentials` and `host_operator_list` migrations, and the PAM name check in `uslims_permissions.php`. The tests check that:
+
+- the web credential file gets only `[gfac]` and `[globalstats]`, with mode 0640, and the host file is left as it was;
+- an existing web file and an operator-set `$host_operators` are never replaced, and a rerun changes nothing;
+- the operator list holds the level 5 emails of every instance, and is not written at all when an instance cannot be read;
+- a name that could reach a service account or carries a quote is refused for a grant check or fix.
+
+It needs `US3_SQL_DIR` only to decide whether to run its database part.
+
 ## upgrade_log_test.sh
 
 Runs as root in the same images. It builds a stack of 4.3.0 checkouts whose gridctl has no bootstrap, so `uslims_upgrade.php` passes step 0's version check and then stops. The tests check that:
@@ -142,4 +164,3 @@ Runs as root in the same images, since the modes write `/etc/crontab`, `/etc/cro
 - `--cron-off --apply` marks exactly the live LIMS lines in all three places, the `exec`'d monitor among them, leaves the inventory and lint lines running, keeps the link a link, and keeps the run's report; step 1's idle check then sees no live LIMS line; `/etc/crontab` and a distinct `/etc/cron.d/crontab` are backed up as `crontab` and `cron.d_crontab`, each byte for byte, so both restore as the README's table says, and us3's crontab as `us3.crontab`; a second run changes nothing;
 - `--cron-on` lists the retired controller it leaves off and the line off on purpose it leaves alone; with `--apply` the crontabs are as they were before `--cron-off`, the inventory and lint lines, the `exec`'d monitor and `/etc/cron.d/crontab` included, except that the retired controller stays off and step 6's heartbeat line is on; a second run changes nothing;
 - `--cron-off` with `--cron-on`, or either with `--status`, is refused; with us3's crontab unreadable the run fails, saying so, and still turns off the lines elsewhere.
-
