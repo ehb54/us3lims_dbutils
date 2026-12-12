@@ -212,9 +212,13 @@ function run_cmd( $cmd, $die_if_exit = true, $array_result = false ) {
     return $res;
 }
 
+## $util_error_log, when a script sets it to an open stream, gets a copy of the message.
 function error_exit( $msg ) {
-    global $STDERR;
+    global $STDERR, $util_error_log;
     fwrite( $STDERR, "$msg\nTerminating due to errors.\n" );
+    if ( isset( $util_error_log ) && is_resource( $util_error_log ) ) {
+        fwrite( $util_error_log, "$msg\nTerminating due to errors.\n" );
+    }
     exit(-1);
 }
 
@@ -497,6 +501,8 @@ function backup_file( $filename ) {
         backup_dir_init();
     }
     run_cmd( "cp $filename $util_backup_dir" );
+    ## Config copies hold database passwords: readable by root only.
+    chmod( "$util_backup_dir/" . basename( $filename ), 0600 );
     echo "Original $filename backed up in to $util_backup_dir\n";
 }
 
@@ -753,8 +759,8 @@ function unreadable_config_claims( $label, $file, array $databases, array $seen 
     }
     foreach ( $seen as $db => $mapped ) {
         $mapped = (string) $mapped;
-        if ( strpos( $mapped, $label ) === 0 && strspn( substr( $mapped, strlen( $label ), 1 ), '._-' ) === 1
-             || strpos( $label, $mapped ) === 0 && strspn( substr( $label, strlen( $mapped ), 1 ), '._-' ) === 1 ) {
+        if ( strpos( $mapped, $label ) === 0 && strspn( substr( $mapped, strlen( $label ), 1 ), '.-' ) === 1
+             || strpos( $label, $mapped ) === 0 && strspn( substr( $label, strlen( $mapped ), 1 ), '.-' ) === 1 ) {
             return [ [ $db ], "its name is a variant of $mapped, which maps $db" ];
         }
     }
@@ -1725,6 +1731,103 @@ function lims_cron_script_regex() {
     return '#(gridctl(_pro|_dev)?\.php|cluster_status\.php|update_notice\.php|listen\.php'
          . '|jobmonitor\.php|dispatch_heartbeat_check\.php|uslims_daily_backup\.php|uslims_daily_rsync\.php'
          . '|save-jobstats\.sh)#';
+}
+
+## The LIMS program a cron line runs, or '' when it runs none. That is the command word itself (a
+## script run directly) or the script an interpreter (php, sh, bash) runs, after the wrappers LIMS
+## crontabs use: "cd dir;", exec, command, time, cronic, nice, nohup, env, timeout, ionice, flock,
+## sudo, su, runuser and VAR=value; quotes are dropped, so sh -c '...' and su -c "..." are read
+## through. A line that only names a LIMS file, such as "test -f .../dispatch_heartbeat_check.php",
+## runs none, and neither does php in a mode that doesn't run the script (-l, --syntax-check, -s, -w,
+## -i, -v, -m, --rf and the like) or sh/bash -n. $system:
+## the line is from /etc/crontab or /etc/cron.d, which name the account after the schedule; $account
+## gets it ('' otherwise). $commented: read a line commented out (by #lims-upgrade# or any leading
+## #) as the invocation it would be; otherwise a commented-out line runs none. Pure.
+function lims_cron_line_program( $line, $system, &$account = null, $commented = false ) {
+    $account = '';
+    $text = trim( (string) $line );
+    if ( $commented ) {
+        $text = trim( preg_replace( '/^(?:#lims-upgrade#|#\s*)+/', '', $text ) );
+    } elseif ( strpos( $text, '#' ) === 0 ) {
+        return '';
+    }
+    ## The schedule: an @keyword, or five time fields (*, numbers, ranges, steps, lists, three-letter
+    ## names), so prose in a comment is not read as a line.
+    $one   = '(?:\*|\d+(?:-\d+)?|[a-z]{3}(?:-[a-z]{3})?)(?:\/\d+)?';
+    $field = "$one(?:,$one)*";
+    if ( !preg_match( "/^(@[a-z]+|(?:$field\\s+){4}$field)\\s+(.+)\$/i", $text, $m ) ) {
+        return '';
+    }
+    $command = $m[ 2 ];
+    if ( $system ) {
+        if ( !preg_match( '/^(\S+)\s+(.+)$/', $command, $m ) ) {
+            return '';
+        }
+        $account = $m[ 1 ];
+        $command = $m[ 2 ];
+    }
+    $program  = '#^' . substr( lims_cron_script_regex(), 1, -1 ) . '$#';
+    $wrappers = [ 'exec', 'command', 'time', 'cronic', 'chronic', 'nice', 'nohup', 'env', 'timeout', 'ionice', 'flock',
+                  'sudo', 'su', 'runuser' ];
+    ## php options that don't run the script: lint, highlight, strip, and the information modes.
+    $no_run   = [ '-l', '--syntax-check', '-s', '--syntax-highlight', '--syntax-highlighting', '-w', '--strip', '-i', '--info',
+                  '-v', '--version', '-m', '--modules', '-h', '--help', '--rf', '--rc', '--re', '--rz', '--ri', '--ini' ];
+    $command  = str_replace( [ '"', "'" ], ' ', $command );
+    foreach ( preg_split( '/\s*(?:;|&&|\|\||\|)\s*/', $command ) as $simple ) {
+        $words = preg_split( '/\s+/', trim( $simple ), -1, PREG_SPLIT_NO_EMPTY );
+        $i = 0;
+        $n = count( $words );
+        while ( $i < $n ) {
+            $base = basename( $words[ $i ] );
+            if ( preg_match( '/^[A-Za-z_]\w*=/', $words[ $i ] ) ) {
+                $i++;
+                continue;
+            }
+            if ( in_array( $base, $wrappers, true ) ) {
+                $i++;
+                ## Its options, with the value nice -n, ionice -c, timeout -s/-k and sudo/runuser -u take
+                ## (su -c and runuser -c are followed by the command itself).
+                while ( $i < $n && ( $words[ $i ][ 0 ] === '-' || preg_match( '/^[A-Za-z_]\w*=/', $words[ $i ] ) ) ) {
+                    $value = in_array( $words[ $i ], [ '-n', '-s', '-k', '-u', '-g', '-w', '-E', '-a' ], true )
+                          || ( $words[ $i ] === '-c' && !in_array( $base, [ 'su', 'runuser' ], true ) );
+                    $i += $value ? 2 : 1;
+                }
+                ## The duration timeout takes, the lock file flock takes, the account su takes.
+                if ( in_array( $base, [ 'timeout', 'flock', 'su' ], true ) && $i < $n
+                     && ( $base !== 'timeout' || preg_match( '/^\d/', $words[ $i ] ) ) ) {
+                    $i++;
+                    while ( $base === 'su' && $i < $n && $words[ $i ][ 0 ] === '-' ) {
+                        $i++;
+                    }
+                }
+                continue;
+            }
+            break;
+        }
+        if ( $i >= $n ) {
+            continue;
+        }
+        $base = basename( $words[ $i ] );
+        if ( preg_match( $program, $base ) ) {
+            return $base;
+        }
+        if ( preg_match( '/^(php[\d.]*|php-cli|sh|bash)$/', $base ) ) {
+            $shell = $base === 'sh' || $base === 'bash';
+            $i++;
+            ## Interpreter options; -d, -c and -z take a value, -f names the script. A mode that doesn't
+            ## run it (php -l, sh -n) means this command runs no LIMS program.
+            while ( $i < $n && $words[ $i ][ 0 ] === '-' ) {
+                if ( $shell ? preg_match( '/^-[a-z]*n/', $words[ $i ] ) : in_array( $words[ $i ], $no_run, true ) ) {
+                    continue 2;
+                }
+                $i += in_array( $words[ $i ], [ '-d', '-c', '-z' ], true ) ? 2 : 1;
+            }
+            if ( $i < $n && preg_match( $program, basename( $words[ $i ] ) ) ) {
+                return basename( $words[ $i ] );
+            }
+        }
+    }
+    return '';
 }
 
 ## Tables in $db_tables that $schema_tables lacks and an export may leave out.

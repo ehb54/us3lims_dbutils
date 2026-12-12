@@ -261,7 +261,7 @@ $use_config_file does not exist
 
 to fix:
 
-cp ${config_file}.template $use_config_file
+cp {$config_file}.template $use_config_file
 and edit with appropriate values
 ")
         ;
@@ -312,6 +312,67 @@ if ( !is_array( $repo_branches ) ) {
 }
 
 # utility routines
+
+## git in checkout $dir, as root, as uslims_git_info.php has always run it (ultrascan-tickets#1407):
+## root's git setup (a proxy, credentials) is what updates use. git_update() hands back what an
+## update writes. --no-optional-locks: a status or a log doesn't rewrite .git/index as root.
+## -c safe.directory trusts this checkout for this call only, by its real path, instead of adding
+## an entry to root's global git config on every run. git 2.35.2 and later refuse root in a
+## checkout another account owns; 2.38 and later read safe.directory from -c. An older git refuses
+## and says which "git config --global --add safe.directory" to run; run it and run this again.
+function git_cmd( $dir, $args ) {
+    return 'git --no-optional-locks -c safe.directory=' . escapeshellarg( checkout_real_path( $dir ) ) . ' -C ' . escapeshellarg( $dir ) . ' ' . $args;
+}
+
+## Checkout $dir's real path. A checkout may be reached through a symlink (/opt/ultrascan3 ->
+## /home/<someone>/ultrascan3, on a host partitioned that way): git 2.43 trusts it only by its
+## real path (2.52 accepts either), and find and chown -R work on the link itself, not the checkout.
+function checkout_real_path( $dir ) {
+    $real = realpath( $dir );
+    return $real === false ? $dir : $real;
+}
+
+## chown -R of checkout $dir to $own ("us3:apache"), as $known_repos gives it, on its real path.
+## A symlink inside it is changed itself, never followed (chown -R's default).
+function own_checkout_cmd( $own, $dir ) {
+    return 'chown -R ' . escapeshellarg( $own ) . ' ' . escapeshellarg( checkout_real_path( $dir ) );
+}
+
+## Files root owns in checkout $dir go back to the checkout's owner and group (us3 or usadmin; the
+## group the checkout's directory has). A checkout inside this one (an instance under webinfo's
+## uslims3/) is left to its own turn. Returns the command, or '' when the checkout is root's own.
+## chown -h: a symlink is changed itself, never the file it points to, which may be outside the
+## checkout. This walks the whole checkout on every update, which takes time on a large one; it
+## is what lets a host an earlier version left with root-owned files recover.
+function give_back_root_files_cmd( $dir ) {
+    $dir   = checkout_real_path( $dir );
+    $owner = function_exists( 'posix_getpwuid' ) ? posix_getpwuid( (int) @fileowner( $dir ) ) : false;
+    $group = function_exists( 'posix_getgrgid' ) ? posix_getgrgid( (int) @filegroup( $dir ) ) : false;
+    if ( !$owner || (int) $owner[ 'uid' ] === 0 || !$group ) {
+        return '';
+    }
+    return 'find ' . escapeshellarg( $dir ) . " -mindepth 1 \\( -type d -exec test -e '{}/.git' \\; -prune \\)"
+        . ' -o -user root -exec chown -h ' . escapeshellarg( $owner[ 'name' ] . ':' . $group[ 'name' ] ) . ' {} +';
+}
+
+## A git command that writes in checkout $dir (a branch change, a pull), as root. Then everything
+## root owns there -- what git wrote, and what an earlier version left -- goes back to the
+## checkout's owner, also when git fails, so the owner can still update its own checkout.
+function git_update( $dir, $args ) {
+    global $debug;
+    $cmd = git_cmd( $dir, $args );
+    if ( isset( $debug ) && $debug ) {
+        echo "$cmd\n";
+    }
+    exec( "$cmd 2>&1", $res, $res_code );
+    if ( ( $give_back = give_back_root_files_cmd( $dir ) ) !== '' ) {
+        run_cmd( $give_back );
+    }
+    if ( $res_code ) {
+        error_exit( "shell command '$cmd' returned result:\n" . implode( "\n", $res ) . "\nand with exit status '$res_code'" );
+    }
+    return implode( "\n", $res ) . "\n";
+}
 
 function svn_repo( $path ) {
     global $known_repos;
@@ -374,7 +435,7 @@ if ( $clear_rev_cache ) {
 }
 if ( !$quiet && !file_exists( $rev_cache ) ) {
     echoline();
-    echo "Rev# cache will be created by cloning each of the known repos into " . sys_get_temp_dir() . "/${rev_cache}XXXXXX\n";
+    echo "Rev# cache will be created by cloning each of the known repos into " . sys_get_temp_dir() . "/{$rev_cache}XXXXXX\n";
 }
 
 ## --update-pull leaves alone the checkouts an inventory problem concerns; with membership
@@ -448,18 +509,17 @@ foreach ( $repodirs as $k => $v ) {
 $repos = (object)[];
 
 foreach ( $repodirs as $v ) {
-    run_cmd( "git config --global --add safe.directory $v" );
     $repos->{ $v } = (object)[];
     $repos->{ $v }->{ 'revision' } = (object)[];
-    $repos->{ $v }->{ 'revision' }->{ 'date' }   = trim( run_cmd( "cd $v && git log -1 --shortstat .|grep Date:|sed -e 's/Date:   //'" ) );
-    $repos->{ $v }->{ 'revision' }->{ 'hash' }   = trim( run_cmd( "cd $v && git log -1 --oneline .| cut -d' ' -f1" ) );
-    $repos->{ $v }->{ 'revision' }->{ 'number' } = trim( run_cmd( "cd $v && git log --oneline | sed -n '/" . $repos->{ $v }->{ 'revision' }->{ 'hash' } . "/,99999p' | wc -l" ) );
-    $repos->{ $v }->{ 'local_changes' }          = trim( run_cmd( "cd $v && git status -s | grep '^ M' | wc -l" ) );
-    $repos->{ $v }->{ 'remote' }                 = trim( run_cmd( "cd $v && git remote -v | grep '\(fetch\)' | awk '{ print \$2 }'" ) );
+    $repos->{ $v }->{ 'revision' }->{ 'date' }   = trim( run_cmd( git_cmd( $v, "log -1 --shortstat ." ) . "|grep Date:|sed -e 's/Date:   //'" ) );
+    $repos->{ $v }->{ 'revision' }->{ 'hash' }   = trim( run_cmd( git_cmd( $v, "log -1 --oneline ." ) . "| cut -d' ' -f1" ) );
+    $repos->{ $v }->{ 'revision' }->{ 'number' } = trim( run_cmd( git_cmd( $v, "log --oneline" ) . " | sed -n '/" . $repos->{ $v }->{ 'revision' }->{ 'hash' } . "/,99999p' | wc -l" ) );
+    $repos->{ $v }->{ 'local_changes' }          = trim( run_cmd( git_cmd( $v, "status -s" ) . " | grep '^ M' | wc -l" ) );
+    $repos->{ $v }->{ 'remote' }                 = trim( run_cmd( git_cmd( $v, "remote -v" ) . " | grep '\(fetch\)' | awk '{ print \$2 }'" ) );
     if ( substr( $repos->{ $v }->{ 'remote' }, -4 ) != ".git" ) {
        error_exit( "remote for repo in $v does not end in .git\nreset with:\ncd $v && git remote set-url origin " .  $repos->{ $v }->{ 'remote' } . ".git" );
     }
-    $repos->{ $v }->{ 'branch' }                 = trim( run_cmd( "cd $v && git branch --show-current" ) );
+    $repos->{ $v }->{ 'branch' }                 = trim( run_cmd( git_cmd( $v, "branch --show-current" ) ) );
     $repos->{ $v }->{ 'branchdiffers' }          = false;
     $repos->{ $v }->{ 'urldiffers' }             = false;
     $repos->{ $v }->{ 'revdiffers' }             = false;
@@ -585,7 +645,7 @@ if ( $diff_report ) {
                 echoline( "=" );
                 echo "git changes\nrepo: " . $v->{'remote'} . "\ndirectory: $k\n";
                 echoline( "=" );
-                echo run_cmd( "cd $k && git diff" );
+                echo run_cmd( git_cmd( $k, "diff" ) );
                 $diff_run = true;
             }
         }
@@ -612,9 +672,13 @@ if ( $update_branch ) {
             if ( $v->{'local_changes'} ) {
                 $warnings .= "WARNING: repo in $k branch not updated, local changes exist. Clear them manually\n";
             } else {
-                $newbranch = $known_repos[ $k ][ 'git' ][ 'branch' ];                
-                run_cmd( "cd $k && git checkout $newbranch" );
+                $newbranch = $known_repos[ $k ][ 'git' ][ 'branch' ];
+                git_update( $k, "checkout " . escapeshellarg( $newbranch ) );
                 echo "UPDATED: $k branch from $v->branch to $newbranch \n";
+                ## As --update-pull does (ultrascan-tickets#1407).
+                if ( isset( $known_repos[ $k ][ 'own' ] ) ) {
+                    run_cmd( own_checkout_cmd( $known_repos[ $k ][ 'own' ], $k ) );
+                }
                 $updated++;
             }
         }
@@ -675,7 +739,7 @@ if ( $update_pull ) {
         echoline();
         echo "Updating: pull in $k\n";
         $branch = $repos->{$k}->{'branch'};
-        run_cmd( "cd $k && git pull" );
+        git_update( $k, "pull" );
         if ( $update_pull_build &&
              isset( $known_repos[ $k ][ 'buildable' ] ) ) {
             echo "Updating: build in $k, this may take a while\n";
@@ -690,7 +754,7 @@ if ( $update_pull ) {
         if ( isset( $known_repos[ $k ][ 'own' ] ) ) {
             $own = $known_repos[ $k ][ 'own' ];
             echo "Updating: permissions of $k to $own\n";
-            run_cmd( "chown -R $own $k" );
+            run_cmd( own_checkout_cmd( $own, $k ) );
             echo "Updating: permissions updated\n";
         }
     }

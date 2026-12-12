@@ -20,8 +20,16 @@ the tools ask (the backup tool and stage2 ask y/n). The blocks call `command cp`
    a held one: that needs the web server and services running. Then stop the web server (or
    otherwise block access), so nothing can write to any LIMS database while the upgrade runs.
    Take the gridctl services out of service too, so nothing is submitted while the code
-   moves: `php services.php stop` in `~us3/lims/bin`, then comment out the LIMS cron lines,
-   wherever they are (`/etc/crontab`, us3's crontab or `/etc/cron.d`).
+   moves: `systemctl stop us3-listen`, then turn the LIMS cron lines off, from this repo's
+   directory: `php uslims_upgrade.php --cron-off --apply`. It puts `#lims-upgrade#` in front of
+   each live LIMS line in `/etc/crontab`, `/etc/cron.d` and us3's crontab, backing up each
+   crontab first, and step 9 turns those lines back on. This repo is still on the release the
+   host runs. On 4.2.0, whose `uslims_upgrade.php` doesn't have `--cron-off`, put the mark in
+   front of each of those lines by hand this once (the us3lims-roles play's printed steps do it
+   for `/etc/crontab` with `sed`).
+   Every LIMS host runs gridctl through the us3-listen unit, and `uslims_upgrade.php` fails a host
+   without it. Don't run `services.php stop` or `start` by hand: the unit stays marked active after a
+   `services.php stop`, so a later `systemctl start us3-listen` does nothing.
 2. Check each checkout for local changes as root: `php uslims_git_info.php` (`--diff-report`
    shows them). Before resolving them, record as root each checkout's commit, branch and local
    changes, staged and not, and this repo's `db_config.php`, which "Backing out a failed upgrade"
@@ -100,19 +108,25 @@ the tools ask (the backup tool and stage2 ask y/n). The blocks call `command cp`
    after a read-only preflight. The preflight wants a backup of the instance newer than its last
    change, so on a host that skips stage1 and stage2, take the backup in step 5 after stopping
    the writers, with `uslims_daily_backup.php` or `uslims_db_binary_backup.php`. Where the
-   gfac account can't create gfac's dispatch tables or alter gfac.analysis, `--check` prints
-   the command for each, and root runs what it prints, then runs `--check` again. The first
-   reads MariaDB root's password from `DBPW`; set it without echoing it first, with
-   `read -rsp 'MariaDB root password: ' DBPW; export DBPW`, and `unset DBPW` after the gfac commands. `--apply` needs `DBPW` set again, to create each instance's restricted web account, and fails that step without it. Run the
-   `ALTER TABLE` it prints with `mysql -u root -p -e '<the statement>'`.
+   gfac account lacks CREATE, ALTER or INDEX on gfac (a host built before 4.3.0 has only
+   SELECT, INSERT, UPDATE and DELETE there), `--check` says so and names
+   `php uslims_permissions.php --gfac-grants --gfac-grants-fix`. Root runs that here, then
+   `--check` again. It reads MariaDB root from `db_config.php`, as uslims_permissions.php's
+   other options do, and needs no PAM. With those privileges, `--apply` creates gfac's
+   dispatch tables and adds gfac.analysis.HPCAnalysisRequestID itself.
+   `--apply` also needs MariaDB root's password in `DBPW`, to create each instance's restricted web account, and fails that
+   step without it. Set it without echoing it first, with `read -rsp 'MariaDB root password: ' DBPW; export DBPW`, and `unset DBPW` after `--apply`.
 
    On a host whose instances already have the web account, `--apply` also rewrites its grants as MariaDB root when this release changes them, so `DBPW` is needed there too.
 
    Before the first `--apply` on a production host, with the web server stopped, run `mysql <instance database> < ~us3/lims/database/sql/tools/gmp_integrity_report.sql` on each instance. It changes nothing; look at any rows first, since this release's triggers refuse changes to signed GMP evidence.
-9. Finish as `--apply` prints at its end: uncomment the LIMS cron lines you commented out in
-   step 1, except any leftover `gridctl.php`, `gridctl_pro.php` or `gridctl_dev.php` lines `--apply`
-   removed (the others, such as `cluster_status.php` and the nightly backup, stay off until you do,
-   and a later run of the roles' play leaves them off too), then start the services as us3.
+9. Finish as `--apply` prints at its end: turn the LIMS cron lines back on with
+   `php uslims_upgrade.php --cron-on --apply`. It turns on each line marked `#lims-upgrade#`, the
+   dispatch heartbeat check `--apply` added among them, and lists them. A leftover `gridctl.php`,
+   `gridctl_pro.php` or `gridctl_dev.php` line stays off, and a LIMS line commented out without
+   the mark is listed and left alone, since it may be off on purpose. Until this runs, the lines,
+   such as `cluster_status.php` and the nightly backup, stay off, and a later run of the roles'
+   play leaves them off too. Then start the services as it prints: `systemctl start us3-listen`.
 10. Validate: restart the web server, confirm the host is actually serving again, and test
     (log in, submit a job, check queue_viewer.php) before considering the host upgraded.
 
@@ -155,9 +169,10 @@ own config supplies the credentials for its migrations. No new grants or passwor
 A leftover docroot is reported as a note and left untouched: its config names a database that
 does not exist, its config cannot be read and nothing ties it to a tenant database (a retired
 overlay instance, for example), or it has only `VERSION` or loader files. It is not migrated and is not used for base or branch
-selection. `uslims_git_info.php` lists every checkout and reports inventory problems in every
-mode; `--update-pull` and `--update-branch` update the others and leave the checkouts
-concerned alone. With no
+selection. `uslims_git_info.php` omits leftover docroots from its checkout listing and
+reports inventory problems in every mode. Use the checkout record in upgrade step 2
+to see local changes in leftover checkouts. `--update-pull` and `--update-branch`
+update the other checkouts and leave those with inventory problems alone. With no
 tenants, the base-contract fallback is kept. Backup/export membership comes from
 `existing_dbs()` and does not depend on website files.
 
@@ -168,8 +183,8 @@ the databases and every file `uslims_upgrade.php --apply` changed. Restoring the
 discards everything written since step 5 of "Upgrading a host", including any job submitted on
 the new release. Run it the way "Upgrading a host" says, from the same root login shell.
 
-1. Stop the web server and the gridctl services (`php services.php stop` as us3 in
-   `~us3/lims/bin`, or `systemctl stop us3-listen`), and comment out the LIMS cron lines.
+1. Stop the web server and the gridctl services (`systemctl stop us3-listen`), and turn the LIMS
+   cron lines off with `php uslims_upgrade.php --cron-off --apply`, from this repo's directory.
 2. Put db_config.php back from the copy step 2 of "Upgrading a host" saved, and every checkout
    back as that step recorded it, at its commit with its local changes, staged and not, as root.
    Then the files git wrote are given to each checkout's owner, once all are back, since a
@@ -194,7 +209,7 @@ the new release. Run it the way "Upgrading a host" says, from the same root logi
    [ -z "$f" ]
    ```
 
-   A `FAILED:` line names a checkout not put back, and the block then returns non-zero. A stale
+   A `FAILED:` line names a checkout not put back, and the block then returns non-zero. After `--remove-retired` moved the Airavata bridge checkout into a backup directory, its line fails here; step 4 puts that directory back, and the other lines stand. A stale
    `.git/index.lock` leaves it as it was; a file in the way of one its saved changes create
    leaves it at its commit without its saved changes. Fix that, then run the whole block again.
 
@@ -245,16 +260,20 @@ the new release. Run it the way "Upgrading a host" says, from the same root logi
    | Copy in the backup directory | Put back as |
    |---|---|
    | `global_config.php` | `/srv/www/htdocs/common/global_config.php` |
-   | `listen-config.php`, `cluster_config.php` | `~us3/lims/bin/` |
+   | `listen-config.php` | `~us3/lims/bin/` |
    | `db_config.php` | not from here: step 2 put back its pre-upgrade copy |
    | `config.default` | webinfo's `config.php` (`/srv/www/htdocs/uslims3/config.php`) |
    | `config.<name>` | the `config.php` (or its overlay) of the instance or newinst `<name>` under `/srv/www/htdocs` that the run's output names |
    | `dbinst-base.v1.php` | `~us3/lims/etc/config/dbinst-base.v1.php` |
+   | `ultrascan-airavata-bridge/` | `/srv/www/htdocs/common/class/`, only when `--remove-retired` moved it: `command mv` the directory back |
+   | `lims-bin-cluster_config.php` | `~us3/lims/bin/cluster_config.php`, which step 3 moved: `command mv` the file back; the old release's `cluster_status.php` can't run without it |
    | `runtime_advisory_<family>.json` | `~us3/lims/etc/` |
    | `known_hosts.<account>`, `authorized_keys.<account>` | that account's `~/.ssh/` |
    | `us3.crontab` | us3's crontab: `crontab -u us3 us3.crontab` |
-   | `crontab`, any other cron file | `/etc/crontab`, or `/etc/cron.d/<name>` |
+   | `crontab` | `/etc/crontab` |
+   | `cron.d_<name>` | `/etc/cron.d/<name>` (named so a file called `crontab` there can't take the place of `/etc/crontab`'s copy) |
    | `lims-common-alias.conf` | `/etc/httpd/conf.d/`, or `/etc/apache2/conf-available/` then `a2enconf lims-common-alias` on Debian |
+   | `report-<time>-pid<pid>.log` | nothing: it is that run's report (versions, commits, every step, how it ended) |
 5. Nothing else in Apache needs undoing: step 4 removed the confs `--apply` installed and put
    back one it replaced or removed. The web server starts again in step 7.
 6. What else `--apply` made can stay, since a release before 4.3.0 doesn't use it or, for
@@ -262,12 +281,14 @@ the new release. Run it the way "Upgrading a host" says, from the same root logi
    `~us3/lims/etc/elog.txt` and its HMAC key, the accounts' `id_ed25519` keys, and
    `~us3/lims/etc/config/instances/`. Move dbupgrade's export files (`dbupgrade/export-*`) aside
    before a next attempt, whose stage1 refuses while they are there.
-7. Uncomment the LIMS cron lines you commented out in step 1 here and in step 1 of "Upgrading
-   a host"; in us3's crontab, which step 4 restored, uncomment only the entries that were active
-   before step 1, and remove the dispatch heartbeat line if step 9 of the upgrade added one (the
-   old gridctl doesn't have it). Then start the old release's services with
-   `systemctl restart us3-listen` (a plain start does nothing: the unit stays active after
-   `services.php stop`), or `php services.php start` as us3 on a host without that unit. Start
+7. Turn the LIMS cron lines back on: `php uslims_upgrade.php --cron-on --apply`, when the release
+   you went back to has it (4.3.0 or later). It turns on the lines step 1 here and step 1 of
+   "Upgrading a host" marked `#lims-upgrade#`, including those in the crontabs step 4 restored.
+   Going back to 4.2.0, whose `uslims_upgrade.php` doesn't have it, remove the mark from those
+   lines by hand, and remove the dispatch heartbeat line the upgrade added, since the old
+   gridctl doesn't have it. Then start the old release's services with `systemctl start us3-listen`
+   (`systemctl restart us3-listen` if they were stopped with `services.php stop`, which leaves the
+   unit marked active). Start
    the web server. Test as in step 10 of "Upgrading a host": log in, submit a job, and watch it
    finish in queue_viewer.php.
 
@@ -290,6 +311,13 @@ the new release. Run it the way "Upgrading a host" says, from the same root logi
  - uslims_db_variables.php
    - lists global mysqld variables of interest
    - also lists status of Threads_connected & Max_used_connections
+ - uslims_clusters.php
+   - lists the cluster entries of `global_config.php` and of each instance's `cluster_config.php` list (`--list`, `--only-active`, `--db`)
+   - `--compare` shows how each `global_config.php` entry differs from its entry in `global_config.php.template` (values, keys only one side has, entries only one side has). With common at 4.3.0 or later, it also checks each active entry against 4.3.0's submission rules: `env_script_lines` set, `status_script` on a remote entry, no `mempercore` that `sbatch_directives` override, and common's own `jobsubmit::site_directive_error()`
+   - `--slurm-memory` reports whether this host's Slurm holds jobs to their memory (`SelectTypeParameters` with `_MEMORY`, each node's `RealMemory`, `task/cgroup`, `ConstrainRAMSpace=yes`). It recommends a `RealMemory`: the memory `slurmd -C` finds, minus MariaDB's share (its global buffers, read with `mariadbd --verbose --help`, plus 1 GB for connections, or what it holds now if more), minus a headroom of the larger of 4 GB and 10 % for the OS, Apache and PHP, the LIMS services and logins. `DefMemPerCPU` is that divided by the CPUs. It also reports what the largest job of each active entry (`maxproc` tasks) asks for and gets under that, or why Slurm refuses it
+   - both only read, and need no `db_config.php`; `--wwwpath dir` points them at another document root
+   - `--add name --from entry` (or `--from-template entry`) adds an entry copied from another (its own text: keys, values, layout), with `--set key=value` changing or adding keys; `--edit name --set key=value` changes or adds keys of an existing entry (a key it has is changed where it stands). `--activate name` and `--deactivate name` set its `active`. `--in-lists` does the same in the instances' `cluster_config.php` lists. Without `--apply` the change is shown as a diff. With it, each file is copied into `~us3/lims/etc/uslims_clusters-backup-<time>-pid<pid>/` first, written only if the result parses and reads exactly as intended (a later line that sets the entry is named, not overridden), read back after, and logged there. After `--add`, `--edit` or `--activate --apply` leaves the entry active, gridctl's `cluster_status.php` runs as us3, so the entry gets its `gfac.cluster_status` row at once instead of at the next cron run (every 12 minutes on a roles-built host). The roles' `config-lims-lims` replaces `uslims3_newlims/cluster_config.php` on a play with `submit_localonly` or `submit_remoteonly`, dropping a change made there
+   - `--slurm-memory-on` turns this host's Slurm memory limits on, with `--slurm-memory`'s recommendation unless `--real-memory MB` and `--def-mem-per-cpu MB` say otherwise, making us3lims-roles' `upgrade-lims-slurm` changes to `slurm.conf` and `cgroup.conf`. `--slurm-memory-off` drops `_Memory` from `SelectTypeParameters`, comments out `DefMemPerCPU` and sets `ConstrainRAMSpace` and `ConstrainSwapSpace` to `no`; `RealMemory` and the cgroup plugins stay, so a job that asks for memory is still accepted up to `RealMemory`, with nothing holding it there. Both work on a Slurm of one node whose controller runs here (several nodes: the roles' `upgrade-slurm-playbook.yml`). Without `--apply` the changes are shown as diffs. With it, run as root with no job queued or running, both files are backed up, `slurmctld` and then `slurmd` restarted, the result checked with `scontrol` and a one-task probe job, and everything put back if that fails
  - uslims_dbs.php
    - lists all dbs with names like 'uslims3_%' except 'uslims3_global'
    - optionally lists times of last update - both from database and the innodb files themselves (see --help for details) 
@@ -303,33 +331,40 @@ the new release. Run it the way "Upgrading a host" says, from the same root logi
      6. checks listen-config.php
      7. checks httpd configs
    - optionally changes the domain name by updating the above appropriately and providing sudo commands to finalize change
+     - the sudo commands end by restarting httpd and the gridctl services (```systemctl restart us3-listen```), so they pick up the changed configs
      - includes support for both certbot and self-signed certs.
      - ```php uslims_domain_info.php --change old_domain_name new_domain_name```
        - old_domain_name is required for metadata & httpd config changes.
    - optionally sets up redirects
  - uslims_upgrade.php
+   - Each step checks the host's current state and does only what is missing, so a rerun changes nothing it already did. A host still on 4.2.0 is converted by its first run. The upgrade makes the host changes a release needs. Routine cluster changes are a hand edit of the entry in `global_config.php`. Step 3 changes cluster entries only for the release: every run deactivates an active entry whose `submittype` is not `slurm` (reported as a `[todo]` line) and folds cluster lines written by an earlier version of this script into the entries with the same effective values, and `--convert-http` and `--remove-retired` (below) convert or remove leftover Airavata entries. Runtime consumers read that file directly.
+   - Site timer settings survive a rerun. A missing timer, or any non-zero timer on a host that still lacks the tenant setting (a first conversion), is set to zero, because gridctl cancels a job whose status has not updated within a non-zero timer. The roles may repeat `--apply --yes` after installation.
+   - `--remove-retired` removes the inactive cluster entries left over from Airavata or another scheduler that the template does not have, and moves the dead Airavata bridge checkout under `common/class/` into the backup directory (it is left in place when `git status` can't read it or it has local changes). Without the option they are only listed. For a site variable also set in the upgrade block, edit its effective assignment in or after that block. Later roles and site assignments retain their precedence. If a computed definition cannot be edited safely, the check names the problem and continues. Resolve the open input before applying.
+   - For a cluster to become selectable, enable its submission entry and instance authorization, then run or wait for `cluster_status.php` and verify a fresh row in `gfac.cluster_status`. `cluster_status.php` probes the clusters `global_config.php` has active, using each entry's `status_script` (the path of gridctl's `status/slurm` on the cluster) and `queue`; an active remote entry without `status_script` is not probed, and step 8 fails it. A host upgraded from 4.2.0 keeps its own `global_config.php`, so add `status_script` by hand to each of its active remote entries; the upgrade does not carry a value over. Step 8 also leaves an `[input]` open (exit 3) for an active entry with no `env_script_lines` key, because submission refuses every job to it; set the key by hand (`''` if the cluster needs none). `~us3/lims/bin/cluster_config.php` is no longer read: step 3 moves it into the run's backup directory as `lims-bin-cluster_config.php` (left in place while the installed `cluster_status.php` still reads it), and its `status` lines show where gridctl's `status/slurm` is on each cluster, for `status_script`.
+    The upgrade does not edit a cluster entry's `env_script_lines`, except that `--convert-http` writes the template's value into an entry it converts. A fresh install gets the MPICH launcher settings (`HYDRA_RMK=slurm`, `HYDRA_LAUNCHER=slurm`, which launch ranks through Slurm inside the job's allocation) from the `us3iab-node0` and `us3iab-node1` entries in `global_config.php.template`. A host upgraded from 4.2.0 keeps its own `env_script_lines`; on a host that uses MPICH, copy those lines from the template into its entry by hand. The roles write them when they set up an MPICH host.
    - moves an existing host to the Slurm submission contract; run as root at step 8 of "Upgrading a host" above, once the jobs are finished, every repo has moved and stage2 has rebuilt the instances
    - host configuration only: the stack code and the database schema are upgraded separately, and the code must be in place first
      0. checks that every stack checkout (us3_sql included) is at 4.3.0 or newer, read from each repository's VERSION, and refuses to go further while one is older (each instance docroot is its own dbinst clone, so each is checked on its own)
-     1. refuses to run unless the host is idle: none of listen, manage-us3-pipe, submitctl, dispatchone or esign running (however they were started, not only via the us3-listen unit), no jobmonitor and no unfinished gfac.analysis row, no unsettled dispatch request, no cleanup claim, an empty local Slurm queue, no node allocated, no other client on MariaDB, nobody else logged in, and the LIMS cron entries commented out; every failing check is reported before it stops. A login that has to stay, such as a console autologin or a monitor, is listed as a note instead when ```--allow-login user[,user]``` (or ```LIMS_ALLOW_LOGINS``` in the environment, comma-separated) names its user; any other login still fails the check
+     1. refuses to run unless the host is idle: none of listen, manage-us3-pipe, submitctl, dispatchone or esign running (however they were started, not only via the us3-listen unit), no jobmonitor and no unfinished gfac.analysis row, no unsettled dispatch request, no cleanup claim, an empty local Slurm queue, no node allocated, no other client on MariaDB, nobody else logged in, and the LIMS cron entries commented out (`--cron-off --apply` does that); every failing check is reported before it stops. A login that has to stay, such as a console autologin or a monitor, is listed as a note instead when ```--allow-login user[,user]``` (or ```LIMS_ALLOW_LOGINS``` in the environment, comma-separated) names its user; any other login still fails the check. It also fails a host without the us3-listen unit, or one whose unit doesn't run as us3: every LIMS host runs gridctl through that unit
      2. rewrites listen-config.php from the gridctl template, carrying the site's values
-     3. deactivates cluster entries the Slurm code cannot submit to (metascheduler entries, and anything whose submittype is not slurm), or with --convert-http converts the national HPC entries left over from Airavata (active or not) to the template's SSH shape -- conversion never activates an entry or its status probe, deliberately -- then sets the global_config.php settings the new code requires (both stall timers 0, tenant scope, local cluster, env_script_lines per cluster, and single_node with maxproc <= ppn <= CPUs on one-node appliances)
-     4. records the host key for each active cluster and any cluster named with --activate that isn't active yet, and checks ssh for us3 and the web account (the PHP-FPM pool user); authorizes an account's own key too, but only for the host's own local cluster -- a remote cluster still needs that account's key created if missing and authorized for login by hand, which --activate's own message says when it applies
+     3. deactivates cluster entries the Slurm code cannot submit to (anything whose submittype is not slurm; a metascheduler pool stays active), or with --convert-http converts the national HPC entries left over from Airavata (active or not) to the template's SSH shape -- conversion leaves the entry inactive; set its env_script_lines and `active` in global_config.php by hand -- then sets the global_config.php settings the new code requires (initial stall-timer defaults, tenant scope, local cluster)
+     4. records the host key for each active cluster, and checks ssh for us3 and the web account (the PHP-FPM pool user); authorizes an account's own key too, but only for the host's own local cluster -- a remote cluster still needs that account's key created if missing and authorized for login by hand
      5. creates the shared circuit-breaker directory, the shared ssh-control directory, elog.txt and its HMAC key (shared from the start so a split web/us3 account host does not depend on whichever account touches them first), the gfac.runtime_prediction table the runtime-advisory pilot uses if it is ever turned on -- including, for a pilot table created without prediction_cluster/prediction_cluster_source, the additive column migration (runtime_pilot_table_add_prediction_cluster.sql) those two columns need ; it no longer creates the retired job-count selector's tables (metascheduler_decision, cluster_status_nudge), and an existing decision table is kept as history
-     6. removes any leftover entries for the retired gridctl.php, gridctl_pro.php and gridctl_dev.php from us3's crontab, /etc/crontab and /etc/cron.d. Hosts normally have none: per-job monitors already manage jobs. These names remain in the cleanup matcher only so a stale entry cannot call a removed script.
+     6. removes any leftover entries for the retired gridctl.php, gridctl_pro.php and gridctl_dev.php from us3's crontab, /etc/crontab and /etc/cron.d. Hosts normally have none: per-job monitors already manage jobs. These names remain in the cleanup matcher only so a stale entry cannot call a removed script. It also adds gridctl's dispatch heartbeat check (`*/5 * * * * us3 /usr/bin/php ~us3/lims/bin/dispatch_heartbeat_check.php >/dev/null 2>&1`, as us3lims-roles writes it) to /etc/crontab when no line in us3's crontab, /etc/crontab or /etc/cron.d runs it, live or commented out (a commented-out one may be off on purpose; a line that only names the file, such as `test -f` on it, doesn't count). The line goes in commented out with `#lims-upgrade#`, like the other LIMS lines while the host is idle, and comes back on with them.
      7. installs the util/csp policy as Report-Only in Apache (lims-csp.conf) unless a policy is already configured; enforcing it is a later step
      8. verifies the result, including that every active cluster passes the submission sizing gate rather than refusing every job
      9. per instance: migrates people_audit.created_at to UTC if not already done, using the running config.php (or overlay) each instance already connects with -- idempotent, so a host dbupgrade/stage1+stage2 already migrated is reported 'ok' here, not migrated again; creates the dispatch tables; checks that the instance has every table, column and enum value us3.sql defines, and if not, FAILs it, naming stage1 and stage2, and loads no procedures there; loads the release's stored procedures. Host-level: the dbinst base (dbinst-base.v1.php) and `instances/` under `~us3/lims/etc/config` that newinst needs to make an instance, made from the instances' and newinst's configs as the roles make them, when the host has none (with no instance yet, dbinst's contract comes from a temporary clone at db_config.php's dbinst entry); db_config.php's `$repo_branches` dbinst entry, set to the branch or tag the instances run, since newinst clones a new instance from it; the gfac dispatch tables and gfac.analysis.HPCAnalysisRequestID. The idle check refuses a host with any row in gfac.analysis, since a finished cleanup deletes its row; a row without a request that reaches this step is listed and kept, and no monitor acts on it
      10. runs dbinst's read-only installation check (tools/check_installation.php) and reports what needs the operator
-   - ```--activate cluster[,cluster]``` brings a converted entry live: sets active=true in global_config.php and turns on its cluster_config.php probe, together, once its env_script_lines are real and ssh to it succeeds (as us3, and as the web account if different). --activate checks ssh before step 4, which records the host key (and, for the host's own cluster, authorizes the key). So the first --apply --activate for a cluster records its host key, and the next one activates it -- not only for a cluster converted in this very run, but any cluster whose host key is not recorded yet. For a remote cluster, authorize the account's own key on the cluster by hand first; step 4 only ever records that cluster's host key, never authorizes this account's key on the far end
    - ```--site-admin-email address``` sets who receives the site's submission-failure and outage notices. Without it the address comes from listen-config.php's ```$admin_email```, except on a host built from the roles' main branch, whose listen-config.php still has their former default (us3-admin@biophysics.uleth.ca): that is reported as input to supply, and the given address replaces it in listen-config.php too. The idle check treats a host that global_config.php records as shared as shared, without ```--single-tenant no```
-   - ```--runtime-advisory dir|off``` turns the runtime advisory pilot on or off in step 3. With a directory it checks each runtime_advisory_<family>.json there (2DSA, GA, PCSA) with common's own loader, installs it to ~us3/lims/etc as 0640, owned by us3 and the web account's primary group, when the installed file differs, and sets ```$global_runtime_advisory_enabled = true```. Nothing is installed and the switch is left alone while any artifact fails, or while gfac.runtime_prediction is missing and the gfac account can't create it (the FAIL names the command to create it by hand). ```off``` sets it false and leaves the files. Step 5 creates the table when the gfac account can; while the advisory is on, a table it can't create or complete is a FAIL
-   - ```--prediction-cluster cluster=name``` (repeatable) sets a cluster's prediction_cluster_name, the cluster name the model scores it as, for a cluster whose own name the model does not know; a name with no code in common's runtime_cluster_map.php is refused
+   - ```--runtime-advisory dir|off``` turns the runtime advisory pilot on or off in step 3. With a directory it checks each runtime_advisory_<family>.json there (2DSA, GA, PCSA) with common's own loader, installs it to ~us3/lims/etc as 0640, owned by us3 and the web account's primary group, when the installed file differs, and sets ```$global_runtime_advisory_enabled = true```. Nothing is installed and the switch is left alone while any artifact fails, or while gfac.runtime_prediction is missing and the gfac account can't create it (the FAIL names `php uslims_permissions.php --gfac-grants --gfac-grants-fix`, which grants the gfac account CREATE). ```off``` sets it false and leaves the files. Step 5 creates the table when the gfac account can; while the advisory is on, a table it can't create or complete is a FAIL
+   - ```--cron-off``` and ```--cron-on``` change only the LIMS cron lines, in us3's crontab, `/etc/crontab` and `/etc/cron.d`, and stop: no other step runs. `--cron-off` puts `#lims-upgrade#` in front of each live line that runs a LIMS program (the lines step 1 needs off: gridctl*, `cluster_status.php`, `update_notice.php`, `listen.php`, `jobmonitor.php`, `dispatch_heartbeat_check.php`, `uslims_daily_backup.php`, `uslims_daily_rsync.php`, `save-jobstats.sh`, run directly or by php, sh or bash, through `cd dir;`, `exec`, `command`, `cronic`, `nice`, `timeout`, `env`, `flock`, `sudo`, `su` or `runuser`). A line that only names one, such as an inventory job's `test -f`, or checks its syntax (`php -l`), runs on through the upgrade, and step 1 doesn't count it either; `--cron-on` takes the mark off again, except from a retired `gridctl.php`, `gridctl_pro.php` or `gridctl_dev.php` line, and lists a LIMS line commented out without the mark, which it leaves alone. Without ```--apply``` each lists what it would change; with it, each crontab it changes is backed up first, like any other file this script changes. Steps 1 and 9 of "Upgrading a host" use them, so nobody edits a crontab by hand
+   - ```--quiet``` leaves out the [ok] lines and the informational [note] lines (a note that asks for action still prints) and gives each step that has anything else to show a one-line label instead of its banner; the end says how many notes were left out, and an --apply's report file still has every line
    - dry run by default; ```php uslims_upgrade.php --apply``` makes the changes, backing up each file first; safe to rerun. See "Upgrading a host" above for the actual procedure this fits into, and "Backing out a failed upgrade" for the way back
  - uslims_git_info.php
    - for all expected and discovered repos, reports path, url, branch, use, rev#, rev date, local changes, and deltas
    - also allows updating to expected branches, git pull, and build (for gui & mpi)
    - optional "diff report" (see --help for details)
+   - runs git as root, trusting each checkout for that call only (`-c safe.directory`, by the checkout's real path), and after `--update-branch` or `--update-pull` hands what root wrote back to the checkout's owner and group. git older than 2.38 ignores that `-c`: it refuses a checkout another account owns ("detected dubious ownership") and names the `git config --global --add safe.directory <path>` to run. Run that as root and run `uslims_git_info.php` again, once for each checkout it refuses
  - uslims_jobs.php
    - reports on jobs
      - summary report for db

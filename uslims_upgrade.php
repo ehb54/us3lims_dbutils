@@ -1,6 +1,6 @@
 <?php
 
-# Upgrade an existing LIMS host to the Slurm submission contract.
+# Bring an existing LIMS host (4.2.0 or later) to the release's host contract (4.3.0: Slurm submission).
 #
 # Host configuration only. The stack code and the database schema are upgraded
 # separately; the code must already be in place, since step 2 reads gridctl's
@@ -30,7 +30,13 @@ $required_version = "4.3.0";
 $notes = <<<__EOD
 usage: $self {options}
 
-Upgrade this host to the Slurm submission contract.
+Bring this host's configuration to the release's contract (4.3.0: Slurm submission). Each
+step checks the host's current state and does only what is missing. A host still on 4.2.0 is
+converted by its first run, which also zeroes its 4.2.0 timers. Routine cluster changes are
+a hand edit of global_config.php. Step 3 touches cluster entries only to make them work with
+the release: it deactivates an active entry whose submittype is not slurm, folds cluster
+lines written by an earlier version of this script into the entries, and, only with
+--convert-http or --remove-retired, converts or removes the entries left over from Airavata.
 Without --apply nothing is changed; each step reports what it would do. Run with --check
 for that dry run; with no options at all this help is printed instead.
 
@@ -54,9 +60,9 @@ each dbinstance (see below). Otherwise, the stack code and the database schema a
 upgraded separately, and the code must be upgraded first. README.md's "Upgrading a host"
 gives the whole procedure, in this order:
 
-    1. Let any dispatch request settle, then stop the web server and the gridctl services ("php services.php stop", while the
-       host's own 4.2.0 copy can still read its own listen-config.php), and comment out
-       the LIMS cron entries.
+    1. Let any dispatch request settle, then stop the web server and the gridctl services
+       ("systemctl stop us3-listen"; every LIMS host has that unit, and step 1 fails one without
+       it), and comment out the LIMS cron entries.
     2. Check each checkout for local changes: "php uslims_git_info.php". Record each checkout's
        commit, branch and local changes, and db_config.php, with README.md's command, which
        writes ~us3/lims/etc/pre-upgrade-checkouts.txt, pre-upgrade-changes/ and
@@ -77,8 +83,9 @@ gives the whole procedure, in this order:
     8. Run this as root. Step 0 refuses while any checkout is older.
     9. Finish as printed at the end, then validate.
 
-Once the new code is in place services.php refuses a pre-upgrade config, and the listener has
-to be stopped with "systemctl stop us3-listen" instead. Step 1 checks that the host is idle
+Stop and start the services through the us3-listen unit: run by hand, services.php leaves the
+unit marked active, so a later "systemctl start us3-listen" does nothing. Once the new code is
+in place, services.php also refuses a pre-upgrade config. Step 1 checks that the host is idle
 and refuses rather than work around a running system.
 
 The web server has to stay stopped until this has run, so
@@ -102,11 +109,10 @@ Steps
 2 : rewrites listen-config.php from gridctl's template, carrying the site's values
 3 : deactivates clusters the Slurm code cannot submit to, or with --convert-http converts
     the national HPC ones to SSH instead, then sets the global_config.php
-    settings the new code requires (queue time, tenant scope, local cluster,
-    env_script_lines per cluster, single_node on one-node appliances)
-4 : records the host key for each active cluster and any cluster named with
-    --activate that isn't active yet (and, for the host's own cluster, authorizes
-    the key) and checks ssh for us3 and the web account
+    settings the new code requires (queue time, tenant scope, local cluster), and moves
+    ~us3/lims/bin/cluster_config.php, which 4.3.0 no longer reads, into the backup directory
+4 : records the host key for each active cluster (and, for the host's own cluster,
+    authorizes the key) and checks ssh for us3 and the web account
 5 : creates the shared circuit-breaker directory, the shared ssh-control directory
     (sticky bit so one account cannot rename another's subdirectory
     under it), elog.txt and its HMAC key (provisioned shared from the
@@ -115,7 +121,9 @@ Steps
     advisory pilot table -- optional, pilot-scoped; a missing SQL
     file or no CREATE privilege is a note here, not a failure)
 6 : removes leftover cron entries for the retired gridctl.php, gridctl_pro.php and
-    gridctl_dev.php, if any (normally none)
+    gridctl_dev.php, if any (normally none), and adds gridctl's dispatch heartbeat check
+    to /etc/crontab when no cron line runs it, commented out with #lims-upgrade# like the
+    other LIMS lines while the host is idle, so it comes back on with them
 7 : installs the Content-Security-Policy as Report-Only unless a policy is already
     configured (enforcing it is a later step), and installs the /common/{css,images,js}
     Apache alias us3lims-roles' config-lims-apache role normally provides, unless one is
@@ -149,15 +157,20 @@ ones it created; move dbupgrade/export-* aside before a next attempt; then resta
 Every file this script rewrites, appends to or removes is copied first, once per run, into one
 directory per run, ~us3/lims/etc/uslims_upgrade-backup-<time>-pid<pid>, named when it is first
 used and again at the end. Every file it creates is listed in that directory's created.txt,
-except those item 3 lets stay. To
+except those item 3 lets stay. Every --apply makes that directory and keeps its full report
+there as report-<time>-pid<pid>.log: software versions, each checkout's commit, every step, and how it ended. To
 roll back, with the services stopped, use only the directories newer than
 pre-upgrade-checkouts.txt; for each file, the oldest of them that names it decides,
 except db_config.php, which the backout put back from pre-upgrade-db_config.php:
 
-  1. a copy is the original: put global_config.php, listen-config.php, cluster_config.php,
+  1. a copy is the original: put global_config.php, listen-config.php,
      dbinst-base.v1.php, runtime_advisory_<family>.json, known_hosts.<account>,
-     authorized_keys.<account>, the cron files, us3.crontab and lims-common-alias.conf back,
-     and each config.<name> to the instance, webinfo or newinst config.php it came from;
+     authorized_keys.<account>, crontab, cron.d_<name> (to /etc/cron.d/<name>), us3.crontab and
+     lims-common-alias.conf back,
+     and each config.<name> to the instance, webinfo or newinst config.php it came from,
+     ultrascan-airavata-bridge to common/class/ (--remove-retired moved it there), and
+     lims-bin-cluster_config.php to ~us3/lims/bin/cluster_config.php (step 3 moved it
+     there; a release before 4.3.0 can't probe the clusters without it);
   2. a created.txt entry means the host didn't have it: delete it, including step 7's
      lims-csp.conf and lims-common-alias.conf (Debian: "a2disconf" each first);
   3. the circuit-breaker, dispatch spool and ssh-control directories, elog.txt and
@@ -200,7 +213,27 @@ Options
 
 --help                       : print this information and exit
 --check                      : dry run: report what would change, change nothing
+--status                     : --check on a running host: step 1's idle checks are reported as
+                               [busy] instead of stopping the run, so an upgraded host can be
+                               checked for what is still open without stopping it
+--quiet                      : leave out the [ok] lines and the informational [note] lines (a note
+                               that asks for action still prints), and give each step that has
+                               anything else to show a one-line label instead of its banner; the
+                               end says how many notes were left out. An --apply's report file
+                               still has every line
 --apply                      : make the changes (each changed file is backed up first)
+--cron-off                   : only turn the live LIMS cron lines off for an upgrade, in us3's
+                               crontab, /etc/crontab and /etc/cron.d, each marked #lims-upgrade#,
+                               and stop; nothing else is checked or changed. A line counts when
+                               it runs a LIMS program; one that only names it (test -f) runs on. With --apply it
+                               makes the change, backing up each crontab first; without, it
+                               lists the lines. Step 1 needs these lines off. Run it at step 1 of
+                               README.md's "Upgrading a host" (dbutils 4.3.0 or later)
+--cron-on                    : only turn back on the LIMS cron lines marked #lims-upgrade#, and
+                               stop, with or without --apply as for --cron-off. A retired
+                               gridctl.php, gridctl_pro.php or gridctl_dev.php line stays off, and
+                               a line commented out without the mark is left alone: it may be off
+                               on purpose. Run it once --apply has finished
 --yes                        : no longer needed: --apply makes the changes --check lists
                                without asking. Settings with no value to propose are reported
                                as [input] and refuse --apply until given.
@@ -208,13 +241,16 @@ Options
                                Only for a network you already trust: --yes does not imply it.
 --convert-http               : convert the national HPC entries (submittype 'http', left over
                                from Airavata, active or not) to the SSH shape in
-                               global_config.php.template. Conversion never activates an entry
-                               or its cluster_config.php probe, deliberately: only --activate
-                               does, once its env_script_lines are supplied and ssh to it
-                               succeeds -- only the cluster can say what those are.
+                               global_config.php.template. Conversion leaves the entry inactive: only
+                               the cluster can say what its env_script_lines are, so set them, and
+                               'active', in global_config.php by hand.
+--remove-retired             : remove the inactive cluster entries that are left over from Airavata or
+                               another scheduler, and have
+                               no entry in global_config.php.template, and move the Airavata bridge
+                               checkout under common into the backup directory. Without it they are
+                               only listed.
 --www path                   : web root (default $wwwpath)
 --web-user name              : account the web code runs as (default: the PHP-FPM pool user, else apache, else www-data)
---env cluster=lines          : env_script_lines for a cluster ('' for none); sets or changes it; repeatable
 --local-cluster name         : cluster used for GUI requests naming 'localhost'; sets or changes it
 --site-admin-email address   : who receives the site's submission-failure and outage notices
                                (\$global_site_admin_email); sets or changes it. Needed when listen-config.php
@@ -232,21 +268,6 @@ Options
                                0640, owned by us3 and the web account's primary group, or turn it off ('off'
                                leaves the installed files). Nothing is installed, and the switch stays as it is,
                                while any artifact fails its check or gfac.runtime_prediction can't be created.
---prediction-cluster c=name  : score cluster c as the model's cluster name (prediction_cluster_name), for a
-                               cluster whose own name the model does not know; repeatable
---activate cluster[,cluster] : bring a converted entry live: sets active=true in global_config.php and
-                               turns on its cluster_config.php probe, together, once its env_script_lines
-                               are real and ssh to it succeeds. Still 'http', already active, no usable
-                               env_script_lines, or ssh failing are each reported and nothing is changed
-                               for that entry.
-                               --activate checks ssh before step 4 (above, in the numbered steps), which
-                               records the host key (and, for the host's own cluster, authorizes the
-                               key). So the first --apply --activate for a cluster records its host
-                               key, and the next one activates it -- not only for a cluster converted
-                               in this very run: any cluster whose host key is not recorded yet needs
-                               the same two runs. For a remote cluster, authorize the account's own
-                               key on the cluster by hand first; step 4 only ever records that
-                               cluster's host key, never authorizes this account's key on the far end.
 
 __EOD;
 
@@ -272,20 +293,26 @@ function opt_value( &$argv, $opt ) {
 
 $apply         = false;
 $assume_yes    = false;
+$quiet         = false;
+## --quiet: the current step's header, until a line of that step is shown (step(), report()).
+$quiet_header  = '';
+## --quiet: the [note] lines left out, for the end of the run.
+$quiet_notes   = 0;
 ## Set by the roles' play, which idles /etc/crontab only: a LIMS job line in us3's crontab or /etc/cron.d doesn't stop this
 ## run, and one starting gridctl still does. In the environment, so a play can pass it to a script from before it.
 $cron_jobs_elsewhere_ok = getenv( 'LIMS_CRON_JOBS_ELSEWHERE_OK' ) === '1';
 $accept_keys   = false;
 $web_user      = '';
-$env_values    = [];
 $local_cluster = null;
 $single_tenant = null;
 $site_admin_email = null;
 $convert_http  = false;
-$activate_want = [];
+$status_mode   = false;
+## --cron-off or --cron-on: 'off', 'on', or '' for a normal run.
+$cron_mode     = '';
+$remove_retired = false;
 $advisory_source     = null;
 $advisory_off        = false;
-$prediction_clusters = [];
 
 ## The user names in a comma-separated list, or a clear error. who(1) lists a session by user
 ## name and terminal; only the name is matched, so a terminal ('tty1', 'pts/2') is refused.
@@ -318,6 +345,20 @@ while ( count( $u_argv ) && substr( $u_argv[ 0 ], 0, 1 ) == "-" ) {
             ## The default already, but an operator has to be able to ask for it:
             ## a bare invocation prints the help rather than running anything.
             break;
+        case "--status":
+            $status_mode = true;
+            break;
+        case "--cron-off":
+        case "--cron-on":
+            $mode = $opt === '--cron-off' ? 'off' : 'on';
+            if ( $cron_mode !== '' && $cron_mode !== $mode ) {
+                error_exit( "--cron-off and --cron-on cannot be combined" );
+            }
+            $cron_mode = $mode;
+            break;
+        case "--quiet":
+            $quiet = true;
+            break;
         case "--apply":
             $apply = true;
             break;
@@ -329,6 +370,9 @@ while ( count( $u_argv ) && substr( $u_argv[ 0 ], 0, 1 ) == "-" ) {
             break;
         case "--convert-http":
             $convert_http = true;
+            break;
+        case "--remove-retired":
+            $remove_retired = true;
             break;
         case "--www":
             $wwwpath = rtrim( opt_value( $u_argv, $opt ), '/' );
@@ -342,33 +386,10 @@ while ( count( $u_argv ) && substr( $u_argv[ 0 ], 0, 1 ) == "-" ) {
                 error_exit( "--web-user needs an account name" );
             }
             break;
-        case "--env":
-            $pair = opt_value( $u_argv, $opt );
-            if ( strpos( $pair, '=' ) === false ) {
-                error_exit( "--env needs cluster=lines" );
-            }
-            list( $k, $v ) = explode( '=', $pair, 2 );
-            if ( $k === '' ) {
-                error_exit( "--env needs a cluster name before the '='" );
-            }
-            $env_values[ $k ] = $v;
-            break;
         case "--local-cluster":
             $local_cluster = opt_value( $u_argv, $opt );
             if ( $local_cluster === '' ) {
                 error_exit( "--local-cluster needs a cluster name" );
-            }
-            break;
-        case "--activate":
-            $names = opt_value( $u_argv, $opt );
-            if ( trim( $names ) === '' ) {
-                error_exit( "--activate needs at least one cluster name" );
-            }
-            foreach ( explode( ',', $names ) as $one ) {
-                $one = trim( $one );
-                if ( $one !== '' ) {
-                    $activate_want[] = $one;
-                }
             }
             break;
         case "--allow-login":
@@ -385,21 +406,6 @@ while ( count( $u_argv ) && substr( $u_argv[ 0 ], 0, 1 ) == "-" ) {
             }
             $advisory_off    = $value === 'off';
             $advisory_source = $advisory_off ? null : $value;
-            break;
-        case "--prediction-cluster":
-            $pair = opt_value( $u_argv, $opt );
-            if ( strpos( $pair, '=' ) === false ) {
-                error_exit( "--prediction-cluster needs cluster=name" );
-            }
-            list( $k, $v ) = explode( '=', $pair, 2 );
-            if ( trim( $k ) === '' || trim( $v ) === '' ) {
-                error_exit( "--prediction-cluster needs a cluster and a name, as cluster=name" );
-            }
-            if ( isset( $prediction_clusters[ trim( $k ) ] ) && $prediction_clusters[ trim( $k ) ] !== trim( $v ) ) {
-                error_exit( "--prediction-cluster names two names for '" . trim( $k ) . "': "
-                            . $prediction_clusters[ trim( $k ) ] . " and " . trim( $v ) );
-            }
-            $prediction_clusters[ trim( $k ) ] = trim( $v );
             break;
         case "--site-admin-email":
             $site_admin_email = trim( (string) opt_value( $u_argv, $opt ) );
@@ -425,13 +431,20 @@ if ( count( $u_argv ) ) {
     error_exit( $notes );
 }
 
+if ( $status_mode && $apply ) {
+    error_exit( "--status only reports; it cannot be combined with --apply" );
+}
+if ( $status_mode && $cron_mode !== '' ) {
+    error_exit( "--status cannot be combined with --cron-$cron_mode" );
+}
+
 if ( !is_admin() ) {
     error_exit( "you must be root to run $self" );
 }
 
 ## --apply first runs the same checks without --apply and refuses, before any change, while an
 ## [input] it cannot resolve is open. The check pass itself has USLIMS_UPGRADE_PREFLIGHT set.
-if ( $apply && getenv( 'USLIMS_UPGRADE_PREFLIGHT' ) === false ) {
+if ( $apply && $cron_mode === '' && getenv( 'USLIMS_UPGRADE_PREFLIGHT' ) === false ) {
     echo "Checking for settings this run cannot resolve before changing anything...\n";
     $check   = capture( apply_check_command( PHP_BINARY, $self, array_slice( $argv, 1 ), interactive() ) );
     $refusal = apply_refusal( $check[ 0 ], $check[ 1 ] );
@@ -489,18 +502,117 @@ $declined    = 0;
 ## so a dry run still creates nothing.
 $backup_prefix = "$us3_home/lims/etc/uslims_upgrade-backup";
 
+## Every --apply keeps its full report, check pass included, in its backup directory, named
+## report-<time>-pid<pid>.log after that directory so a copy taken elsewhere still names its run.
+if ( $apply ) {
+    $apply_log_path = ensure_backup_dir() . '/report-'
+                    . substr( basename( $util_backup_dir ), strlen( basename( $backup_prefix ) ) + 1 ) . '.log';
+    ## Created 0600, not chmod'ed after: the backup directory is world-readable.
+    $old_umask = umask( 077 );
+    $apply_log = @fopen( $apply_log_path, 'x' );
+    umask( $old_umask );
+    if ( $apply_log === false ) {
+        error_exit( "could not create $apply_log_path; nothing was changed" );
+    }
+    ## Owned by the operator who ran sudo, so they can read it without sudo.
+    $operator = getenv( 'SUDO_USER' );
+    if ( $operator !== false && $operator !== '' && posix_getpwnam( $operator ) ) {
+        @chown( $apply_log_path, $operator );
+    }
+    $util_error_log = $apply_log;
+    fwrite( $apply_log, apply_log_header( $argv ) );
+    if ( isset( $check ) ) {
+        fwrite( $apply_log, "\n---- check pass ----\n" . $check[ 0 ] . "\n"
+                            . ( $check[ 1 ] !== '' ? $check[ 1 ] . "\n" : '' ) . "---- apply ----\n" );
+    }
+    ob_start( function ( $buffer ) use ( $apply_log ) {
+        fwrite( $apply_log, $buffer );
+        return $buffer;
+    }, 1 );
+    register_shutdown_function( 'apply_log_close' );
+}
+
+## --cron-off and --cron-on change the LIMS cron lines only, so they stop here.
+if ( $cron_mode !== '' ) {
+    $apply_exit_code = cron_mode_run( $cron_mode );
+    exit( $apply_exit_code );
+}
+
 ## ------------------------------------------------------------- helpers
 
+## When, where, how and with what software this --apply ran.
+function apply_log_header( array $argv ) {
+    $os = @parse_ini_file( '/etc/os-release' );
+    $first_line = function ( $cmd ) {
+        $out = trim( (string) shell_exec( "$cmd 2>/dev/null" ) );
+        return $out === '' ? 'not found' : strtok( $out, "\n" );
+    };
+    return "uslims_upgrade.php --apply\n"
+         . 'started:  ' . gmdate( 'Y-m-d H:i:s' ) . " UTC\n"
+         . 'host:     ' . php_uname( 'n' ) . "\n"
+         . 'operator: ' . ( getenv( 'SUDO_USER' ) ?: ( posix_getpwuid( posix_geteuid() )['name'] ?? '?' ) ) . "\n"
+         . 'command:  ' . implode( ' ', array_map( 'escapeshellarg', $argv ) ) . "\n"
+         . 'backups:  ' . $GLOBALS[ 'util_backup_dir' ] . "\n"
+         . 'os:       ' . ( $os[ 'PRETTY_NAME' ] ?? php_uname( 's' ) ) . ', kernel ' . php_uname( 'r' ) . "\n"
+         . 'php:      ' . PHP_VERSION . "\n"
+         . 'mariadb:  ' . $first_line( 'mysql --version' ) . "\n"
+         . 'apache:   ' . $first_line( '( httpd -v || apache2 -v ) | head -1' ) . "\n"
+         . 'slurm:    ' . $first_line( 'sinfo --version' ) . "\n";
+}
+
+## A line for the log only, such as an answer typed at a prompt, which readline does not echo through PHP.
+function apply_log_line( $line ) {
+    global $apply_log;
+    if ( isset( $apply_log ) && is_resource( $apply_log ) ) {
+        fwrite( $apply_log, "$line\n" );
+    }
+}
+
+## Flushes the output into the log and records how the run ended, including an error_exit() or a fatal error.
+function apply_log_close() {
+    global $apply_log, $apply_exit_code;
+    while ( ob_get_level() ) {
+        ob_end_flush();
+    }
+    if ( !is_resource( $apply_log ) ) {
+        return;
+    }
+    $error = error_get_last();
+    if ( $error && in_array( $error[ 'type' ], [ E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR ], true ) ) {
+        fwrite( $apply_log, "PHP fatal error: {$error['message']} in {$error['file']}:{$error['line']}\n" );
+    }
+    fwrite( $apply_log, "\nended:    " . gmdate( 'Y-m-d H:i:s' ) . " UTC, exit "
+                        . ( isset( $apply_exit_code ) ? $apply_exit_code : '255 (stopped before the end)' ) . "\n" );
+    fclose( $apply_log );
+}
+
+## Text for the --apply report file only, never the terminal: what --quiet leaves out still goes there.
+function apply_log_text( $text ) {
+    global $apply_log;
+    if ( isset( $apply_log ) && is_resource( $apply_log ) ) {
+        fwrite( $apply_log, $text );
+    }
+}
+
 function step( $title ) {
-    echo "\n";
-    headerline( $title );
+    global $quiet, $quiet_header;
+    if ( empty( $quiet ) ) {
+        echo "\n";
+        headerline( $title );
+        return;
+    }
+    ## --quiet: the report file gets the full header now; the terminal gets a one-line label with
+    ## the step's first line shown.
+    apply_log_text( "\n" . headerline( $title, "=", 80, false ) );
+    $quiet_header = "== $title\n";
 }
 
 ## 'input' is a todo this script cannot carry out itself, because the value has to
 ## come from an option. It counts toward the dry run's pending total like any other
 ## todo, and separately toward $needs_input, which is the only thing that can still
 ## be outstanding after --apply: every other todo is applied on the way past.
-function report( $status, $msg ) {
+## $quiet_shows: a [note] that asks the operator to do something, which --quiet still prints.
+function report( $status, $msg, $quiet_shows = false ) {
     global $failures, $pending, $needs_input;
     if ( $status === 'FAIL' ) {
         $failures++;
@@ -510,7 +622,29 @@ function report( $status, $msg ) {
         $pending++;
         $needs_input++;
     }
-    printf( "  [%-5s] %s\n", $status, $msg );
+    $line = sprintf( "  [%-5s] %s\n", $status, $msg );
+    global $quiet, $quiet_header, $quiet_notes;
+    if ( !empty( $quiet ) ) {
+        if ( $status === 'ok' || ( $status === 'note' && !$quiet_shows ) ) {
+            ## Counted, so the end of the run can say how many notes were left out.
+            $quiet_notes += $status === 'note' ? 1 : 0;
+            apply_log_text( $line );
+            return;
+        }
+        if ( $quiet_header !== '' ) {
+            ## Straight to the terminal: the report file already has the header (step()). Everything
+            ## printed before is already out, since --apply's output buffer flushes on every write.
+            fwrite( STDOUT, $quiet_header );
+            $quiet_header = '';
+        }
+    }
+    echo $line;
+}
+
+## A step 1 FAIL that only says the host is in use: under --status a running host is expected.
+function report_in_use( $msg ) {
+    global $status_mode;
+    report( !empty( $status_mode ) ? 'busy' : 'FAIL', $msg );
 }
 
 ## An [input] that --apply asks for at a terminal ($asked_on_apply) is a todo in the check pass an
@@ -523,12 +657,54 @@ function report_input( $msg, $asked_on_apply ) {
     }
 }
 
+## How to stop and start the gridctl services (ultrascan-tickets#1406): through the us3-listen
+## unit, which every LIMS host must have (us3_listen_unit_user_outcome() fails a host without
+## it). It is a oneshot unit that stays active after its start, so services.php run by hand
+## leaves it marked active, and a later "systemctl start" then does nothing.
+function services_stop_hint( $unit_loaded, $listen_config_v2, $us3bin ) {
+    if ( $unit_loaded ) {
+        return "systemctl stop us3-listen";
+    }
+    ## Step 1 fails such a host for the missing unit too, but it still has to be made idle first.
+    return "systemctl stop us3-listen, once the us3-listen unit is installed (it is not: see below); until then, "
+         . ( $listen_config_v2
+             ? "sudo -u us3 bash -c " . escapeshellarg( "cd $us3bin && php services.php stop" )
+             : "kill those processes as us3 (services.php cannot run yet: listen-config.php is still the"
+               . " pre-upgrade format, which the new code refuses)" );
+}
+
+function services_start_hint( $unit_loaded, $unit_active ) {
+    if ( !$unit_loaded ) {
+        return "install the us3-listen unit, which every LIMS host must have, then start the services:"
+             . "   systemctl start us3-listen";
+    }
+    if ( $unit_active ) {
+        return "start the services:   systemctl restart us3-listen   (the unit still reads active, as after a"
+             . " services.php stop by hand, so a plain start would do nothing)";
+    }
+    return "start the services:   systemctl start us3-listen";
+}
+
+## Whether systemd has the us3-listen unit installed ($state: is-active's answer, when asked).
+function us3_listen_unit_loaded( &$state = null ) {
+    list( $out ) = capture( 'systemctl show -p LoadState us3-listen.service' );
+    if ( trim( (string) $out ) !== 'LoadState=loaded' ) {
+        return false;
+    }
+    list( $active ) = capture( 'systemctl is-active us3-listen.service' );
+    $state = trim( (string) $active );
+    return true;
+}
+
 ## The check pass --apply runs before changing anything: the same options without --apply, told
 ## whether the apply after it can ask at a terminal.
 function apply_check_command( $php, $self, array $args, $interactive ) {
     ## --check, not no options: a bare --apply's check pass otherwise printed the help.
+    ## Not --quiet either: the report file keeps the check pass whole, and the terminal never shows it.
     $args = array_merge( array( '--check' ),
-                         array_values( array_filter( $args, function ( $a ) { return $a !== '--apply' && $a !== '--check'; } ) ) );
+                         array_values( array_filter( $args, function ( $a ) {
+                             return $a !== '--apply' && $a !== '--check' && $a !== '--quiet';
+                         } ) ) );
     return 'USLIMS_UPGRADE_PREFLIGHT=' . ( $interactive ? 'interactive' : 'batch' ) . ' '
          . escapeshellarg( $php ) . ' ' . escapeshellarg( $self )
          . ( count( $args ) ? ' ' . implode( ' ', array_map( 'escapeshellarg', $args ) ) : '' );
@@ -568,8 +744,7 @@ function installation_check_failures( $output ) {
     return $failures;
 }
 
-## $clusters with 'active' as step 3 leaves it: [ name => entry ]. An --activate cluster is
-## checked by --activate itself, which also turns its probe on.
+## $clusters with 'active' as step 3 leaves it: [ name => entry ].
 function dry_run_cluster_activity( array $clusters, array $active ) {
     foreach ( $clusters as $name => $c ) {
         if ( is_array( $c ) ) {
@@ -638,6 +813,14 @@ function fatal( $msg ) {
                 . ( $changes ? "$changes change(s) were already made; see the backup directory." : "Nothing was changed." ) );
 }
 
+## Whether a cluster_status.php still loads ~us3/lims/bin/cluster_config.php, as releases before
+## 4.3.0 do with require "$us3bin/cluster_config.php";. Only a require or include line counts, not
+## a comment that names the file. A missing cluster_status.php loads nothing.
+function reads_old_probe_file( $cluster_status ) {
+    $code = is_file( $cluster_status ) ? (string) @file_get_contents( $cluster_status ) : '';
+    return preg_match( '/^\s*(?:require|include)(?:_once)?\b[^;\n]*cluster_config\.php/m', $code ) === 1;
+}
+
 ## Create this run's backup directory, once, in a known absolute place. Called
 ## before anything that backs a file up, so utility.php's relative default
 ## ("backup-<timestamp>-pid<pid>" in the current directory) is never the
@@ -651,9 +834,16 @@ function ensure_backup_dir() {
     return $util_backup_dir;
 }
 
-## Where backup_file() puts a copy of $path, and a place to save other originals.
+## The name a file's copy gets in the run's backup directory: its own name, except a file in
+## /etc/cron.d, which gets cron.d_<name>, so /etc/cron.d/crontab's copy can't take the place of
+## /etc/crontab's. Pure.
+function backup_copy_name( $path ) {
+    return dirname( (string) $path ) === '/etc/cron.d' ? 'cron.d_' . basename( $path ) : basename( (string) $path );
+}
+
+## Where write_file() puts a copy of $path, and a place to save other originals.
 function backup_path( $name ) {
-    return ensure_backup_dir() . '/' . basename( $name );
+    return ensure_backup_dir() . '/' . backup_copy_name( $name );
 }
 
 ## The $common_dir value every other on-disk default already assumes for a
@@ -698,7 +888,7 @@ function backup_append_target( $path, $label ) {
 
     $dest = ensure_backup_dir() . '/' . $label;
 
-    return $append_backups[ $path ] = @copy( $path, $dest ) ? $dest : '';
+    return $append_backups[ $path ] = ( @copy( $path, $dest ) && chmod( $dest, 0600 ) ) ? $dest : '';
 }
 
 ## capture() and config_vars() now live in utility.php: migrate_people_audit_utc.php
@@ -733,6 +923,7 @@ function ask_yn( $question, $hint = 'rerun with --yes to accept' ) {
         }
         $answer = strtolower( trim( $answer ) );
         if ( $answer === 'y' || $answer === 'n' ) {
+            apply_log_line( "$question (y or n) : $answer" );
             return $answer === 'y';
         }
     }
@@ -776,8 +967,15 @@ function write_file( $path, $contents, $verify = true ) {
     if ( is_file( $path ) ) {
         ## Once per run: a second rewrite would replace the original with the first rewrite.
         if ( !isset( $written_backups[ $path ] ) ) {
-            ensure_backup_dir();
-            backup_file( $path );
+            ## Under backup_copy_name(), not utility.php's backup_file(), which names every copy by its
+            ## basename alone, so /etc/cron.d/crontab's copy overwrote /etc/crontab's.
+            $copy = backup_path( $path );
+            if ( !copy( $path, $copy ) ) {
+                error_exit( "could not back up $path to $copy; nothing was written to it" );
+            }
+            ## Config copies hold database passwords: readable by root only.
+            chmod( $copy, 0600 );
+            echo "Original $path backed up in to " . dirname( $copy ) . ( basename( $copy ) !== basename( $path ) ? " as " . basename( $copy ) : '' ) . "\n";
             $written_backups[ $path ] = true;
         }
         $saved = backup_path( $path );
@@ -860,14 +1058,17 @@ function systemctl_show_properties( $output ) {
 ## which cannot be thrown off by any ordering systemd chooses on any
 ## version, past or future.
 function us3_listen_unit_user_outcome( $rc, $loadState, $user ) {
+    ## Every LIMS host must run gridctl through the us3-listen unit (ultrascan-tickets#1406): a host
+    ## without it, or one where it can't be checked, fails, rather than being noted and passed.
     if ( $rc !== 0 ) {
-        return [ 'note', "could not query the us3-listen systemd unit (systemctl exited $rc);"
-                        . " skipping the User= check" ];
+        return [ 'FAIL', "could not query the us3-listen systemd unit (systemctl exited $rc); every LIMS"
+                        . " host must run gridctl through that unit, so this can't pass unchecked" ];
     }
 
     if ( $loadState !== 'loaded' ) {
-        return [ 'note', "us3-listen.service is not installed on this host ($loadState);"
-                        . " skipping the User= check" ];
+        return [ 'FAIL', "us3-listen.service is not installed on this host ($loadState); every LIMS host must"
+                        . " run gridctl through that unit (User=us3, as us3lims-roles' start-lims-services role"
+                        . " installs it): install it, systemctl daemon-reload, and rerun" ];
     }
 
     if ( $user === '' || $user === 'root' ) {
@@ -1060,6 +1261,215 @@ function old_controller_crontabs( &$error = null ) {
     return $found;
 }
 
+## us3's crontab, /etc/crontab and /etc/cron.d/*, as [ where => text ]: 'us3' or a file path. $error is set
+## when us3's crontab could not be read at all, which is not the same as there being none.
+function lims_crontab_texts( &$error = null ) {
+    $error = '';
+    list( $us3_tab, $err, $rc ) = capture( 'crontab -l -u us3' );
+    if ( $rc !== 0 && !preg_match( '/no crontab for/i', $err ) ) {
+        $error = $err;
+    }
+    $tabs = [ 'us3' => $rc === 0 ? $us3_tab : '' ];
+    foreach ( array_merge( [ '/etc/crontab' ], glob( '/etc/cron.d/*' ) ?: [] ) as $file ) {
+        $tabs[ $file ] = is_file( $file ) ? (string) @file_get_contents( $file ) : '';
+    }
+    return $tabs;
+}
+
+## Where a line runs $program, live or commented out (it may be off on purpose), in crontab texts keyed
+## by where they are: 'us3' (no account field) or a system file. A line that only names the file, such
+## as test -f on it, doesn't count. Pure.
+function cron_places_running( array $tabs, $program ) {
+    $places = [];
+    foreach ( $tabs as $where => $text ) {
+        foreach ( explode( "\n", (string) $text ) as $line ) {
+            if ( lims_cron_line_program( $line, $where !== 'us3', $account, true ) === $program ) {
+                $places[] = $where;
+                break;
+            }
+        }
+    }
+    return $places;
+}
+
+## The mark the upgrade's idle step puts before each LIMS cron line (the roles' printed steps: sed
+## ... s/^/#lims-upgrade#/, and back with s/^#lims-upgrade#//). Pure.
+function lims_upgrade_cron_mark() {
+    return '#lims-upgrade#';
+}
+
+## The dispatch heartbeat check's /etc/crontab line, as us3lims-roles' start-lims-services writes it. Pure.
+function heartbeat_cron_line( $script ) {
+    return "*/5 * * * * us3 /usr/bin/php $script >/dev/null 2>&1";
+}
+
+## /etc/crontab's text with the heartbeat line added at its end, off like the other LIMS lines while the
+## host is idle, so it comes back on with them. Ends in a newline, which cron needs. Pure.
+function crontab_with_heartbeat( $text, $script ) {
+    $base = rtrim( (string) $text, "\n" );
+    return ( $base === '' ? '' : "$base\n" ) . lims_upgrade_cron_mark() . heartbeat_cron_line( $script ) . "\n";
+}
+
+## A live LIMS cron line: one that runs a LIMS program (lims_cron_line_program()), as step 1's idle check
+## reads it. A line that only names a LIMS file, such as an inventory job's test -f, is not one, and runs
+## on through the upgrade. $system: the line is from /etc/crontab or /etc/cron.d.
+function lims_cron_line_live( $line, $system ) {
+    return lims_cron_line_program( $line, $system ) !== '';
+}
+
+## $text with each live LIMS cron line turned off with the upgrade's mark; $off gets those lines. Pure.
+function crontab_lims_off( $text, $system, &$off = null ) {
+    $off = [];
+    $lines = explode( "\n", (string) $text );
+    foreach ( $lines as $i => $line ) {
+        if ( lims_cron_line_live( $line, $system ) ) {
+            $lines[ $i ] = lims_upgrade_cron_mark() . $line;
+            $off[] = trim( $line );
+        }
+    }
+    return implode( "\n", $lines );
+}
+
+## $text with each line the upgrade's mark turned off back on; $on gets those lines. A retired
+## gridctl.php, gridctl_pro.php or gridctl_dev.php line stays off ($retired), as the roles' restore
+## leaves it. A LIMS line commented out some other way is left alone ($other): it may be off on purpose. Pure.
+function crontab_lims_on( $text, $system, &$on = null, &$retired = null, &$other = null ) {
+    $on = $retired = $other = [];
+    $mark = lims_upgrade_cron_mark();
+    $lines = explode( "\n", (string) $text );
+    foreach ( $lines as $i => $line ) {
+        if ( strpos( $line, $mark ) !== 0 ) {
+            if ( preg_match( '/^\s*#/', $line ) && lims_cron_line_program( $line, $system, $account, true ) !== '' ) {
+                $other[] = trim( $line );
+            }
+            continue;
+        }
+        $restored = substr( $line, strlen( $mark ) );
+        if ( gridctl_cron_line( $restored ) ) {
+            $retired[] = trim( $restored );
+            continue;
+        }
+        $lines[ $i ] = $restored;
+        $on[] = trim( $restored );
+    }
+    return implode( "\n", $lines );
+}
+
+## Installs $text as us3's crontab, first saving $before (what crontab -l printed) as us3.crontab in
+## this run's backup directory. Returns '' or why it failed.
+function install_us3_crontab( $before, $text ) {
+    $saved = backup_path( 'us3.crontab' );
+    if ( !is_file( $saved ) && file_put_contents( $saved, rtrim( $before, "\n" ) . "\n" ) === false ) {
+        return "could not save the current us3 crontab to $saved";
+    }
+    $tmp = tempnam( sys_get_temp_dir(), 'us3cron' );
+    ## crontab(1) rejects a file whose last line has no newline.
+    if ( $tmp === false || file_put_contents( $tmp, rtrim( $text, "\n" ) . "\n" ) === false ) {
+        return "could not stage the new us3 crontab";
+    }
+    list( $out, $err, $rc ) = capture( 'crontab -u us3 ' . escapeshellarg( $tmp ) );
+    unlink( $tmp );
+    if ( $rc !== 0 ) {
+        return "crontab -u us3 failed (exit $rc): " . reason( $err . ' ' . $out ) . "; the original is in $saved";
+    }
+    list( $now, $rb_err, $rb_rc ) = capture( 'crontab -l -u us3' );
+    if ( $rb_rc !== 0 || rtrim( $now, "\n" ) !== rtrim( $text, "\n" ) ) {
+        return "us3's crontab was written but does not read back as intended; the original is in $saved";
+    }
+    $GLOBALS[ 'changes' ]++;
+    return '';
+}
+
+## --cron-off and --cron-on: the LIMS cron lines in us3's crontab, /etc/crontab and /etc/cron.d,
+## turned off with the upgrade's mark or back on. Each file is backed up before it is changed, and
+## /etc/cron.d is read through each symlink once. Returns the exit code: 1 if anything failed.
+function cron_mode_run( $mode ) {
+    global $apply, $failures, $pending, $changes;
+    step( $mode === 'off' ? "LIMS cron lines off for the upgrade (" . lims_upgrade_cron_mark() . ")"
+                          : "LIMS cron lines back on after the upgrade" );
+    $tabs = lims_crontab_texts( $error );
+    if ( $error !== '' ) {
+        report( 'FAIL', "could not read the us3 crontab, so it was left as it is: " . reason( $error ) );
+        unset( $tabs[ 'us3' ] );
+    }
+    $seen = [];
+    $touched = 0;
+    foreach ( $tabs as $where => $text ) {
+        if ( $where !== 'us3' ) {
+            $real = realpath( $where ) ?: $where;
+            if ( isset( $seen[ $real ] ) || !is_file( $where ) ) {
+                continue;
+            }
+            $seen[ $real ] = true;
+        }
+        $label = $where === 'us3' ? "us3's crontab" : $where;
+        if ( $mode === 'off' ) {
+            $new = crontab_lims_off( $text, $where !== 'us3', $lines );
+            $retired = $other = [];
+        } else {
+            $new = crontab_lims_on( $text, $where !== 'us3', $lines, $retired, $other );
+        }
+        foreach ( $retired as $line ) {
+            report( 'note', "$label: left off, retired (per-job monitors handle jobs): $line" );
+        }
+        foreach ( $other as $line ) {
+            report( 'note', "$label: left as it is, commented out without " . lims_upgrade_cron_mark()
+                            . ", so it may be off on purpose: $line", true );
+        }
+        if ( !$lines ) {
+            continue;
+        }
+        $touched++;
+        $verb = $mode === 'off' ? 'off' : 'on';
+        if ( !$apply ) {
+            foreach ( $lines as $line ) {
+                report( 'todo', "$label: turn $verb: $line" );
+            }
+            continue;
+        }
+        if ( $where === 'us3' ) {
+            $why = install_us3_crontab( $text, $new );
+        } else {
+            ## A crontab is not PHP, so this write must not be lint-checked.
+            write_file( $where, $new, false );
+            $why = (string) @file_get_contents( $where ) === $new ? '' : "$where does not read back as written; the original is in "
+                                                                        . backup_path( $where );
+        }
+        if ( $why !== '' ) {
+            report( 'FAIL', "$label: " . $why );
+            continue;
+        }
+        foreach ( $lines as $line ) {
+            report( 'done', "$label: turned $verb: $line" );
+        }
+    }
+    if ( !$touched ) {
+        report( 'ok', $mode === 'off' ? "no LIMS cron line is live" : "no LIMS cron line is off for an upgrade ("
+                                                                       . lims_upgrade_cron_mark() . ")" );
+    }
+    ## What step 1 will see: with the lines off, no live one may be left.
+    if ( $mode === 'off' && $apply && $touched ) {
+        $live = live_lims_crontabs();
+        if ( $error !== '' ) {
+            unset( $live[ 'us3' ] );
+        }
+        foreach ( $live as $where => $lines ) {
+            report( 'FAIL', ( $where === 'us3' ? "us3's crontab" : $where ) . " still has a live LIMS line: "
+                            . reason( implode( ' | ', $lines ) ) );
+        }
+    }
+    echo "\n";
+    if ( !$apply ) {
+        echo "Dry run: nothing was changed. "
+           . ( $pending ? "$pending line(s) would be turned " . ( $mode === 'off' ? 'off' : 'on' ) . "; rerun with --apply.\n"
+                        : "Nothing to change.\n" );
+    } else {
+        echo "$changes crontab(s) changed.\n";
+    }
+    echo "SUMMARY failures=$failures pending=$pending input=0 changes=$changes instance_failures=0\n";
+    return $failures ? 1 : 0;
+}
+
 ## Give an account a key (if it has none) and authorize it for a local login
 ## account, for SSH to the host's own cluster.
 function authorize_local_key( $account, $entry, $login_user ) {
@@ -1139,161 +1549,456 @@ function template_cluster( $name, &$why = null ) {
     return $entries[ $name ];
 }
 
+## The inactive 'http' entries --convert-http still has to convert: not active, and not one the
+## active-entry loop already deactivated and reported. Pure.
+function inactive_http_entries( array $clusters, array $active, array $handled ) {
+    $names = [];
+    foreach ( $clusters as $name => $c ) {
+        if ( is_array( $c ) && !isset( $active[ $name ] ) && !isset( $handled[ $name ] )
+             && strtolower( (string) ( $c[ 'submittype' ] ?? '' ) ) === 'http' ) {
+            $names[] = (string) $name;
+        }
+    }
+    return $names;
+}
+
+## The Airavata bridge checkout older releases left under common, or null. Pure.
+function airavata_bridge_checkout( $wwwpath ) {
+    $dir = rtrim( $wwwpath, '/' ) . '/common/class/ultrascan-airavata-bridge';
+    return is_dir( $dir ) ? $dir : null;
+}
+
+## The inactive entries left over from Airavata or another scheduler that $in_template says the
+## template does not have: nothing can convert them. A site's own Slurm entry is not one, nor is an
+## entry with no 'active' key, which the web code treats as active. Pure.
+function retired_cluster_entries( array $clusters, array $final_active, callable $in_template ) {
+    $retired = [];
+    foreach ( $clusters as $name => $c ) {
+        if ( !is_array( $c ) || isset( $final_active[ $name ] ) || !array_key_exists( 'active', $c ) ) {
+            continue;
+        }
+        $leftover = !empty( $c[ 'airavata' ] ) || strtolower( (string) ( $c[ 'submittype' ] ?? 'slurm' ) ) !== 'slurm';
+        if ( $leftover && !$in_template( (string) $name ) ) {
+            $retired[] = (string) $name;
+        }
+    }
+    return $retired;
+}
+
+## $text with the entries $names taken out of the array literal assigned to $var (each with
+## the comma that separates it from its neighbour), and every top-level "$var[ 'name' ]...;"
+## statement for them removed. When a replacement is given, replace the literal
+## value in place. $removed lists the names whose literal entry was found. Pure.
+function remove_array_entries( $text, $var, array $names, &$removed = null, array $replacements = [] ) {
+    $removed = [];
+    $tokens  = token_get_all( $text );
+    $count   = count( $tokens );
+    $want    = array_flip( $names );
+    $drop    = [];
+    $replace_at = [];
+    $tx      = function ( $i ) use ( $tokens ) { return is_array( $tokens[ $i ] ) ? $tokens[ $i ][ 1 ] : $tokens[ $i ]; };
+    $blank   = function ( $i ) use ( $tokens ) {
+        return is_array( $tokens[ $i ] ) && in_array( $tokens[ $i ][ 0 ], [ T_WHITESPACE, T_COMMENT, T_DOC_COMMENT ], true );
+    };
+    $next    = function ( $i ) use ( $count, $blank ) { for ( $i++; $i < $count && $blank( $i ); $i++ ); return $i; };
+    $prev    = function ( $i ) use ( $blank ) { for ( $i--; $i >= 0 && $blank( $i ); $i-- ); return $i; };
+    $closing = function ( $i ) use ( $count, $tx ) {
+        $depth = 0;
+        for ( ; $i < $count; $i++ ) {
+            $t = $tx( $i );
+            if ( $t === '[' || $t === '(' ) { $depth++; }
+            if ( $t === ']' || $t === ')' ) { if ( --$depth === 0 ) { return $i; } }
+        }
+        return null;
+    };
+    $name_at = function ( $i ) use ( $tokens ) {
+        return is_array( $tokens[ $i ] ) && $tokens[ $i ][ 0 ] === T_CONSTANT_ENCAPSED_STRING
+            ? stripcslashes( substr( $tokens[ $i ][ 1 ], 1, -1 ) ) : null;
+    };
+    $depth = 0;
+    for ( $i = 0; $i < $count; $i++ ) {
+        $t = $tx( $i );
+        if ( $t === '[' || $t === '(' ) { $depth++; continue; }
+        if ( $t === ']' || $t === ')' ) { $depth--; continue; }
+        if ( $depth !== 0 || !is_array( $tokens[ $i ] ) || $tokens[ $i ][ 0 ] !== T_VARIABLE || $t !== "\$$var" ) {
+            continue;
+        }
+        $j = $next( $i );
+        if ( $j < $count && $tx( $j ) === '=' ) {
+            ## The literal itself: drop the named top-level entries.
+            $open = $next( $j );
+            if ( $open >= $count || !in_array( $tx( $open ), [ '[', 'array' ], true ) ) { continue; }
+            if ( $tx( $open ) === 'array' ) { $open = $next( $open ); }
+            $close = $closing( $open );
+            if ( $close === null ) { continue; }
+            $inner = 0;
+            $kept  = false;   ## an earlier entry stays, so a removed one takes the comma before it
+            for ( $k = $open + 1; $k < $close; $k++ ) {
+                $u = $tx( $k );
+                if ( $u === '[' || $u === '(' ) { $inner++; continue; }
+                if ( $u === ']' || $u === ')' ) { $inner--; continue; }
+                $key = $inner === 0 ? $name_at( $k ) : null;
+                if ( $key === null ) { continue; }
+                $arrow = $next( $k );
+                if ( $arrow >= $close || !is_array( $tokens[ $arrow ] ) || $tokens[ $arrow ][ 0 ] !== T_DOUBLE_ARROW ) { continue; }
+                if ( !isset( $want[ $key ] ) ) { $kept = true; continue; }
+                $value = $next( $arrow );
+                if ( $tx( $value ) === 'array' ) { $value = $next( $value ); }
+                $end = in_array( $tx( $value ), [ '[', '(' ], true ) ? $closing( $value ) : null;
+                if ( $end === null ) { $kept = true; continue; }
+                if ( array_key_exists( $key, $replacements ) ) {
+                    $start = $next( $arrow );
+                    $replace_at[ $start ] = php_value( $replacements[ $key ] );
+                    for ( $d = $start + 1; $d <= $end; $d++ ) { $drop[ $d ] = true; }
+                    $removed[] = $key;
+                    $kept = true;
+                    $k = $end;
+                    continue;
+                }
+                $before = $prev( $k );
+                if ( $kept && $tx( $before ) === ',' ) {
+                    $from = $before;
+                } else {
+                    $from  = $k;
+                    $after = $next( $end );
+                    if ( $after < $close && $tx( $after ) === ',' ) { $end = $after; }
+                }
+                for ( $d = $from; $d <= $end; $d++ ) { $drop[ $d ] = true; }
+                $removed[] = $key;
+                $k = $end;
+            }
+            $i = $close;
+            continue;
+        }
+        if ( $j < $count && $tx( $j ) === '[' ) {
+            ## A later "$var[ 'name' ]... = ...;" for a removed entry: a whole statement, not a read of it
+            ## or the body of an if without braces.
+            $key = $name_at( $next( $j ) );
+            if ( $key === null || !isset( $want[ $key ] ) ) { continue; }
+            $before = $prev( $i );
+            $starts = $before < 0 || in_array( $tx( $before ), [ ';', '{', '}' ], true )
+                      || ( is_array( $tokens[ $before ] ) && $tokens[ $before ][ 0 ] === T_OPEN_TAG );
+            for ( $after = $j; $after < $count && $tx( $after ) === '['; $after = $next( $closing( $after ) ) );
+            if ( !$starts || $after >= $count || $tx( $after ) !== '=' ) { continue; }
+            $end = $i;
+            for ( $level = 0; $end < $count; $end++ ) {
+                $u = $tx( $end );
+                if ( $u === '[' || $u === '(' ) { $level++; }
+                if ( $u === ']' || $u === ')' ) { $level--; }
+                if ( $u === ';' && $level === 0 ) { break; }
+            }
+            if ( $end + 1 < $count && is_array( $tokens[ $end + 1 ] ) && $tokens[ $end + 1 ][ 0 ] === T_WHITESPACE ) {
+                $end++;
+            }
+            for ( $d = $i; $d <= $end; $d++ ) { $drop[ $d ] = true; }
+            $i = $end;
+        }
+    }
+    $out = '';
+    for ( $i = 0; $i < $count; $i++ ) {
+        if ( !isset( $drop[ $i ] ) ) { $out .= $replace_at[ $i ] ?? $tx( $i ); }
+    }
+    $removed = array_values( array_unique( $removed ) );
+    return $out;
+}
+
+## The keys whose values differ between two entries, in either direction. Pure.
+function cluster_entry_changes( $have, array $want ) {
+    $have    = is_array( $have ) ? $have : [];
+    $changed = [];
+    foreach ( array_keys( $have + $want ) as $key ) {
+        if ( !array_key_exists( $key, $have ) || !array_key_exists( $key, $want )
+             || !config_value_matches( $have[ $key ], $want[ $key ] ) ) {
+            $changed[] = (string) $key;
+        }
+    }
+    return $changed;
+}
+
+## Apply one generated cluster assignment to the deployed PHP literal. Keep unrelated
+## expressions and comments as source: a host may compute its login or work directory.
+function edit_cluster_setting( $source, array $keys, $value ) {
+    $tokens = [];
+    $offset = 0;
+    foreach ( token_get_all( $source ) as $token ) {
+        $word = is_array( $token ) ? $token[ 1 ] : $token;
+        if ( !is_array( $token ) || !in_array( $token[ 0 ], [ T_WHITESPACE, T_COMMENT, T_DOC_COMMENT ], true ) ) {
+            $tokens[] = [ $word, $offset ];
+        }
+        $offset += strlen( $word );
+    }
+    $words = array_column( $tokens, 0 );
+    ## Skip a whole nested expression when scanning for an array separator.
+    $end_of = function ( $i ) use ( $words ) {
+        $level = 0;
+        for ( ; isset( $words[ $i ] ); ++$i ) {
+            $word = $words[ $i ];
+            if ( !$level && in_array( $word, [ ',', ']', ')', ';' ], true ) ) { break; }
+            if ( in_array( $word, [ '[', '(', '{', '${' ], true ) ) { ++$level; }
+            if ( in_array( $word, [ ']', ')', '}' ], true ) ) { --$level; }
+        }
+        return $i;
+    };
+    $matches_key = function ( $word, $key ) {
+        return $word === var_export( $key, true ) || $word === '"' . addcslashes( $key, '"\\$' ) . '"';
+    };
+    $candidate = null;
+    $scope = 0;
+    foreach ( $words as $i => $word ) {
+        if ( $word === '{' || $word === '${' ) { ++$scope; continue; }
+        if ( $word === '}' ) { --$scope; continue; }
+        if ( $scope !== 0 || $word !== '$cluster_details' ) { continue; }
+        $previous = trim( $words[ $i - 1 ] ?? '' );
+        if ( !in_array( $previous, [ '<?php', ';', '}' ], true ) ) { continue; }
+        $pos = $i + 1;
+        $depth = 0;
+        while ( isset( $keys[ $depth ] ) && ( $words[ $pos ] ?? '' ) === '['
+                && $matches_key( $words[ $pos + 1 ] ?? '', $keys[ $depth ] )
+                && ( $words[ $pos + 2 ] ?? '' ) === ']' ) {
+            $pos += 3;
+            ++$depth;
+        }
+        if ( ( $words[ $pos ] ?? '' ) !== '=' ) { continue; }
+        $candidate = [ $pos + 1, $depth ];
+    }
+    if ( $candidate === null && count( $keys ) === 1 ) {
+        ## Sites can build their array entirely with individual assignments.
+        $base = preg_replace( '/\?>\s*$/', '', rtrim( $source ) );
+        return $base . "\n" . '$cluster_details[ ' . var_export( $keys[ 0 ], true ) . ' ] = ' . $value . ";\n";
+    }
+    if ( $candidate === null ) {
+        throw new RuntimeException( 'no editable $cluster_details definition found' );
+    }
+    list( $pos, $depth ) = $candidate;
+    while ( isset( $keys[ $depth ] ) ) {
+        if ( strtolower( $words[ $pos ] ) === 'array' ) { ++$pos; }
+        if ( !in_array( $words[ $pos ], [ '(', '[' ], true ) ) {
+            throw new RuntimeException( 'computed cluster entry: apply the reported change in its source' );
+        }
+        $close = $words[ $pos ] === '(' ? ')' : ']';
+        ++$pos;
+        $key = $keys[ $depth++ ];
+        $separator = '';
+        while ( $words[ $pos ] !== $close ) {
+            if ( $matches_key( $words[ $pos ], $key ) && ( $words[ $pos + 1 ] ?? '' ) === '=>' ) {
+                $pos += 2;
+                continue 2;
+            }
+            $pos = $end_of( $pos );
+            if ( ( $words[ $pos ] ?? '' ) === ',' ) {
+                ++$pos;
+            } elseif ( ( $words[ $pos ] ?? '' ) === $close ) {
+                $separator = ',';
+            } else {
+                throw new RuntimeException( 'could not locate the end of a cluster setting' );
+            }
+        }
+        foreach ( array_reverse( array_slice( $keys, $depth ) ) as $child ) {
+            $value = '[ ' . var_export( $child, true ) . ' => ' . $value . ' ]';
+        }
+        $addition = $separator . "\n    " . var_export( $key, true ) . ' => ' . $value . "\n";
+        return substr_replace( $source, $addition, $tokens[ $pos ][ 1 ], 0 );
+    }
+    $last = $end_of( $pos ) - 1;
+    $length = $tokens[ $last ][ 1 ] + strlen( $words[ $last ] ) - $tokens[ $pos ][ 1 ];
+    return substr_replace( $source, $value, $tokens[ $pos ][ 1 ], $length );
+}
+
+## Apply cluster assignments to the source that precedes them.
+function fold_cluster_settings( $text, array &$settings ) {
+    foreach ( $settings as $target => $line ) {
+        if ( strpos( $target, '$cluster_details[' ) !== 0 ) { continue; }
+        $literal = "'(?:[^'\\\\]|\\\\.)*'";
+        if ( !preg_match( '/^' . preg_quote( '$cluster_details', '/' ) . "\\[($literal)\\](?:\\[($literal)\\])?$/D", $target, $m ) ) {
+            throw new RuntimeException( "edit $target in its source; only cluster and cluster/key assignments can be folded" );
+        }
+        $keys = [];
+        foreach ( array_slice( $m, 1 ) as $key ) {
+            $keys[] = strtr( substr( $key, 1, -1 ), [ "\\\\" => "\\", "\\'" => "'" ] );
+        }
+        $rhs = '';
+        $assigned = false;
+        foreach ( token_get_all( "<?php " . $line ) as $token ) {
+            if ( $assigned ) { $rhs .= is_array( $token ) ? $token[1] : $token; }
+            elseif ( $token === '=' ) { $assigned = true; }
+        }
+        try {
+            $text = edit_cluster_setting( $text, $keys, trim( substr( rtrim( $rhs ), 0, -1 ) ) );
+        } catch ( RuntimeException $e ) {
+            throw new RuntimeException( "$target: " . $e->getMessage() );
+        }
+        unset( $settings[ $target ] );
+    }
+    return $text;
+}
+
+## Fold historical assignments at their original position. Only this run's
+## requested changes may supersede later site or roles assignments.
+function managed_block_text( $text, array $managed, $file = null ) {
+    $begin = "## BEGIN uslims_upgrade.php settings (edit in or after this block; a line above it is overridden)";
+    $end = "## END uslims_upgrade.php settings";
+    $expected = preg_replace( '/\?>\s*$/', '', rtrim( $text ) ) . "\n" . implode( "\n", $managed );
+    $pending = block_settings( implode( "\n", $managed ) );
+    ## Any header text, so a block an earlier run wrote is still found and gets this header.
+    $pattern = '/^## BEGIN uslims_upgrade\.php settings[^\r\n]*\R(.*?)^' . preg_quote( $end, '/' ) . '[^\S\r\n]*(?:\R|$)/ms';
+    $settings = [];
+    $suffix = '';
+    if ( preg_match( $pattern, $text, $match, PREG_OFFSET_CAPTURE ) ) {
+        $settings = block_settings( $match[1][0] );
+        $offset = $match[0][1];
+        $suffix = substr( $text, $offset + strlen( $match[0][0] ) );
+        $text = fold_cluster_settings( substr( $text, 0, $offset ), $settings );
+    }
+    $scalars = array_filter( $pending, function ( $target ) {
+        return strpos( $target, '$cluster_details[' ) !== 0;
+    }, ARRAY_FILTER_USE_KEY );
+    $settings = array_replace( $settings, $scalars );
+    $text = rtrim( preg_replace( '/\?>\s*$/', '', rtrim( $text ) ) ) . "\n";
+    if ( $settings ) {
+        $text .= "\n$begin\n" . implode( "\n", $settings ) . "\n$end\n";
+    }
+    $result = fold_cluster_settings( $text . $suffix, $pending );
+    if ( $file !== null ) {
+        $problem = config_rewrite_difference( $file, $expected, $result, [], array_keys( $scalars ) );
+        if ( $problem !== '' ) { throw new RuntimeException( $problem ); }
+    }
+    return $result;
+}
+
+## The variables a config file's $text defines, read from a temporary copy with __DIR__ and
+## __FILE__ standing for $file, so an include beside it still resolves.
+function config_text_vars( $file, $text, &$why = null ) {
+    $copy = '';
+    foreach ( token_get_all( $text ) as $token ) {
+        $id    = is_array( $token ) ? $token[ 0 ] : null;
+        $copy .= $id === T_DIR ? var_export( dirname( $file ), true )
+               : ( $id === T_FILE ? var_export( $file, true ) : ( is_array( $token ) ? $token[ 1 ] : $token ) );
+    }
+    $tmp = tempnam( sys_get_temp_dir(), 'us3up' );
+    if ( $tmp === false || file_put_contents( $tmp, $copy ) === false ) {
+        $why = 'no temporary copy could be written';
+        return null;
+    }
+    $vars = config_vars( $tmp, $why );
+    @unlink( $tmp );
+    return $vars;
+}
+
+## Why $new must not replace $old in $file: loaded, it has to define the same variables, with $var
+## holding exactly $expected. Empty when it may.
+function rewrite_problem( $file, $old, $new, $var, array $expected ) {
+    return config_rewrite_difference( $file, $old, $new, [ $var => $expected ] );
+}
+
+## PHP associative settings are keyed by name. Numeric lists (module lines,
+## directives and pool preference lists) retain their original order and types.
+function config_value_matches( $left, $right ) {
+    if ( $left === $right ) { return true; }
+    if ( !is_array( $left ) || !is_array( $right ) || count( $left ) !== count( $right ) ) { return false; }
+    if ( array_keys( $left ) !== array_keys( $right ) && !array_filter( array_keys( $left ), 'is_string' ) ) {
+        return false;
+    }
+    foreach ( $left as $key => $value ) {
+        if ( !array_key_exists( $key, $right ) || !config_value_matches( $value, $right[ $key ] ) ) { return false; }
+    }
+    return true;
+}
+
+function config_rewrite_difference( $file, $old, $new, array $expected, array $scalar_targets = [] ) {
+    $before = config_text_vars( $file, $old, $why );
+    $after = config_text_vars( $file, $new, $why_new );
+    if ( !is_array( $before ) || !is_array( $after ) ) {
+        return 'it could not be loaded: ' . reason( is_array( $before ) ? $why_new : $why );
+    }
+    $before = array_replace( $before, $expected );
+    $differ = [];
+    $repeat = null;
+    foreach ( array_keys( $before + $after ) as $name ) {
+        if ( array_key_exists( $name, $before ) && array_key_exists( $name, $after ) ) {
+            if ( config_value_matches( $before[ $name ], $after[ $name ] ) ) { continue; }
+            ## A site variable such as a timestamp changes even on two loads of the
+            ## identical source. Compare only stable values for unrelated scalars.
+            if ( is_scalar( $before[ $name ] ) && gettype( $before[ $name ] ) === gettype( $after[ $name ] )
+                 && !array_key_exists( $name, $expected ) && !in_array( '$' . $name, $scalar_targets, true ) ) {
+                if ( $repeat === null ) { $repeat = config_text_vars( $file, $old ) ?: []; }
+                if ( array_key_exists( $name, $repeat ) && $before[ $name ] !== $repeat[ $name ] ) { continue; }
+            }
+        }
+        $differ[] = "$" . $name;
+    }
+    return $differ ? 'it would not leave ' . implode( ', ', $differ ) . ' as intended' : '';
+}
+
+## Whether a config value is one of the template's placeholders.
+function placeholder_value( $value ) {
+    if ( is_array( $value ) ) {
+        return count( array_filter( $value, 'placeholder_value' ) ) > 0;
+    }
+    return is_string( $value ) && preg_match( '/\bTODO\b/', $value ) === 1;
+}
+
+## The template's values conversion writes over a host's entry: those that differ, except 'active',
+## which conversion never sets, and a placeholder where the host has its own value. Pure.
+function conversion_values( array $want, array $have ) {
+    $values = [];
+    foreach ( $want as $key => $value ) {
+        $own = $have[ $key ] ?? null;
+        if ( $key === 'active' || ( array_key_exists( $key, $have ) && $own === $value )
+             || ( placeholder_value( $value ) && is_string( $own ) && trim( $own ) !== '' ) ) {
+            continue;
+        }
+        $values[ $key ] = $value;
+    }
+    return $values;
+}
+
 ## What still stands between a converted entry and activation. env_script_lines is
 ## the one the cluster alone can answer: the template carries a TODO for the clusters
 ## whose module names were never confirmed.
 function conversion_blockers( $want, $have ) {
     $blockers = [];
-    $env      = (string) ( $want[ 'env_script_lines' ] ?? ( $have[ 'env_script_lines' ] ?? '' ) );
+    $final    = conversion_values( $want, (array) $have ) + (array) $have;
+    $env      = (string) ( $final[ 'env_script_lines' ] ?? '' );
     if ( trim( $env ) === '' ) {
         $blockers[] = "env_script_lines is empty, so no modules would be loaded";
-    } elseif ( stripos( $env, 'TODO' ) !== false ) {
+    } elseif ( placeholder_value( $env ) ) {
         $blockers[] = "env_script_lines still carries the template's TODO; ask the cluster"
                       . " for its module lines";
     }
-    if ( trim( (string) ( $want[ 'login' ] ?? ( $have[ 'login' ] ?? '' ) ) ) === '' ) {
+    if ( trim( (string) ( $final[ 'login' ] ?? '' ) ) === '' ) {
         $blockers[] = "no login account";
+    }
+    foreach ( [ 'login', 'workdir' ] as $key ) {
+        if ( placeholder_value( $final[ $key ] ?? '' ) ) {
+            $blockers[] = "$key still carries the template's TODO";
+        }
     }
     $blockers[] = "SSH keys and an account on the cluster stay an operator step";
     return $blockers;
-}
-
-## jobsubmit.php refuses every job on a single_node cluster whose maxproc
-## exceeds ppn, or whose ppn is unusable, so that invariant still holds.
-##
-## 9b875a0 floored ppn/maxproc at max($cpus, 16) so GA kept 16 processes on a
-## smaller appliance, as 4.2.0 did. Tested against real Slurm (20.11.9,
-## cons_tres/CR_Core): that floor oversubscribes a node with fewer than 16
-## CPUs. sbatch rejects --ntasks-per-node above the node's real CPU count
-## outright for 2DSA/PCSA ("CPU count per node can not be satisfied"), and GA
-## accepts but pends forever (PartitionConfig) -- worse than the regression
-## the floor was added to avoid, since 4.2.0's 2DSA ran fine on such a node.
-##
-## The first fix replaced the floor with a cap: ppn/maxproc were lowered when
-## above $cpus, but never raised when below it. That broke GA the other way
-## on every node whose template shipped ppn/maxproc below its real CPU count
-## (the stock appliance entry does, at ppn 8 / maxproc 16): GA was lowered to
-## 8 processes even on a 16- or 32-CPU node, instead of using the whole node.
-## ppn and maxproc are single-node whole-node counts, so a value still at the
-## stock template's default (ppn 8, maxproc 16) or unset is set to $cpus,
-## raising or lowering as needed. A value above $cpus is lowered. Any other
-## value below $cpus is an operator's limit and is kept: capacity settings are
-## never raised silently. maxproc never exceeds ppn. ppbj is not a whole-node
-## count -- it caps how much of the node one big job (2DSA/PCSA) may use --
-## so it keeps the cap-only rule: never raised, only ever lowered to $cpus.
-##
-## $cpus is the node's effective analysis CPU count (effective_node_cpus()),
-## so a reserve Slurm already withholds is not subtracted again here.
-##
-## Pure: no reads, no writes, no reporting. $c is the cluster's current
-## config (only 'ppbj'/'ppn'/'maxproc' are read); returns the three keys this
-## cluster should have.
-function single_node_sizing( $c, $cpus, array $template = [ 'ppn' => 8, 'maxproc' => 16 ] ) {
-    $want = [];
-    $want[ 'ppbj' ] = isset( $c[ 'ppbj' ] ) ? (int) $c[ 'ppbj' ] : null;
-
-    foreach ( [ 'ppn', 'maxproc' ] as $key ) {
-        $now = isset( $c[ $key ] ) ? (int) $c[ $key ] : null;
-        $operator_limit = $now !== null && $now < $cpus && $now !== ( $template[ $key ] ?? null );
-        $want[ $key ] = $operator_limit ? $now : $cpus;
-    }
-    if ( $want[ 'maxproc' ] > $want[ 'ppn' ] ) {
-        $want[ 'maxproc' ] = $want[ 'ppn' ];
-    }
-
-    if ( $want[ 'ppbj' ] === null || $want[ 'ppbj' ] > $cpus ) {
-        $want[ 'ppbj' ] = $cpus;
-    }
-    ## Still never above ppn: that part of the original invariant stands.
-    if ( $want[ 'ppbj' ] > $want[ 'ppn' ] ) {
-        $want[ 'ppbj' ] = $want[ 'ppn' ];
-    }
-    return $want;
-}
-
-## A node's effective analysis CPUs from its `scontrol -o show node` fields:
-## CPUEfctv where Slurm reports it (23.02 and later), otherwise CPUTot less the
-## CPUs core specialization withholds (CPUSpecList, or CoreSpecCount whole
-## cores). A legacy reduced count (Procs already lowered, no specialization)
-## is taken as it is. Pure; null when CPUTot is missing.
-function effective_node_cpus( array $f ) {
-    if ( isset( $f[ 'CPUEfctv' ] ) && ctype_digit( (string) $f[ 'CPUEfctv' ] ) ) {
-        return (int) $f[ 'CPUEfctv' ];
-    }
-    if ( !isset( $f[ 'CPUTot' ] ) || !ctype_digit( (string) $f[ 'CPUTot' ] ) ) {
-        return null;
-    }
-    $total = (int) $f[ 'CPUTot' ];
-    $list  = isset( $f[ 'CPUSpecList' ] ) ? trim( (string) $f[ 'CPUSpecList' ] ) : '';
-    if ( $list !== '' && $list !== '(null)' ) {
-        $spec = 0;
-        foreach ( explode( ',', $list ) as $part ) {
-            $range = explode( '-', $part );
-            $spec += count( $range ) === 2 ? (int) $range[ 1 ] - (int) $range[ 0 ] + 1 : 1;
-        }
-        return max( 0, $total - $spec );
-    }
-    $cores   = isset( $f[ 'CoreSpecCount' ] ) ? (int) $f[ 'CoreSpecCount' ] : 0;
-    $threads = isset( $f[ 'ThreadsPerCore' ] ) ? max( 1, (int) $f[ 'ThreadsPerCore' ] ) : 1;
-    return max( 0, $total - $cores * $threads );
-}
-
-## Nodes of $partition ('' for every node) from `scontrol -o show node`
-## output: node name => its fields. Pure.
-function scontrol_partition_nodes( $text, $partition ) {
-    $nodes = [];
-    foreach ( explode( "\n", (string) $text ) as $line ) {
-        if ( !preg_match_all( '/(\w+)=(\S*)/', $line, $m, PREG_SET_ORDER ) ) {
-            continue;
-        }
-        $f = [];
-        foreach ( $m as $kv ) {
-            $f[ $kv[ 1 ] ] = $kv[ 2 ];
-        }
-        if ( !isset( $f[ 'NodeName' ] ) ) {
-            continue;
-        }
-        if ( $partition !== '' && !in_array( $partition, explode( ',', $f[ 'Partitions' ] ?? '' ), true ) ) {
-            continue;
-        }
-        $nodes[ $f[ 'NodeName' ] ] = $f;
-    }
-    return $nodes;
-}
-
-## env_script_lines with MPICH's Hydra launcher bound to Slurm and inherited
-## launcher overrides cleared, as config-lims-mpi-runtime writes on a managed
-## install. Unchanged when it already sets HYDRA_RMK. Pure.
-function slurm_launcher_env_lines( $lines ) {
-    if ( strpos( (string) $lines, 'HYDRA_RMK' ) !== false ) {
-        return $lines;
-    }
-    $add = "export HYDRA_RMK=slurm HYDRA_LAUNCHER=slurm\n"
-         . "unset HYDRA_LAUNCHER_EXEC HYDRA_LAUNCHER_EXTRA_ARGS HYDRA_BOOTSTRAP HYDRA_BOOTSTRAP_EXEC HYDRA_HOST_FILE";
-    return trim( (string) $lines ) === '' ? $add : rtrim( (string) $lines ) . "\n" . $add;
-}
-
-## env_script_lines as written for $name: the host's own cluster also gets the Slurm launcher settings. Pure.
-function cluster_env_script_lines( $name, $host_cluster, $lines ) {
-    return $name === $host_cluster ? slurm_launcher_env_lines( $lines ) : $lines;
 }
 
 ## The managed block's assignments keyed by their target, e.g. '$default_local_cluster'.
 function block_settings( $block ) {
     $settings = [];
     $current  = '';
+    $target   = '';   ## without whitespace, comments or a choice of quotes
+    $assigned = false;
     foreach ( token_get_all( "<?php\n$block" ) as $token ) {
         if ( is_array( $token ) && $token[ 0 ] === T_OPEN_TAG ) {
             continue;
         }
         $text = is_array( $token ) ? $token[ 1 ] : $token;
         if ( $text === ';' ) {
-            $statement = trim( $current ) . ';';
-            $target    = preg_replace( '/\s+/', '', strstr( $statement, '=', true ) );
-            $settings[ $target ] = $statement;
-            $current = '';
+            $settings[ $target ] = trim( $current ) . ';';
+            $current  = '';
+            $target   = '';
+            $assigned = false;
         } else {
             $current .= $text;
+            $assigned = $assigned || $text === '=';
+            if ( !$assigned && !( is_array( $token ) && in_array( $token[ 0 ], [ T_WHITESPACE, T_COMMENT, T_DOC_COMMENT ], true ) ) ) {
+                $target .= str_replace( '"', "'", $text );
+            }
         }
     }
     return $settings;
@@ -1412,7 +2117,6 @@ function cleanup_claims( $us3_home ) {
 ## or a file path. An upgrade needs these commented out: left running, cron
 ## restarts the listener or a controller partway through.
 function live_lims_crontabs() {
-    $lims = lims_cron_script_regex();
     list( $us3_tab, $err, $rc ) = capture( 'crontab -l -u us3' );
     $tabs = [ 'us3' => $rc === 0 ? $us3_tab : '' ];
     ## Keyed by realpath, not the glob path, so a symlink under /etc/cron.d
@@ -1433,11 +2137,9 @@ function live_lims_crontabs() {
     $live = [];
     foreach ( $tabs as $where => $text ) {
         foreach ( explode( "\n", $text ) as $line ) {
-            ## A commented entry is exactly what the operator is asked to leave.
-            if ( preg_match( '/^\s*#/', $line ) || trim( $line ) === '' ) {
-                continue;
-            }
-            if ( preg_match( $lims, $line ) ) {
+            ## A line that runs a LIMS program; a commented one is exactly what the operator is asked to
+            ## leave, and one that only names a LIMS file (an inventory job's test -f) runs none.
+            if ( lims_cron_line_live( $line, $where !== 'us3' ) ) {
                 $live[ $where ][] = trim( $line );
             }
         }
@@ -1469,6 +2171,12 @@ function reason( $text ) {
     return $text === '' ? '' : ( strlen( $text ) > 200 ? substr( $text, 0, 197 ) . '...' : $text );
 }
 
+## reason() for an ssh failure: ssh names the account it tried, which stays out of the report. Pure.
+function ssh_reason( $text, $login ) {
+    $account = explode( '@', (string) $login )[ 0 ];
+    return reason( str_replace( [ (string) $login, "$account@", " for $account" ], [ 'its login', '', ' for its login' ], (string) $text ) );
+}
+
 ## ------------------------------------------------------------- 0. stack code
 
 ## Every later step assumes the new code is already deployed: step 2 carries the
@@ -1487,6 +2195,21 @@ function repo_version( $dir ) {
     }
     $text = trim( (string) @file_get_contents( $file ) );
     return $text === '' ? null : $text;
+}
+
+## " (<commit>)", or " (<commit>, modified)" when tracked files differ from it: on a dev host
+## every checkout's VERSION reads the same, so the commit is what identifies the code.
+function repo_commit( $dir ) {
+    ## --no-optional-locks: run as root, a plain status could rewrite a us3 checkout's index.
+    $git    = 'git --no-optional-locks -c core.fsmonitor=false -c safe.directory=* -C ' . escapeshellarg( $dir );
+    ## An instance copied into webinfo's tree would otherwise report webinfo's commit.
+    $top    = trim( (string) shell_exec( "$git rev-parse --show-toplevel 2>/dev/null" ) );
+    if ( $top === '' || realpath( $top ) !== realpath( $dir ) ) {
+        return ' (not a git checkout)';
+    }
+    $commit   = trim( (string) shell_exec( "$git rev-parse --short HEAD 2>/dev/null" ) );
+    $modified = trim( (string) shell_exec( "$git status --porcelain --untracked-files=no 2>/dev/null" ) ) !== '';
+    return " ($commit" . ( $modified ? ', modified' : '' ) . ')';
 }
 
 ## "4.3.0-dev" is the 4.3.0 contract, but version_compare() ranks a -dev suffix
@@ -1560,14 +2283,15 @@ function stale_checkout_remedy( array $dirs, $db_config ) {
 $stale = [];
 foreach ( $stack as $label => $dir ) {
     $version = repo_version( $dir );
+    $commit  = repo_commit( $dir );
     if ( $version === null ) {
         report( 'FAIL', "$label ($dir) has no readable VERSION; cannot tell which release is deployed" );
         $stale[] = $label;
     } elseif ( !version_at_least( $version, $required_version ) ) {
-        report( 'FAIL', "$label ($dir) is $version" );
+        report( 'FAIL', "$label ($dir) is $version$commit" );
         $stale[] = $label;
     } else {
-        report( 'ok', "$label is $version" );
+        report( 'ok', "$label is $version$commit" );
     }
 }
 if ( $stale ) {
@@ -1658,21 +2382,43 @@ function site_directive_refusals( $final_clusters ) {
     return $refused;
 }
 
-function unprobed_active_clusters( $final_clusters, $probes ) {
+## Active remote clusters cluster_status.php cannot probe: its entry gives no 'status_script' or no
+## 'queue'. Nothing then writes the cluster's cluster_status row, and the web tier treats a cluster with
+## no row as down. The host's own entry falls back to gridctl's status/slurm, so it needs no script.
+function unprobed_active_clusters( $final_clusters ) {
     $unprobed = [];
     foreach ( $final_clusters as $name => $c ) {
         if ( !is_array( $c ) || !( $c[ 'active' ] ?? false ) || is_metascheduler_pool_entry( $c ) ) {
             continue;
         }
-        if ( !is_array( $probes[ $name ] ?? null ) ) {
-            $unprobed[] = "$name has no entry in cluster_config.php";
-        } elseif ( empty( $probes[ $name ][ 'active' ] ) ) {
-            $unprobed[] = "$name has an inactive status probe";
-        } elseif ( trim( (string) ( $probes[ $name ][ 'status' ] ?? '' ) ) === '' ) {
-            $unprobed[] = "$name has an active probe with no status command";
+        if ( trim( (string) ( $c[ 'queue' ] ?? '' ) ) === '' ) {
+            $unprobed[] = "$name has no 'queue' for its status probe";
+        } elseif ( trim( (string) ( $c[ 'status_script' ] ?? '' ) ) === ''
+                   && !cluster_entry_is_local( $c[ 'localhost' ] ?? false ) ) {
+            $unprobed[] = "$name has no 'status_script' (gridctl's status/slurm on the cluster)";
         }
     }
     return $unprobed;
+}
+
+## Active clusters whose entry has no 'env_script_lines' key. Submission refuses every job to such an
+## entry (the key is required; '' says the cluster needs no setup), and the upgrade does not add it. Pure.
+function clusters_without_env_script_lines( $final_clusters ) {
+    $missing = [];
+    foreach ( $final_clusters as $name => $c ) {
+        if ( is_array( $c ) && ( $c[ 'active' ] ?? false ) && !is_metascheduler_pool_entry( $c )
+             && !array_key_exists( 'env_script_lines', $c ) ) {
+            $missing[] = "$name has no 'env_script_lines' (set it by hand, '' if the cluster needs none)";
+        }
+    }
+    return $missing;
+}
+
+## A setting only the operator can give, so an open [input] (exit 3), not a failure.
+function report_clusters_without_env_script_lines( $final_clusters ) {
+    foreach ( clusters_without_env_script_lines( $final_clusters ) as $why ) {
+        report_input( $why, false );
+    }
 }
 
 ## ------------------------------------------------------------- 1. preflight
@@ -1718,18 +2464,9 @@ if ( $listeners === null ) {
     report( 'FAIL', "could not read the process list, so the host cannot be shown to be idle" );
     $busy[] = 'process list unreadable';
 } elseif ( $listeners ) {
-    ## services.php loads gridctl_bootstrap.php, which refuses a pre-upgrade
-    ## listen-config.php. So on a host that still has the old config - which is
-    ## every host reaching this point before step 2 has run - the obvious
-    ## instruction does not work, and the operator has to stop the listener
-    ## without it. Name the right one for the config actually on the host.
-    $how = ( (int) ( $old_listen[ 'listen_config_version' ] ?? 0 ) >= 2 )
-         ? "cd $us3bin && php services.php stop"
-         : "systemctl stop us3-listen   (services.php cannot run yet: this host's"
-           . " listen-config.php is still the pre-upgrade format, which the new"
-           . " code refuses. Stopping the services before pulling the new code"
-           . " avoids this entirely)";
-    report( 'FAIL', "a gridctl service is still running (pid "
+    $how = services_stop_hint( us3_listen_unit_loaded(),
+                               (int) ( $old_listen[ 'listen_config_version' ] ?? 0 ) >= 2, $us3bin );
+    report_in_use( "a gridctl service is still running (pid "
                     . implode( ', ', array_keys( $listeners ) ) . "); stop it with: $how" );
     $busy[] = 'gridctl service running';
 } else {
@@ -1780,7 +2517,7 @@ $other_risks = other_root_start_risks( $other_service_units, $cron_lines, $rc_lo
 ## so such an entry only fails at start; it is worth removing, not a reason to stop the upgrade.
 if ( $other_risks ) {
     foreach ( $other_risks as $risk ) {
-        report( 'note', "$risk; the daemon will refuse to run as that account" );
+        report( 'note', "$risk; the daemon will refuse to run as that account", true );
     }
 } else {
     report( 'ok', "no other systemd unit, cron entry or rc.local runs gridctl as an account other than us3" );
@@ -1793,7 +2530,7 @@ if ( $jm_error !== '' ) {
     $busy[] = 'jobmonitors unreadable';
 } elseif ( $monitors ) {
     foreach ( $monitors as $pid => $jm ) {
-        report( 'FAIL', "jobmonitor pid $pid is still running for job {$jm['gfacID']} ({$jm['db']})" );
+        report_in_use( "jobmonitor pid $pid is still running for job {$jm['gfacID']} ({$jm['db']})" );
     }
     $busy[] = count( $monitors ) . ' jobmonitor(s) running';
 } else {
@@ -1803,7 +2540,7 @@ if ( $jm_error !== '' ) {
 ## -- analysis binaries. A job running outside Slurm's view still writes results.
 $analysis = processes( '#^\s*(\d+)\s+/opt/ultrascan3/bin/#' );
 if ( $analysis ) {
-    report( 'FAIL', "an UltraScan binary is running from /opt/ultrascan3/bin (pid "
+    report_in_use( "an UltraScan binary is running from /opt/ultrascan3/bin (pid "
                     . implode( ', ', array_keys( $analysis ) ) . ")" );
     $busy[] = 'analysis binary running';
 } elseif ( $analysis !== null ) {
@@ -1840,7 +2577,7 @@ if ( $webservers === null ) {
     report( 'note', "a web server or php-fpm is running (pid " . implode( ', ', array_keys( $webservers ) )
                    . "). If this is this host's first --apply after pulling 4.3.0 code, stop it"
                    . " first (README: \"Upgrading a host\") -- nothing here can tell a first"
-                   . " transition apart from a routine re-run, so this is a note, not a failure." );
+                   . " transition apart from a routine re-run, so this is a note, not a failure.", true );
 } else {
     report( 'ok', "no web server or php-fpm (httpd, apache2, nginx) is running" );
 }
@@ -1865,7 +2602,7 @@ if ( $row === null ) {
         $busy[] = "$stranded job(s) not finished";
     }
     if ( $unfinished ) {
-        report( 'FAIL', "$unfinished job(s) in gfac.analysis are not in a terminal status; "
+        report_in_use( "$unfinished job(s) in gfac.analysis are not in a terminal status; "
                         . ( gridctl_moved_early( $us3bin ) ? gridctl_early_move_recovery() . ". php uslims_jobs.php --busy lists each and what to do, then rerun"
                             : "php uslims_jobs.php --busy lists each and what to do, then rerun" ) );
         $busy[] = "$unfinished unfinished job(s)";
@@ -1882,7 +2619,7 @@ if ( $dispatch_link ) {
 }
 if ( $dispatch_busy ) {
     foreach ( $dispatch_busy as $line ) {
-        report( 'FAIL', "$line; let the dispatch worker settle them or cancel them on the dispatch dashboard, then rerun."
+        report_in_use( "$line; let the dispatch worker settle them or cancel them on the dispatch dashboard, then rerun."
                         . " A submission held as uncertain only settles by Resolve or Close on the dashboard, with the services running" );
     }
     $busy[] = 'dispatch work in flight';
@@ -1893,7 +2630,7 @@ if ( $dispatch_busy ) {
 ## -- cleanup claims. A live claim means a cleanup is mid-import.
 $claims = cleanup_claims( $us3_home );
 if ( $claims ) {
-    report( 'FAIL', count( $claims ) . " job(s) hold a cleanup claim: " . implode( ', ', $claims ) );
+    report_in_use( count( $claims ) . " job(s) hold a cleanup claim: " . implode( ', ', $claims ) );
     $busy[] = 'cleanup claim held';
 } else {
     report( 'ok', "no job holds a cleanup claim" );
@@ -1918,7 +2655,7 @@ if ( $sq_rc !== 0 ) {
         $busy[] = 'squeue failed';
     } elseif ( trim( $q_out ) !== '' ) {
         $jobs = count( array_filter( explode( "\n", trim( $q_out ) ) ) );
-        report( 'FAIL', "$jobs us3 job(s) are still in the local Slurm queue" );
+        report_in_use( "$jobs us3 job(s) are still in the local Slurm queue" );
         $busy[] = "$jobs job(s) queued";
     } else {
         report( 'ok', "us3's local Slurm queue is empty" );
@@ -1960,7 +2697,7 @@ if ( $sq_rc !== 0 ) {
                 report( 'note', count( $working ) . " node(s) running work, on a shared cluster where that"
                                 . " may not be us3's: " . implode( ', ', $working ) );
             } else {
-                report( 'FAIL', count( $working ) . " node(s) still running work: "
+                report_in_use( count( $working ) . " node(s) still running work: "
                                 . implode( ', ', $working )
                                 . " (on a shared, multi-tenant host, pass --single-tenant no to"
                                 . " downgrade this to a note)" );
@@ -1998,7 +2735,7 @@ if ( !$res ) {
     }
     $others = other_db_connections( $processlist_rows );
     if ( $others ) {
-        report( 'FAIL', count( $others ) . " active database connection(s): "
+        report_in_use( count( $others ) . " active database connection(s): "
                         . implode( ', ', $others ) );
         $busy[] = 'database in use';
     } elseif ( !$has_process_priv ) {
@@ -2135,7 +2872,7 @@ if ( $who_rc !== 0 ) {
                         . " terminal could not be identified, so one of them may be this one: "
                         . implode( ', ', $sessions ) );
     } elseif ( $sessions ) {
-        report( 'FAIL', count( $sessions ) . " other login session(s): "
+        report_in_use( count( $sessions ) . " other login session(s): "
                         . implode( ', ', $sessions )
                         . " (for a login that has to stay, such as a console autologin or a monitor,"
                         . " name its user with --allow-login)" );
@@ -2151,15 +2888,17 @@ if ( $who_rc !== 0 ) {
 $live_crons = lims_cron_blocking( live_lims_crontabs(), $cron_jobs_elsewhere_ok );
 if ( $live_crons ) {
     foreach ( $live_crons as $where => $lines ) {
-        report( 'FAIL', "$where still has " . count( $lines ) . " active LIMS cron entr"
+        report_in_use( "$where still has " . count( $lines ) . " active LIMS cron entr"
                         . ( count( $lines ) === 1 ? 'y' : 'ies' ) . ": " . reason( implode( ' | ', $lines ) ) );
     }
-    $busy[] = 'LIMS cron entries active';
+    $busy[] = "LIMS cron entries active; php $self --cron-off --apply turns them off";
 } else {
     report( 'ok', "no LIMS cron entry is active" );
 }
 
-if ( $busy ) {
+if ( $busy && $status_mode ) {
+    report( 'note', "--status: the host is running (" . implode( '; ', $busy ) . "); continuing read-only" );
+} elseif ( $busy ) {
     error_exit( "the host is not idle (" . implode( '; ', $busy ) . ").\n"
                 . "php uslims_jobs.php --busy lists each job and what to do."
                 . " Quiet it down and rerun. Nothing was changed" );
@@ -2202,8 +2941,14 @@ if ( $configured_breaker !== '' ) {
     report( 'note', "global_config.php sets the breaker directory to $breaker_dir" );
 }
 
+$original_config = file_get_contents( $global_config );
+if ( $original_config === false ) { error_exit( "could not read $global_config" ); }
+$gc_text = $original_config;
+$config_edit_problem = false;
 $managed = [];     ## PHP assignments for the managed block, in order
+$handled_http = []; ## active 'http' entries step 3's first loop already reported
 $clusters = is_array( $gc[ 'cluster_details' ] ?? null ) ? $gc[ 'cluster_details' ] : [];
+
 $active   = array_filter( $clusters, function ( $c ) { return is_array( $c ) && ( $c[ 'active' ] ?? false ); } );
 
 ## The active clusters flagged as the host's own node.
@@ -2248,7 +2993,7 @@ if ( $pools && is_file( $dispatch_policy_file ) ) {
             ## The pool refuses its own requests with this reason; the rest of the host converges.
             report( 'note', "metascheduler pool '$name' cannot dispatch and refuses new requests: "
                            . implode( '; ', $policy[ 'reasons' ] )
-                           . "; correct it or confirm it with a 'dispatch' key on the pool, or set it inactive" );
+                           . "; correct it or confirm it with a 'dispatch' key on the pool, or set it inactive", true );
         }
     }
 } elseif ( $pools ) {
@@ -2288,27 +3033,15 @@ foreach ( $active as $name => $c ) {
                             . reason( $tpl_why ) . ", so there is nothing to convert it to" );
             $managed[] = '$cluster_details[ ' . var_export( $name, true ) . ' ][ \'active\' ] = false;';
             unset( $active[ $name ] );
+            $handled_http[ $name ] = true;
             continue;
         }
         $changed = [];
-        foreach ( $want as $key => $value ) {
-            ## active is handled below, deliberately: conversion never activates.
-            if ( $key === 'active' ) {
-                continue;
-            }
-            if ( array_key_exists( $key, $c ) && $c[ $key ] === $value ) {
-                continue;
-            }
+        foreach ( conversion_values( $want, $c ) as $key => $value ) {
             $changed[] = $key;
             $managed[] = '$cluster_details[ ' . var_export( $name, true ) . ' ][ '
                        . var_export( $key, true ) . ' ] = ' . php_value( $value ) . ';';
-            ## Mirrored into this run's own $clusters (same
-            ## reasoning as the inactive-entry loop below, which already
-            ## does this): --activate, later in this same run, reports
-            ## "already active" from $clusters, not from $managed, so an
-            ## active entry converted and named in --activate together
-            ## otherwise still reads as active here even though this run is
-            ## about to write active = false for it below.
+            ## Mirrored into this run's own $clusters, which the later steps read.
             $clusters[ $name ][ $key ] = $value;
         }
         ## submittype is what marks it as an Airavata entry. The submission code no
@@ -2328,7 +3061,7 @@ foreach ( $active as $name => $c ) {
                         . "), left inactive" );
         $blockers = conversion_blockers( $want, $c );
         if ( $blockers ) {
-            report( 'note', "'$name' cannot be activated yet: " . implode( '; ', $blockers ) );
+            report( 'note', "'$name' cannot be activated yet: " . implode( '; ', $blockers ), true );
         }
         $converted[] = $name;
         unset( $active[ $name ] );
@@ -2347,14 +3080,8 @@ foreach ( $active as $name => $c ) {
 ## of them. Same conversion, minus the active-entry bookkeeping (there is no
 ## 'active' flag to turn off, and nothing here turns one on).
 if ( $convert_http ) {
-    foreach ( $clusters as $name => $c ) {
-        if ( isset( $active[ $name ] ) || !is_array( $c ) ) {
-            continue;
-        }
-        $is_http = isset( $c[ 'submittype' ] ) && strtolower( (string) $c[ 'submittype' ] ) === 'http';
-        if ( !$is_http ) {
-            continue;
-        }
+    foreach ( inactive_http_entries( $clusters, $active, $handled_http ) as $name ) {
+        $c = $clusters[ $name ];
         $want = template_cluster( $name, $tpl_why );
         if ( $want === null ) {
             report( 'note', "inactive cluster '$name' is an 'http' entry and " . reason( $tpl_why )
@@ -2362,23 +3089,11 @@ if ( $convert_http ) {
             continue;
         }
         $changed = [];
-        foreach ( $want as $key => $value ) {
-            if ( $key === 'active' ) {
-                continue;
-            }
-            if ( array_key_exists( $key, $c ) && $c[ $key ] === $value ) {
-                continue;
-            }
+        foreach ( conversion_values( $want, $c ) as $key => $value ) {
             $changed[] = $key;
             $managed[] = '$cluster_details[ ' . var_export( $name, true ) . ' ][ '
                        . var_export( $key, true ) . ' ] = ' . php_value( $value ) . ';';
-            ## Mirrored into this run's own $clusters, not just queued for the
-            ## managed block written at the end: --convert-http and --activate
-            ## used to need separate runs, one for the file to actually carry
-            ## the new value before the next step could see it. Steps below
-            ## (ssh setup, --activate) read $clusters directly, so converting
-            ## and activating an entry in one run needs this to be visible to
-            ## them immediately, not just on the next invocation.
+            ## Mirrored into this run's own $clusters, which the later steps read.
             $clusters[ $name ][ $key ] = $value;
         }
         if ( ( $c[ 'submittype' ] ?? '' ) !== 'slurm' ) {
@@ -2391,7 +3106,7 @@ if ( $convert_http ) {
                         . "), left inactive" );
         $blockers = conversion_blockers( $want, $c );
         if ( $blockers ) {
-            report( 'note', "'$name' cannot be activated yet: " . implode( '; ', $blockers ) );
+            report( 'note', "'$name' cannot be activated yet: " . implode( '; ', $blockers ), true );
         }
         $converted[] = $name;
     }
@@ -2403,14 +3118,14 @@ if ( $active ) {
     report( 'FAIL', "no active cluster is usable by the Slurm code; jobs would have nowhere to go" );
 }
 
-## A job is never cancelled for elapsed time alone: whether to kill one is the
-## submitter's decision, and a missed status update is not evidence of a hang.
+## A 4.2.0 timer was a time limit; 4.3.0's gridctl cancels a job whose status has not updated within
+## it, so the first conversion sets any non-zero value to 0. Later values belong to the site.
 foreach ( array( 'global_max_queue_time_hours', 'global_max_run_time_hours' ) as $timer ) {
-    if ( (int) ( $gc[ $timer ] ?? 24 ) !== 0 ) {
+    if ( !isset( $gc[ $timer ] ) || ( !array_key_exists( 'single_tenant_deployment', $gc ) && (int) $gc[ $timer ] !== 0 ) ) {
         report( 'todo', "set \$$timer = 0 (currently " . ( $gc[ $timer ] ?? 'unset' ) . "); a job is left for its submitter to cancel" );
         $managed[] = "\$$timer = 0;";
     } else {
-        report( 'ok', "\$$timer is 0" );
+        report( 'ok', "\$$timer keeps its configured value " . $gc[ $timer ] );
     }
 }
 
@@ -2428,7 +3143,7 @@ if ( $site_admin_status === 'todo' ) {
                   . " $former_admin, the roles' former default, not necessarily this site's administrator", false );
 } elseif ( $site_admin_status === 'note' ) {
     report( 'note', "\$global_site_admin_email is $former_admin, the roles' former default; if this site's administrator"
-                  . " is someone else, rerun with --site-admin-email ADDRESS" );
+                  . " is someone else, rerun with --site-admin-email ADDRESS", true );
 } else {
     report( 'ok', "\$global_site_admin_email is set" );
 }
@@ -2501,218 +3216,14 @@ if ( !isset( $gc[ 'default_local_cluster' ] ) || !isset( $active[ $gc[ 'default_
 }
 $host_cluster = $proposal ?? $gc[ 'default_local_cluster' ] ?? null;
 
-## Every active cluster needs the env_script_lines key ('' when it needs no setup)
-## -- excluding pools, which have no host of their own to set this on.
-foreach ( array_diff_key( $active, $pools ) as $name => $c ) {
-    $given = isset( $env_values[ $name ] ) ? str_replace( '\n', "\n", $env_values[ $name ] ) : null;
-    if ( array_key_exists( 'env_script_lines', $c ) ) {
-        $lines = $given !== null ? $given : (string) $c[ 'env_script_lines' ];
-        ## The host's own MPICH launches through Slurm, as the managed roles set it up.
-        $launcher = cluster_env_script_lines( $name, $host_cluster, $lines );
-        if ( $launcher !== $c[ 'env_script_lines' ] ) {
-            report( 'todo', $launcher !== $lines
-                ? "add the Slurm launcher settings to env_script_lines for $name, so MPICH ranks stay in the job's allocation"
-                : "change env_script_lines for $name (--env)" );
-            $managed[] = '$cluster_details[ ' . var_export( $name, true ) . ' ][ \'env_script_lines\' ] = ' . php_string( $launcher ) . ';';
-        } else {
-            report( 'ok', "$name has env_script_lines" );
-        }
-        continue;
-    }
-    $value = $given;
-    if ( $value === null && $apply && interactive() ) {
-        $value = readline( "env_script_lines for $name (modules/PATH setup; empty for none): " );
-        ## At EOF readline() returns false, which must not be written as ''.
-        if ( $value === false ) {
-            error_exit( "input ended while waiting for $name's env_script_lines; nothing further was changed" );
-        }
-    }
-    if ( $value === null ) {
-        report_input( "$name lacks env_script_lines (pass --env $name=... or --env $name=)", true );
-    } else {
-        ## With the launcher settings in the same run, so one --apply converges.
-        report( 'todo', "set env_script_lines for $name" );
-        $managed[] = '$cluster_details[ ' . var_export( $name, true ) . ' ][ \'env_script_lines\' ] = '
-                   . php_string( cluster_env_script_lines( $name, $host_cluster, $value ) ) . ';';
-    }
-}
-
-## One-node appliances: resource sizing needs single_node to keep a job on one node,
-## and no more tasks per node or per job than the node has CPUs. Excluding
-## pools here too -- sinfo is queried against a real host below, and a pool
-## has none.
-foreach ( array_diff_key( $active, $pools ) as $name => $c ) {
-    if ( empty( $c[ 'single_node' ] ) && !cluster_entry_is_local( $c[ 'localhost' ] ?? false ) && empty( $c[ 'fixed_capacity' ] ) ) {
-        continue;
-    }
-    $login = $c[ 'login' ] ?? ( 'us3@' . ( $c[ 'name' ] ?? '' ) );
-    $queue = $c[ 'queue' ] ?? '';
-    ## The effective analysis CPUs per node, not sinfo's configured count:
-    ## with core specialization Slurm already withholds the reserve.
-    $query = 'scontrol -o show node';
-    ## The host's own Slurm is queried locally: SSH to it is only set up in step 4.
-    if ( $name !== $host_cluster ) {
-        $query = 'ssh -n -o BatchMode=yes -o ConnectTimeout=15 ' . escapeshellarg( $login ) . ' ' . escapeshellarg( $query );
-    }
-    $rc    = run_as( 'us3', $query, $node_out, $node_err );
-    $nodes = [];
-    foreach ( scontrol_partition_nodes( $node_out, $queue ) as $node => $fields ) {
-        $effective = effective_node_cpus( $fields );
-        if ( $effective !== null ) {
-            $nodes[ $node ] = $effective;
-        }
-    }
-    if ( !$nodes ) {
-        report( 'note', "$name: could not query its nodes with scontrol (exit $rc): "
-                        . reason( $node_err !== '' ? $node_err : $node_out )
-                        . "; check single_node, ppn, ppbj and maxproc by hand" );
-        continue;
-    }
-    if ( count( $nodes ) > 1 ) {
-        report( 'ok', "$name has " . count( $nodes ) . " nodes; single_node not needed" );
-        continue;
-    }
-    $cpus = reset( $nodes );
-    if ( !array_key_exists( 'single_node', $c ) ) {
-        report( 'todo', "set single_node for $name (its queue has one node)" );
-        $managed[] = '$cluster_details[ ' . var_export( $name, true ) . ' ][ \'single_node\' ] = true;';
-    }
-    ## Sizing itself is single_node_sizing() (pure, unit-tested); see its
-    ## docblock for why ppn/maxproc are set to the CPU count outright,
-    ## raising or lowering, rather than only ever capped at it.
-    $want = single_node_sizing( $c, $cpus );
-    foreach ( $want as $key => $value ) {
-        $now = isset( $c[ $key ] ) ? (int) $c[ $key ] : null;
-        if ( $value === $now ) {
-            if ( $key !== 'ppbj' && $now < $cpus ) {
-                report( 'note', "$name keeps $key $now below its $cpus effective CPUs as an operator limit;"
-                                . " raise it by hand to use the whole node" );
-            }
-            continue;
-        }
-        report( 'todo', "set $key for $name to $value (currently "
-                        . ( $now === null ? 'unset' : $now )
-                        . "; one node with $cpus effective CPUs, and a single_node cluster needs"
-                        . " maxproc <= ppn <= the CPU count -- real Slurm rejects or pends"
-                        . " any of these oversubscribed above $cpus, so ppn/maxproc are set"
-                        . " to $cpus to use the whole node)" );
-        $managed[] = '$cluster_details[ ' . var_export( $name, true ) . ' ][ ' . var_export( $key, true ) . ' ] = ' . $value . ';';
-    }
-}
-
-## --activate: bring a converted entry live. Checked here, not folded into the
-## conversion loop above, because activation is a separate operator decision
-## that can come any number of runs later, once the cluster has actually
-## supplied its env_script_lines and SSH has been set up by hand (neither of
-## which this script can do for a cluster that isn't in $active yet).
-##
-## Converting and activating used to take three separate runs even once
-## env_script_lines was supplied, because this block runs before step 4
-## (SSH) below it ever gets a chance to record a host key or authorize a
-## local key -- its own ssh test here still fails on an entry converted
-## earlier in this very run, for lack of a key, same as before. What the
-## conversion loop above now fixes is that it mirrors its changes straight
-## into $clusters, not just into $managed for the eventual file write: step
-## 4 below used to misread a freshly-converted entry's submittype as still
-## unset (not yet 'slurm' on disk) and skip setting its keys up at all this
-## run. With that read fixed, step 4 sets a fresh conversion's keys up in
-## the very run it was converted, so only one re-run -- to let --activate
-## see that step 4's work -- is needed before activation succeeds, down
-## from two.
-$activated = [];
-foreach ( $activate_want as $name ) {
-    $c = $clusters[ $name ] ?? null;
-    if ( !is_array( $c ) ) {
-        report( 'FAIL', "--activate: '$name' is not a cluster entry in $global_config" );
-        continue;
-    }
-    if ( !empty( $c[ 'active' ] ) ) {
-        report( 'ok', "--activate: '$name' is already active" );
-        continue;
-    }
-    ## A missing submittype is Slurm, not something still needing
-    ## conversion: the 4.3.0 template's own entries carry no submittype key
-    ## at all, and --convert-http only ever converts 'http' entries, so a
-    ## host built from that template had no way to activate anything.
-    if ( strtolower( (string) ( $c[ 'submittype' ] ?? 'slurm' ) ) !== 'slurm' ) {
-        report( 'FAIL', "--activate: '$name' is still submittype '"
-                        . ( $c[ 'submittype' ] ?? '' ) . "'; convert it first with --convert-http" );
-        continue;
-    }
-    ## --env on this run wins over whatever is already on disk, same as the
-    ## env_script_lines check active clusters get above.
-    $env = isset( $env_values[ $name ] ) ? str_replace( '\n', "\n", $env_values[ $name ] )
-         : (string) ( $c[ 'env_script_lines' ] ?? '' );
-    if ( trim( $env ) === '' ) {
-        report( 'input', "--activate: '$name' has no env_script_lines yet (pass --env $name=...)" );
-        continue;
-    }
-    if ( stripos( $env, 'TODO' ) !== false ) {
-        report( 'input', "--activate: '$name' still carries the template's env_script_lines TODO;"
-                        . " ask the cluster for its module lines (--env $name=...)" );
-        continue;
-    }
-    $login = $c[ 'login' ] ?? ( 'us3@' . ( $c[ 'name' ] ?? '' ) );
-    $port  = (int) ( $c[ 'sshport' ] ?? 22 );
-    $ssh   = "ssh -n -p $port -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes "
-           . escapeshellarg( $login ) . " true";
-    $rc    = run_as( 'us3', $ssh, $ssh_out, $ssh_err );
-    if ( $rc !== 0 ) {
-        ## 'input', not 'todo': this ssh failure does not get an entry in
-        ## $managed and so is never actually applied under --apply, unlike a
-        ## real 'todo'.
-        ##
-        ## Step 4's own --apply only closes this gap for the local cluster
-        ## (authorize_local_key() is gated on $name === $host_cluster): for
-        ## a remote one it records the host's key but cannot authorize this
-        ## account's key on the far end, which needs the account's public
-        ## key created if missing and added to that account's
-        ## authorized_keys on the remote host by hand.
-        $advice = $name === $host_cluster
-            ? "step 4 below offers to set up the key under --apply, then re-run"
-            : "step 4 below only records $login's host key; create us3's"
-              . " key if missing and have it authorized for $login by hand, then re-run";
-        report( 'input', "--activate: '$name' does not yet ssh as us3 to $login (exit $rc): "
-                        . reason( $ssh_err !== '' ? $ssh_err : $ssh_out )
-                        . "; $advice" );
-        continue;
-    }
-    ## The web account's ssh is checked here too, before activation, not
-    ## only us3's: a cluster could otherwise go live while the web tier
-    ## (which actually stages files and runs sbatch) still could not
-    ## reach it at all.
-    if ( $web_user !== 'us3' ) {
-        $web_rc = run_as( $web_user, $ssh, $web_ssh_out, $web_ssh_err );
-        if ( $web_rc !== 0 ) {
-            $web_advice = $name === $host_cluster
-                ? "step 4 below offers to set up the key under --apply, then re-run"
-                : "step 4 below only records $login's host key; create $web_user's"
-                  . " key if missing and have it authorized for $login by hand, then re-run";
-            report( 'input', "--activate: '$name' does not yet ssh as $web_user to $login (exit $web_rc): "
-                            . reason( $web_ssh_err !== '' ? $web_ssh_err : $web_ssh_out )
-                            . "; $web_advice" );
-            continue;
-        }
-    }
-    if ( $env !== ( $c[ 'env_script_lines' ] ?? '' ) ) {
-        $managed[] = '$cluster_details[ ' . var_export( $name, true ) . ' ][ \'env_script_lines\' ] = '
-                   . php_string( $env ) . ';';
-    }
-    $managed[] = '$cluster_details[ ' . var_export( $name, true ) . ' ][ \'active\' ] = true;';
-    report( 'todo', "activate '$name' (env_script_lines is real, ssh to $login succeeds for us3"
-                    . ( $web_user !== 'us3' ? " and $web_user" : '' ) . "): sets active = true in"
-                    . " $global_config and turns on its status probe in cluster_config.php" );
-    $activated[] = $name;
-}
-
 ## The runtime advisory pilot: its artifacts, its switch and each cluster's scoring name.
 ## The table itself is step 5's.
 $advisory_classes = "$wwwpath/common/class/prediction";
 $advisory_on_after = !empty( $gc[ 'global_runtime_advisory_enabled' ] );
-$advisory_asked   = $advisory_source !== null || $advisory_off || $prediction_clusters;
+$advisory_asked   = $advisory_source !== null || $advisory_off;
 if ( !is_file( "$advisory_classes/runtime_model.php" ) || !is_file( "$advisory_classes/runtime_cluster_map.php" ) ) {
     if ( $advisory_asked ) {
-        report( 'FAIL', "--runtime-advisory/--prediction-cluster: $advisory_classes has no runtime advisory;"
+        report( 'FAIL', "--runtime-advisory: $advisory_classes has no runtime advisory;"
                         . " move common to a release that has it" );
     }
 } else {
@@ -2773,8 +3284,7 @@ if ( !is_file( "$advisory_classes/runtime_model.php" ) || !is_file( "$advisory_c
             $advisory_enable = null;
         }
     }
-    list( $advisory_lines, $advisory_reports ) = runtime_advisory_settings( $gc, $advisory_enable, $prediction_clusters,
-        function ( $identity ) { return runtime_cluster_map::code( $identity ); }, $advisory_held );
+    list( $advisory_lines, $advisory_reports ) = runtime_advisory_settings( $gc, $advisory_enable, $advisory_held );
     $advisory_on_after = $advisory_enable === true
                          || ( $advisory_enable === null && !empty( $gc[ 'global_runtime_advisory_enabled' ] ) );
     foreach ( $advisory_reports as $r ) {
@@ -2783,90 +3293,132 @@ if ( !is_file( "$advisory_classes/runtime_model.php" ) || !is_file( "$advisory_c
     $managed = array_merge( $managed, $advisory_lines );
 }
 
-if ( $managed && $apply && confirm( "Write these settings to $global_config?" ) ) {
-    $begin = "## BEGIN uslims_upgrade.php settings (rerun the script rather than editing by hand)";
-    $end   = "## END uslims_upgrade.php settings";
-    $text  = file_get_contents( $global_config );
-    if ( $text === false ) {
-        error_exit( "could not read $global_config" );
+$old_cluster_overrides = preg_match( '/^## BEGIN uslims_upgrade\.php settings[^\n]*\n(?:(?!^## END uslims_upgrade\.php settings).)*?^\$cluster_details\s*\[/ms', $gc_text );
+if ( $old_cluster_overrides ) {
+    report( 'todo', 'fold historical cluster assignments at their original position; keep later site settings' );
+}
+if ( $managed || $old_cluster_overrides ) {
+    try {
+        $gc_text = managed_block_text( $gc_text, $managed, $global_config );
+    } catch ( RuntimeException $e ) {
+        report( 'input', "$global_config: " . $e->getMessage() . "; apply the indicated changes by hand" );
+        $config_edit_problem = true;
     }
-    $settings = [];
-    if ( preg_match( '/' . preg_quote( $begin, '/' ) . '\n(.*?)' . preg_quote( $end, '/' ) . '\n?/s', $text, $m ) ) {
-        $settings = block_settings( $m[ 1 ] );
-        $text     = str_replace( $m[ 0 ], '', $text );
+}
+if ( !$config_edit_problem && $gc_text !== $original_config ) {
+    $effective = config_text_vars( $global_config, $gc_text );
+    $previous = config_text_vars( $global_config, $original_config );
+    if ( $previous === null || $effective === null || file_get_contents( $global_config ) !== $original_config ) {
+        report( 'input', "$global_config changed or could not be verified; rerun with the current file" );
+        $config_edit_problem = true;
+    } else {
+        foreach ( $effective[ 'cluster_details' ] ?? [] as $name => $entry ) {
+            if ( !is_array( $entry ) ) { continue; }
+            $keys = cluster_entry_changes( $previous[ 'cluster_details' ][ $name ] ?? null, $entry );
+            if ( $keys ) { report( 'note', "$name changes cluster settings: " . implode( ', ', $keys ) ); }
+        }
     }
-    ## A new value replaces the earlier line for the same setting.
-    $settings = array_merge( $settings, block_settings( implode( "\n", $managed ) ) );
-    $stripped = preg_replace( '/\?>\s*$/', '', rtrim( $text ) );
-    if ( $stripped === null ) {
-        error_exit( "could not rewrite $global_config: preg error " . preg_last_error() );
-    }
-    $text = $stripped . "\n\n$begin\n" . implode( "\n", $settings ) . "\n$end\n";
-    ## write_file lints the result and restores the original if it is broken.
-    write_file( $global_config, $text );
+}
+if ( $config_edit_problem ) {
+    $gc_text = $original_config;
+} elseif ( $apply && $gc_text !== $original_config && confirm( "Write these settings to $global_config?" ) ) {
+    write_file( $global_config, $gc_text );
     report( 'done', "$global_config updated (original in " . backup_path( $global_config ) . ")" );
 }
 
-## A newly-activated cluster's health probe, turned on together with the
-## global_config.php change above rather than at conversion time: a probe that
-## comes on while the entry is still inactive and unreachable tries an ssh
-## login every 12 minutes to a centre with no key installed yet, which is
-## exactly what intrusion detection there is tuned to notice. cluster_status.php
-## also skips an entry whose 'active' is not true, so there is nothing to gain
-## by turning the probe on first.
-if ( $activated ) {
-    $cluster_config = "$us3bin/cluster_config.php";
-    if ( !is_file( $cluster_config ) ) {
-        report( 'note', "no $cluster_config, so no status probe could be activated for "
-                        . implode( ', ', $activated ) );
+## Entries for clusters that are off. $active no longer holds what this run
+## deactivates or converts.
+$final_active = $active;
+$retired = retired_cluster_entries( $clusters, $final_active, function ( $name ) {
+    return template_cluster( $name ) !== null;
+} );
+if ( template_cluster( '', $tpl_why ) === null && $tpl_why !== "the template has no '' entry" ) {
+    if ( $remove_retired ) {
+        report( 'input', "--remove-retired: $tpl_why, so which entries it lacks is not known" );
+    }
+    $retired = [];
+}
+if ( $retired && !$remove_retired ) {
+    report( 'note', "inactive cluster entries with no template entry, left over from Airavata, another scheduler: "
+                    . implode( ', ', $retired ) . "; --remove-retired removes them" );
+}
+$removing = !$config_edit_problem && $remove_retired ? $retired : [];
+if ( $removing ) {
+    report( 'todo', "remove the retired cluster entries " . implode( ', ', $removing ) . " from $global_config" );
+}
+
+## The Airavata bridge that older releases cloned under common: 4.3.0 neither carries nor uses it.
+## --remove-retired moves it into this run's backup directory, where a backout finds it.
+$bridge_dir = airavata_bridge_checkout( $wwwpath );
+if ( $bridge_dir !== null && !$remove_retired ) {
+    report( 'note', "$bridge_dir is the Airavata bridge, which 4.3.0 no longer uses; --remove-retired moves it into this run's backup directory" );
+} elseif ( $bridge_dir !== null ) {
+    list( $bridge_dirty, $bridge_git_err, $bridge_git_rc ) = capture( 'GIT_OPTIONAL_LOCKS=0 git -c safe.directory=* -C ' . escapeshellarg( $bridge_dir ) . ' status --porcelain' );
+    if ( $bridge_git_rc !== 0 ) {
+        report( 'note', "$bridge_dir: git could not read its status, so --remove-retired left it in place: " . reason( $bridge_git_err ), true );
+    } elseif ( trim( $bridge_dirty ) !== '' ) {
+        report( 'note', "$bridge_dir has local changes, so --remove-retired left it in place", true );
     } else {
-        $cc_text = (string) file_get_contents( $cluster_config );
-        $turned  = [];
-        $absent  = [];
-        foreach ( $activated as $name ) {
-            ## Only this entry's own 'active' line: the match is anchored on the key
-            ## and stops at the end of its array literal.
-            $pattern = '/(' . preg_quote( "'$name'", '/' ) . '\s*=>\s*\[)([^\]]*?)(\x27active\x27\s*=>\s*)false/s';
-            if ( !preg_match( '/' . preg_quote( "'$name'", '/' ) . '\s*=>\s*\[/', $cc_text ) ) {
-                $absent[] = $name;
-                continue;
-            }
-            $replaced = preg_replace( $pattern, '${1}${2}${3}true', $cc_text, 1, $count );
-            if ( $replaced !== null && $count ) {
-                $cc_text  = $replaced;
-                $turned[] = $name;
-            }
-        }
-        if ( $absent ) {
-            report( 'note', "$cluster_config has no entry for " . implode( ', ', $absent )
-                            . "; add one from " . basename( $cluster_config ) . ".template"
-                            . " or the cluster will never be probed" );
-        }
-        if ( !$turned ) {
-            report( 'ok', "every cluster being activated already has its status probe on" );
-        } else {
-            report( 'todo', "activate the status probe for " . implode( ', ', $turned )
-                            . " in $cluster_config" );
-            if ( $apply && confirm( "Activate those status probes in $cluster_config?" ) ) {
-                write_file( $cluster_config, $cc_text );
-                report( 'done', "$cluster_config updated (original in "
-                                . backup_path( $cluster_config ) . ")" );
+        report( 'todo', "move the Airavata bridge $bridge_dir into the backup directory" );
+        if ( $apply && confirm( "Move $bridge_dir into the backup directory?" ) ) {
+            $bridge_to = ensure_backup_dir() . '/' . basename( $bridge_dir );
+            list( , $bridge_err, $bridge_rc ) = capture( 'mv ' . escapeshellarg( $bridge_dir ) . ' ' . escapeshellarg( $bridge_to ) );
+            if ( $bridge_rc === 0 ) {
+                $changes++;
+                report( 'done', "$bridge_dir is in $bridge_to" );
+            } else {
+                report( 'FAIL', "could not move $bridge_dir: " . reason( $bridge_err ) );
             }
         }
     }
+}
+
+## ~us3/lims/bin/cluster_config.php, the status-probe list cluster_status.php read before 4.3.0
+## (ultrascan-tickets#1410). 4.3.0 probes the clusters global_config.php has active, through each
+## entry's status_script, and nothing reads the file; gridctl's .gitignore keeps it out of git, so
+## no pull removes it. --apply moves it into this run's backup directory, where a backout finds
+## it; its status lines show where gridctl's status/slurm is on each cluster, which step 8's
+## status_script needs. Left in place while the installed cluster_status.php still reads it.
+$old_probe_file = "$us3bin/cluster_config.php";
+if ( is_file( $old_probe_file ) || is_link( $old_probe_file ) ) {
+    if ( reads_old_probe_file( "$gridctl_dir/cluster_status.php" ) ) {
+        report( 'note', "$old_probe_file stays: the installed $gridctl_dir/cluster_status.php still reads it" );
+    } else {
+        report( 'todo', "move $old_probe_file, which 4.3.0 no longer reads, into the backup directory" );
+        if ( $apply && confirm( "Move $old_probe_file into the backup directory?" ) ) {
+            $probe_to = ensure_backup_dir() . '/lims-bin-cluster_config.php';
+            list( , $probe_err, $probe_rc ) = capture( 'mv ' . escapeshellarg( $old_probe_file ) . ' ' . escapeshellarg( $probe_to ) );
+            if ( $probe_rc === 0 ) {
+                $changes++;
+                report( 'done', "$old_probe_file is in $probe_to; its status lines show where gridctl's status/slurm is on each cluster, for step 8's status_script" );
+            } else {
+                report( 'FAIL', "could not move $old_probe_file: " . reason( $probe_err ) );
+            }
+        }
+    }
+}
+
+## What the file becomes, checked in the check pass too, so --apply does not find out halfway.
+$gc_new   = remove_array_entries( $gc_text, 'cluster_details', $removing );
+$gc_now   = $removing ? ( config_text_vars( $global_config, $gc_text )[ 'cluster_details' ] ?? [] ) : [];
+$problems = [];
+if ( $removing ) {
+    $problems[ $global_config ] = rewrite_problem( $global_config, $gc_text, $gc_new, 'cluster_details',
+                                                   array_diff_key( $gc_now, array_flip( $removing ) ) );
+}
+foreach ( array_filter( $problems ) as $file => $problem ) {
+    report( 'FAIL', "$file was left as it is: $problem. Make the changes above in it by hand" );
+}
+if ( $apply && $removing && $problems[ $global_config ] === '' && confirm( "Remove " . implode( ', ', $removing ) . " from $global_config?" ) ) {
+    write_file( $global_config, $gc_new );
+    report( 'done', "$global_config: removed " . implode( ', ', $removing ) . " (original in " . backup_path( $global_config ) . ")" );
 }
 
 ## ------------------------------------------------------------- 4. SSH
 
 step( "4. SSH host keys and access (StrictHostKeyChecking=yes is the default)" );
 
-## --activate names clusters not in $active yet (that is the point of
-## --activate), so without this they never got here: no host key was ever
-## offered for them, and --activate's own ssh test above only ever ran as
-## us3, leaving a separate web account with no key or known_hosts entry of
-## its own on the cluster that is about to go live for it too. Pools are
-## excluded (same reasoning as the env_script_lines/single_node checks
-## above): a pool has no login/host of its own for ssh to reach. A
+## Pools are excluded: a pool has no login/host of its own for ssh to reach. A
 ## 'localhost' => true entry is NOT excluded wholesale -- remote_exec's
 ## is_local() only skips ssh for the account that actually matches the
 ## entry's login user (on a fresh
@@ -2876,21 +3428,6 @@ step( "4. SSH host keys and access (StrictHostKeyChecking=yes is the default)" )
 ## ssh for the same entry). Which accounts get skipped is decided per
 ## entry, per account, below -- not here.
 $ssh_targets = array_diff_key( $active, $pools );
-foreach ( $activate_want as $name ) {
-    if ( isset( $ssh_targets[ $name ] ) || !is_array( $clusters[ $name ] ?? null ) ) {
-        continue;
-    }
-    ## Still 'http': the --activate block below is going to refuse this one
-    ## with "convert it first", so there is no point offering ssh setup for
-    ## it yet, and step 3's conversion loop hasn't necessarily given it a
-    ## real 'name'/'login' to test against. A missing submittype is Slurm,
-    ## not 'http' -- the 4.3.0 template's entries carry no submittype key at
-    ## all, so this used to skip ssh setup for every one of them too.
-    if ( strtolower( (string) ( $clusters[ $name ][ 'submittype' ] ?? 'slurm' ) ) !== 'slurm' ) {
-        continue;
-    }
-    $ssh_targets[ $name ] = $clusters[ $name ];
-}
 
 foreach ( $ssh_targets as $name => $c ) {
     $host  = $c[ 'name' ] ?? '';
@@ -2994,18 +3531,18 @@ foreach ( $ssh_targets as $name => $c ) {
         $ssh = "ssh -n -p $port -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes " . escapeshellarg( $login ) . " true";
         $rc  = run_as( $account, $ssh, $ssh_out, $ssh_err );
         if ( $rc !== 0 && $name === $host_cluster ) {
-            report( 'todo', "$name: authorize $account's key for $login on this host" );
+            report( 'todo', "$name: authorize $account's key for its login on this host" );
             $ssh_pending[ 'authorized key' ] = true;
-            if ( $apply && confirm( "Set up $account's SSH key for $login?" ) ) {
+            if ( $apply && confirm( "Set up $account's SSH key for $name's login?" ) ) {
                 if ( authorize_local_key( $account, $entry, explode( '@', $login )[ 0 ] ) ) {
                     $changes++;
                     $rc = run_as( $account, $ssh, $ssh_out, $ssh_err );
                     if ( $rc === 0 ) {
                         unset( $ssh_pending[ 'authorized key' ] );
                     }
-                    report( $rc === 0 ? 'done' : 'FAIL', "$name: $account's key authorized for $login" );
+                    report( $rc === 0 ? 'done' : 'FAIL', "$name: $account's key authorized for its login" );
                 } else {
-                    report( 'FAIL', "$name: could not authorize $account's key for $login" );
+                    report( 'FAIL', "$name: could not authorize $account's key for its login" );
                 }            }
         }
         if ( $rc !== 0 && $ssh_pending ) {
@@ -3013,13 +3550,13 @@ foreach ( $ssh_targets as $name => $c ) {
             ## dry run on a host that has never had the key reports the consequence
             ## of its own todos. Reported as a FAIL it made every such run exit 1,
             ## which left a genuine FAIL indistinguishable.
-            report( 'todo', "$name: $account can ssh to $login once the "
+            report( 'todo', "$name: $account can ssh to its login once the "
                             . implode( ' and ', array_keys( $ssh_pending ) ) . " above "
                             . ( count( $ssh_pending ) > 1 ? 'are' : 'is' ) . " in place" );
         } else {
-            report( $rc === 0 ? 'ok' : 'FAIL', "$name: $account can ssh to $login"
+            report( $rc === 0 ? 'ok' : 'FAIL', "$name: $account can ssh to its login"
                     . ( $rc === 0 ? '' : " (exit $rc: install the account's key, including for the host itself) "
-                                         . reason( $ssh_err !== '' ? $ssh_err : $ssh_out ) ) );
+                                         . ssh_reason( $ssh_err !== '' ? $ssh_err : $ssh_out, $login ) ) );
         }
     }
 }
@@ -3274,8 +3811,8 @@ function runtime_advisory_installs( array $plan, array $gc, $group_ok, $group, $
     }
     if ( !$table_ready ) {
         return [ [], true, [ 'FAIL', "--runtime-advisory: gfac.runtime_prediction doesn't exist and the gfac account"
-                                   . " can't create it, so the advisory would record nothing; nothing is installed."
-                                   . " An account with CREATE on gfac can create it (mysql gfac < $pilot_sql); then rerun" ] ];
+                                   . " can't create it, so the advisory would record nothing; nothing is installed; "
+                                   . gfac_grants_remedy() . " (the table's SQL: $pilot_sql)" ] ];
     }
     return [ array_values( array_filter( array_column( $plan, 3 ) ) ), false, null ];
 }
@@ -3289,10 +3826,9 @@ function runtime_pilot_gap( $message, $advisory_on ) {
 
 ## The managed global_config.php lines for the runtime advisory, and the reports:
 ## [ lines, [ [ status, message ], ... ] ]. $enable is true for --runtime-advisory DIR,
-## false for --runtime-advisory off and null when neither was given. $mappings is
-## cluster => identity from --prediction-cluster; $code gives an identity's cluster
-## code in common's runtime_cluster_map, or null. $held: --runtime-advisory DIR was given and held back.
-function runtime_advisory_settings( array $gc, $enable, array $mappings, callable $code, $held = false ) {
+## false for --runtime-advisory off and null when neither was given. $held: --runtime-advisory
+## DIR was given and held back.
+function runtime_advisory_settings( array $gc, $enable, $held = false ) {
     $lines   = [];
     $reports = [];
     $on      = !empty( $gc[ 'global_runtime_advisory_enabled' ] );
@@ -3315,20 +3851,6 @@ function runtime_advisory_settings( array $gc, $enable, array $mappings, callabl
                              . ' on this host; --runtime-advisory DIR|off changes it' ];
     }
 
-    $clusters = is_array( $gc[ 'cluster_details' ] ?? null ) ? $gc[ 'cluster_details' ] : [];
-    foreach ( $mappings as $cluster => $identity ) {
-        if ( !isset( $clusters[ $cluster ] ) ) {
-            $reports[] = [ 'FAIL', "--prediction-cluster: no cluster '$cluster' in global_config.php" ];
-        } elseif ( $code( $identity ) === null ) {
-            $reports[] = [ 'FAIL', "--prediction-cluster: '$identity' has no code in common's runtime_cluster_map.php" ];
-        } elseif ( ( $clusters[ $cluster ][ 'prediction_cluster_name' ] ?? null ) === $identity ) {
-            $reports[] = [ 'ok', "'$cluster' is scored as $identity" ];
-        } else {
-            $lines[]   = '$cluster_details[ ' . var_export( (string) $cluster, true )
-                       . " ][ 'prediction_cluster_name' ] = " . var_export( (string) $identity, true ) . ';';
-            $reports[] = [ 'todo', "score '$cluster' as $identity (prediction_cluster_name)" ];
-        }
-    }
     return [ $lines, $reports ];
 }
 
@@ -3363,15 +3885,12 @@ function runtime_prediction_create_outcome( $create_sql, $create_ok, $create_err
     if ( in_array( (int) $create_errno, [ 1142, 1044 ], true ) ) {
         ## 1142 (command denied) / 1044 (access denied to database): the gfac
         ## account lacking CREATE is an expected, optional gap for this
-        ## pilot-scoped table, not an upgrade failure. An account that does
-        ## have CREATE on gfac can still create it by hand with the same file.
-        ## Absolute path: a relative path here fails for an
-        ## operator running the suggested command from anywhere but the
-        ## dbutils checkout itself.
+        ## pilot-scoped table, not an upgrade failure. uslims_permissions.php
+        ## grants the account CREATE, and the next run creates the table
+        ## (ultrascan-tickets#1406: a tool, not hand-typed SQL).
         return runtime_pilot_gap( "gfac account lacks privilege to create the optional runtime advisory"
                         . " pilot table: " . reason( (string) $create_error )
-                        . "; an account with CREATE on gfac can run it by hand:"
-                        . " mysql gfac < $runtime_table_sql", $advisory_on );
+                        . "; " . gfac_grants_remedy() . " (the table's SQL: $runtime_table_sql)", $advisory_on );
     }
     return [ 'FAIL', "could not create gfac.runtime_prediction: " . reason( (string) $create_error ) ];
 }
@@ -3394,8 +3913,7 @@ function runtime_prediction_alter_outcome( $alter_sql, $alter_ok, $alter_errno, 
         return runtime_pilot_gap( "gfac account lacks privilege to add the optional runtime advisory"
                         . " pilot table's prediction_cluster and maxwall_reference_seconds columns, so every record will fail until they exist: "
                         . reason( (string) $alter_error )
-                        . "; an account with ALTER on gfac can run it by hand:"
-                        . " mysql gfac < $runtime_table_alter_sql", $advisory_on );
+                        . "; " . gfac_grants_remedy() . " (the columns' SQL: $runtime_table_alter_sql)", $advisory_on );
     }
     return [ 'FAIL', "could not add gfac.runtime_prediction's prediction_cluster and maxwall_reference_seconds columns: "
                     . reason( (string) $alter_error ) ];
@@ -3461,6 +3979,14 @@ function gfac_runtime_table_alter_privileged( array $grants ) {
     return false;
 }
 
+## What the gfac checks here and in migrations/ tell root to run where the gfac account lacks
+## CREATE or ALTER on gfac: a tool, reading MariaDB root from db_config.php, not hand-typed SQL
+## (ultrascan-tickets#1406). With those privileges the next run makes each change itself.
+function gfac_grants_remedy() {
+    return "as root, in " . __DIR__ . ", run php uslims_permissions.php --gfac-grants --gfac-grants-fix"
+        . " (it grants the gfac account CREATE, ALTER and INDEX on gfac), then rerun";
+}
+
 ## SHOW GRANTS rows for the connected account, as plain strings. Separated
 ## from gfac_runtime_table_create_privileged() so that function stays pure
 ## and testable without a database.
@@ -3518,8 +4044,8 @@ if ( !is_file( $runtime_table_sql ) ) {
             ## neither, so without this, --check would report this as a
             ## pending change forever that --apply could never actually make.
             list( $status, $message ) = runtime_pilot_gap( "gfac account lacks privilege to add the optional runtime advisory"
-                  . " pilot table's prediction_cluster and maxwall_reference_seconds columns, so every record will fail until they exist; an account with ALTER"
-                  . " on gfac can run it by hand: mysql gfac < $runtime_table_alter_sql", $advisory_on_after );
+                  . " pilot table's prediction_cluster and maxwall_reference_seconds columns, so every record will fail until they exist; "
+                  . gfac_grants_remedy(), $advisory_on_after );
             report( $status, $message );
         } else {
             report( 'todo', "add gfac.runtime_prediction.prediction_cluster[_source] and maxwall_reference_seconds columns"
@@ -3554,8 +4080,7 @@ if ( !is_file( $runtime_table_sql ) ) {
         ## reliable enough for --check alone to depend on, so it is
         ## reliable enough for --apply to skip the doomed attempt on too.
         list( $status, $message ) = runtime_pilot_gap( "gfac account lacks privilege to create the optional runtime advisory"
-              . " pilot table; an account with CREATE on gfac can run it by hand:"
-              . " mysql gfac < $runtime_table_sql", $advisory_on_after );
+              . " pilot table; " . gfac_grants_remedy(), $advisory_on_after );
         report( $status, $message );
     } else {
         report( 'todo', "create gfac.runtime_prediction (runtime advisory pilot)" );
@@ -3656,6 +4181,43 @@ foreach ( $old_crons as $where => $text ) {
 }
 if ( !$old_crons ) {
     report( 'ok', "no gridctl.php, gridctl_pro.php or gridctl_dev.php cron entries remain" );
+}
+
+## gridctl's dispatch_heartbeat_check.php is how anyone hears that the dispatch worker died while a
+## pool is active, and it runs only from cron, as us3. us3lims-roles adds its line on a host the play
+## builds; on a host upgraded by hand nothing did. It goes in commented out with the idle step's mark:
+## live, it would fail a rerun's idle check and alert on the worker stopped for the upgrade. A line
+## already running it, live or not, is left alone, since a commented-out one may be off on purpose; a
+## line that only names the file (test -f on it) doesn't count.
+$heartbeat_script = "$gridctl_dir/dispatch_heartbeat_check.php";
+if ( is_file( $heartbeat_script ) ) {
+    $cron_tabs = lims_crontab_texts( $cron_tab_error );
+    $heartbeat_places = cron_places_running( $cron_tabs, 'dispatch_heartbeat_check.php' );
+    if ( $heartbeat_places ) {
+        report( 'ok', "a cron line runs the dispatch heartbeat check ("
+                      . implode( ', ', array_map( function ( $w ) { return $w === 'us3' ? 'us3 crontab' : $w; }, $heartbeat_places ) ) . ")" );
+    } elseif ( $cron_tab_error !== '' ) {
+        report( 'note', "the dispatch heartbeat check was not added: the us3 crontab could not be read, and a line there may run it" );
+    } else {
+        report( 'todo', "/etc/crontab: add the dispatch heartbeat check (" . heartbeat_cron_line( $heartbeat_script )
+                        . "), commented out with " . lims_upgrade_cron_mark() . " like the other LIMS lines while the host is idle" );
+        if ( $apply && confirm( "Add the dispatch heartbeat check to /etc/crontab?" ) ) {
+            $crontab_before = $cron_tabs[ '/etc/crontab' ];
+            ## A crontab is not PHP, so this write must not be lint-checked.
+            write_file( '/etc/crontab', crontab_with_heartbeat( $crontab_before, $heartbeat_script ), false );
+            $crontab_after = (string) @file_get_contents( '/etc/crontab' );
+            $crontab_lost = array_values( array_diff( array_filter( explode( "\n", $crontab_before ), 'strlen' ), explode( "\n", $crontab_after ) ) );
+            if ( $crontab_lost ) {
+                report( 'FAIL', "/etc/crontab lost " . count( $crontab_lost ) . " line(s) adding the dispatch heartbeat check; the original is in "
+                                . backup_path( '/etc/crontab' ) . ": " . reason( implode( ' | ', $crontab_lost ) ) );
+            } elseif ( strpos( $crontab_after, lims_upgrade_cron_mark() . heartbeat_cron_line( $heartbeat_script ) ) === false ) {
+                report( 'FAIL', "/etc/crontab was written but does not have the dispatch heartbeat check" );
+            } else {
+                report( 'done', "/etc/crontab: dispatch heartbeat check added, commented out with " . lims_upgrade_cron_mark()
+                                . "; it comes back on with the other LIMS lines (original in " . backup_path( '/etc/crontab' ) . ")" );
+            }
+        }
+    }
 }
 
 ## Joins a backslash-continued directive ("Header set \\\nContent-Security-
@@ -3845,7 +4407,7 @@ if ( $apache === null ) {
         }
         list( $mods ) = capture( 'apachectl -M' );
         if ( strpos( $mods, 'headers_module' ) === false ) {
-            report( 'note', "mod_headers is not loaded, so Apache sends no CSP header; enable it" );
+            report( 'note', "mod_headers is not loaded, so Apache sends no CSP header; enable it", true );
         }
     }
 }
@@ -4041,7 +4603,7 @@ if ( $verify_all ) {
     ## -- identical to gridctl's own dispatch_is_pool_entry())
     ## lives in $cluster_details the same as every real cluster, but is
     ## never itself a schedulable target: it has no ppn and no
-    ## cluster_config.php probe of its own, because the dispatch worker resolves
+    ## status_script of its own, because the dispatch worker resolves
     ## it to a separate, ordinary active entry that already has both. Both
     ## checks below used to treat the pool entry as if it were that real
     ## cluster and fail it on both counts, so --apply exited rc 1 on any
@@ -4064,29 +4626,17 @@ if ( $verify_all ) {
         $sizing  = $verify_all ? sizing_gate_refusals( $final_clusters ) : [ 'refused' => [], 'checked' => 0 ];
         $refused = $sizing[ 'refused' ];
         $checked = $sizing[ 'checked' ];
-        ## An active cluster with no active probe writes no cluster_status row, and the
-        ## web tier treats a cluster with no row as down. So the two files have to
-        ## agree, or submission is enabled on a cluster nobody can select. This is the
-        ## state an operator lands in after activating a converted national HPC entry
-        ## in global_config.php alone.
-        $cc_file = "$us3bin/cluster_config.php";
-        $cc_vars = is_file( $cc_file ) ? config_vars( $cc_file, $cc_read_why ) : null;
-        if ( $cc_vars === null ) {
-            report( 'note', is_file( $cc_file )
-                            ? "could not read $cc_file (" . reason( $cc_read_why )
-                              . "), so the probes could not be checked against the active clusters"
-                            : "no $cc_file, so no cluster has a status probe" );
+        ## An active cluster cluster_status.php cannot probe writes no cluster_status row, and the web
+        ## tier treats a cluster with no row as down: submission would be enabled on a cluster nobody can select.
+        $unprobed = unprobed_active_clusters( $final_clusters );
+        if ( $unprobed ) {
+            report( 'FAIL', "active cluster(s) the web tier will grey out, because nothing"
+                            . " writes their cluster_status row: " . implode( '; ', $unprobed ) );
         } else {
-            $probes   = is_array( $cc_vars[ 'cluster_configuration' ] ?? null )
-                      ? $cc_vars[ 'cluster_configuration' ] : [];
-            $unprobed = unprobed_active_clusters( $final_clusters, $probes );
-            if ( $unprobed ) {
-                report( 'FAIL', "active cluster(s) the web tier will grey out, because nothing"
-                                . " writes their cluster_status row: " . implode( '; ', $unprobed ) );
-            } else {
-                report( 'ok', "every active cluster has an active status probe" );
-            }
+            report( 'ok', "every active cluster has what cluster_status.php needs to probe it" );
         }
+
+        report_clusters_without_env_script_lines( $final_clusters );
 
         ## sbatch_directives the submission code refuses, checked with its own rule (common's jobsubmit).
         $jobsubmit_file = rtrim( common_dir_default( $wwwpath ), '/' ) . '/class/jobsubmit.php';
@@ -4130,7 +4680,8 @@ run_host_migrations( null, $required_version, $apply,
 
 ## The dbinst base and instances/ newinst needs, made as the roles make them when missing.
 run_host_migrations( null, $required_version, $apply,
-                      [ 'wwwpath' => $wwwpath, 'us3_home' => $us3_home, 'instance_dirs' => $inventory[ 'dirs' ], 'instance_configs' => $instance_configs,
+                      [ 'wwwpath' => $wwwpath, 'us3_home' => $us3_home, 'instance_dirs' => $inventory[ 'dirs' ],
+                        'instance_configs' => $instance_configs, 'instance_paths' => $instance_paths,
                         'newus3_configs' => $newus3_configs, 'owner' => 'us3', 'web_group' => $web_group,
                         'db_config' => __DIR__ . '/db_config.php' ],
                       [ 'dbinst_base_install' ] );
@@ -4280,7 +4831,7 @@ if ( $installation_checker === '' ) {
                                               . ' --quiet --dbinst-root=' . escapeshellarg( "$wwwpath/uslims3" ) );
     $installation_failures = installation_check_failures( $check_out );
     foreach ( $installation_failures as $failure ) {
-        report( 'note', "installation check: $failure" );
+        report( 'note', "installation check: $failure", true );
     }
     if ( !$installation_failures ) {
         report( 'ok', "dbinst's installation check reports no failure" );
@@ -4310,6 +4861,10 @@ if ( $failures ) {
 } else {
     echo "All checks passed.\n";
 }
+if ( $quiet && $quiet_notes ) {
+    echo "--quiet left out $quiet_notes informational [note] line(s) (those that ask for action are shown above); "
+       . ( $apply ? "the report file has them.\n" : "run without --quiet to see them.\n" );
+}
 if ( $apply && $changes ) {
     global $util_backup_dir;
     if ( isset( $util_backup_dir ) && strlen( $util_backup_dir ) ) {
@@ -4326,23 +4881,24 @@ if ( $apply && $changes ) {
 ## still failing told the operator to bring the host back up as though the
 ## run had finished cleanly.
 if ( $apply && !$failures && !$needs_input && !$declined ) {
-    ## The preflight required an idle host, so this is a start, not a restart, and
-    ## it runs as us3: started as root the services would leave root-owned state.
+    ## The preflight required an idle host, so this is a start (a restart only when the unit still
+    ## reads active), through the us3-listen unit (services_start_hint()). The
+    ## services run as us3, by the unit's User=us3 or sudo -u us3: as root they would leave root-owned state.
+    $unit_loaded = us3_listen_unit_loaded( $unit_state );
     echo "\nFinish the upgrade in this order:\n"
-       . "  1. re-enable the LIMS cron entries that were commented out for the upgrade,\n"
-       . "     except any leftover gridctl.php, gridctl_pro.php or gridctl_dev.php entries\n"
-       . "     removed by step 6. Those scripts are no longer used; per-job monitors already\n"
-       . "     handle jobs. If the host has no dispatch heartbeat check yet (us3lims-roles\n"
-       . "     adds it), add it to /etc/crontab:\n"
-       . "     */5 * * * * us3 /usr/bin/php $us3bin/dispatch_heartbeat_check.php >/dev/null 2>&1\n"
-       . "  2. start the services as us3:   sudo -u us3 bash -c 'cd $us3bin && php services.php start'\n"
+       . "  1. turn the LIMS cron lines back on:\n"
+       . "     php $self --cron-on --apply\n"
+       . "     It turns on each line marked " . lims_upgrade_cron_mark() . ", the dispatch heartbeat check step 6\n"
+       . "     added among them, and lists what it turned on. A retired gridctl.php,\n"
+       . "     gridctl_pro.php or gridctl_dev.php line stays off: per-job monitors handle jobs.\n"
+       . "  2. " . services_start_hint( $unit_loaded, $unit_state === 'active' ) . "\n"
        . "  3. refresh the cluster health table once, so no cluster shows as stale:\n"
-       . "     sudo -u us3 php $gridctl_dir/cluster_status.php\n"
-       . "  4. verify that only the LIMS cron entries active before the upgrade were restored,\n"
-       . "     plus the dispatch heartbeat above; do not restore entries removed by step 6.\n"
-       . "     This prints nothing when none of the retired scripts is back:\n"
-       . "     crontab -l -u us3 2>/dev/null | grep -E 'gridctl(_pro|_dev)?\\.php' ; grep -rE 'gridctl(_pro|_dev)?\\.php' /etc/crontab /etc/cron.d 2>/dev/null\n";
+       . "     sudo -u us3 php $gridctl_dir/cluster_status.php\n";
 }
 ## See upgrade_exit_code(). The summary line is for callers that read --check's outcome.
 echo "SUMMARY failures=$failures pending=$pending input=$needs_input changes=$changes instance_failures=$instance_failures\n";
-exit( upgrade_exit_code( $apply, $failures, $needs_input, $declined ) );
+$apply_exit_code = upgrade_exit_code( $apply, $failures, $needs_input, $declined );
+if ( $apply ) {
+    echo "Report of this run: $apply_log_path\n";
+}
+exit( $apply_exit_code );
