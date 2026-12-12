@@ -17,6 +17,8 @@ www=$work/www
 mkdir -p $www/common/class $work/bin $work/run
 cat > $www/common/global_config.php <<'PHP'
 <?php
+$global_max_queue_time_hours = 24;
+$subport = 8080;
 $cluster_details = [
     'us3iab-node0' => [ 'active' => true, 'name' => 'us3iab-node0.localhost', 'localhost' => true,
                         'queue' => 'batch', 'ppn' => 8, 'maxproc' => 16, 'airavata' => false,
@@ -33,6 +35,8 @@ $cluster_details = [
 PHP
 cat > $www/common/global_config.php.template <<'PHP'
 <?php
+$global_max_queue_time_hours = 0;
+$global_cluster_abandon_hours = 72;
 $cluster_details = [
     'us3iab-node0' => [ 'active' => true, 'name' => 'us3iab-node0.localhost', 'localhost' => true,
                         'queue' => 'batch', 'ppn' => 8, 'maxproc' => 8, 'fixed_capacity' => true,
@@ -108,6 +112,40 @@ hasnt $work/out "problem:" "common 4.2.0: no 4.3.0 problem lines"
 has $work/out "note: common is 4.2.0, so the active entries were not checked against 4.3.0's submission rules" "common 4.2.0: says why"
 echo 4.3.0-dev > $www/common/VERSION
 
+# --compare also lists the settings (the variables other than $cluster_details) by name.
+tool --compare
+has $work/out 'settings that differ from the template: $global_max_queue_time_hours' "a setting that differs, by name"
+has $work/out 'settings only the template has: $global_cluster_abandon_hours' "a setting only the template has"
+has $work/out 'settings only this host has: $subport' "a setting only this host has"
+has $work/out "--compare --setting name[,name...] shows their values" "it says how to see their values"
+has $work/out "shows their values; php /repo/uslims_clusters.php --wwwpath $www --set-from-template name[,name...] copies the template's" "and names the command that copies them, on its --wwwpath"
+
+# --compare --cluster: only the entries named, each value in full, the template's for a key this host lacks.
+tool --compare --cluster us3iab-node0
+[ "$(cat $work/rc)" = 0 ] && ok "--compare --cluster exits 0" || { bad "--compare --cluster exit $(cat $work/rc)"; cat $work/out; }
+grep -A2 '^   maxproc$' $work/out | tr -s ' ' | tr '\n' '|' | grep -qF ' maxproc| this host 16| template 8|' && ok "a value that differs, both in full" || { bad "maxproc in full"; cat $work/out; }
+grep -A2 '^   fixed_capacity$' $work/out | tr -s ' ' | tr '\n' '|' | grep -qF ' fixed_capacity| this host (none)| template true|' && ok "a key only the template has, with its value" || { bad "fixed_capacity in full"; cat $work/out; }
+has $work/out "to copy keys from the template: php /repo/uslims_clusters.php --wwwpath $www --edit us3iab-node0 --set-from-template key[,key...]" "it names the command that copies keys"
+hasnt $work/out "remote1" "another entry is not compared"
+hasnt $work/out "Settings (" "no settings section with --cluster alone"
+hasnt $work/out "entries only the template has" "no list of the template's other entries"
+tool --compare --cluster anvil,nosuch
+has $work/out "only the template has it: php /repo/uslims_clusters.php --wwwpath $www --add anvil --from-template anvil adds it" "an entry only the template has: how to add it"
+has $work/out "neither this host nor the template has it" "an entry neither has"
+tool --compare --cluster us3iab-node0 --cluster us3iab-node0-bigmem
+has $work/out "us3iab-node0-bigmem (active, local)" "--cluster is repeatable"
+
+# --compare --setting: only the settings named, each value in full.
+tool --compare --setting global_max_queue_time_hours,global_cluster_abandon_hours,nosuch
+grep -A2 'global_max_queue_time_hours$' $work/out | tr -s ' ' | tr '\n' '|' | grep -qF 'this host 24| template 0|' && ok "a setting that differs, both values" || { bad "setting values"; cat $work/out; }
+grep -A2 'global_cluster_abandon_hours$' $work/out | tr -s ' ' | tr '\n' '|' | grep -qF 'this host (not set)| template 72|' && ok "a setting only the template has: (not set)" || { bad "unset setting"; cat $work/out; }
+has $work/out "neither this host nor the template sets it" "a setting neither has"
+hasnt $work/out "us3iab-node0 (" "no cluster entries with --setting alone"
+tool --cluster us3iab-node0
+has $work/out "--cluster and --setting go with --compare only" "--cluster without --compare is refused"
+tool --compare --cluster 'bad name'
+has $work/out "Option --cluster requires a cluster name" "a bad --cluster name is refused"
+
 # --slurm-memory, limits off: CR_CORE and no RealMemory, as a roles install leaves Slurm by default.
 export PATH=$work/bin:$PATH SLURM_FIXTURE=off
 tool --slurm-memory
@@ -137,7 +175,7 @@ has $work/out "us3iab-node0         local, but no local Slurm answered; no memor
 
 # --compare with --list still runs the listing, which needs db_config.php.
 tool --compare --list
-has $work/out "Cluster entries: global_config.php compared" "--compare --list compares first"
+has $work/out "global_config.php compared with global_config.php.template" "--compare --list compares first"
 has $work/out "db_config.php does not exist" "--compare --list goes on to the listing"
 
 # The pure functions.
