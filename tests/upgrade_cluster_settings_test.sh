@@ -218,6 +218,71 @@ done
             || $global_max_run_time_hours !== 0 || $global_max_queue_time_hours !== 0) { exit(1); }
         echo "All nine legacy national entries retained their site login and work directory.\n";' "$config"
 }
+# The same conversion against a template that carries the community accounts' values instead of
+# placeholders (ultrascan-tickets#1273): an entry keeps its own login, account, workdir and
+# env_script_lines, gets the template's where it has none, an empty one or a placeholder, and still
+# takes the template's partition and limits.
+cat > community_template.php <<'PHP'
+<?php
+// The 4.3.0 template with community values for each national entry's login, work area, account and modules.
+$t = file_get_contents( $argv[1] );
+$t = preg_replace( "/'TODO@([^']*)'/", "'community@$1'", $t, -1, $logins );
+$t = preg_replace( "#(,'workdir'\s*=>\s*)'/TODO'#", "$1'/community/work', 'account' => 'community-alloc'", $t, -1, $workdirs );
+$t = preg_replace( '/(,\'env_script_lines\'\s*=>\s*)"[^"]*TODO[^"]*"/', '$1"module load community"', $t, -1, $envs );
+if ( $logins !== 9 || $workdirs !== 9 || $envs !== 9 ) { fwrite( STDERR, "template: $logins logins, $workdirs workdirs, $envs module lines\n" ); exit( 1 ); }
+file_put_contents( $argv[2], $t );
+PHP
+{
+    cp "${LEGACY_TEMPLATE:-$repo/tests/fixtures/global_config.php.template.4.2.0}" "$config"
+    php community_template.php "${COMMON_TEMPLATE:-$repo/tests/fixtures/global_config.php.template.4.3.0}" \
+        common/global_config.php.template
+    sed -i.bak '/^?>/d' "$config"
+    cat >> "$config" <<'PHP'
+$cluster_details['us3iab-node0']['env_script_lines'] = 'roles MPI';
+$cluster_details['anvil']['env_script_lines'] = 'module load site';
+$cluster_details['anvil']['account'] = 'site-alloc';
+$cluster_details['expanse']['login'] = 'TODO@login.expanse.sdsc.edu';
+$cluster_details['expanse']['workdir'] = '';
+PHP
+    cp "$config" before.php
+    run --check --convert-http
+    cmp before.php "$config"
+    run --apply --convert-http
+    grep -q 'input=0' output || { cat output; exit 1; }
+    php -r 'require "before.php"; $old = $cluster_details; require "common/global_config.php.template"; $tpl = $cluster_details;
+        require $argv[1]; $bad = []; $n = 0;
+        $want = function ($name, $key, $value) use (&$bad, &$cluster_details) {
+            if (($cluster_details[$name][$key] ?? null) !== $value) {
+                $bad[] = "$name.$key is " . var_export($cluster_details[$name][$key] ?? null, true) . ", not " . var_export($value, true);
+            }
+        };
+        foreach ($old as $name => $entry) {
+            if (($entry["submittype"] ?? "") !== "http" || !isset($tpl[$name])) { continue; }
+            ++$n;
+            $want($name, "submittype", "slurm");
+            $want($name, "active", false);
+            $want($name, "queue", $tpl[$name]["queue"]);
+            $want($name, "maxtime", $tpl[$name]["maxtime"]);
+            if ($name === "anvil") {
+                foreach (["login", "workdir"] as $key) { $want($name, $key, $entry[$key]); }
+                $want($name, "env_script_lines", "module load site");
+                $want($name, "account", "site-alloc");
+            } elseif ($name === "expanse") {
+                $want($name, "login", "community@login.expanse.sdsc.edu");
+                $want($name, "workdir", "/community/work");
+                $want($name, "env_script_lines", "module load community");
+                $want($name, "account", "community-alloc");
+            } else {
+                foreach (["login", "workdir"] as $key) { $want($name, $key, $entry[$key]); }
+                $want($name, "env_script_lines", "module load community");
+                $want($name, "account", "community-alloc");
+            }
+        }
+        if ($n !== 9) { $bad[] = "$n national entries converted, not 9"; }
+        if ($cluster_details["us3iab-node0"]["env_script_lines"] !== "roles MPI") { $bad[] = "us3iab-node0 lost its env_script_lines"; }
+        if ($bad) { echo implode("\n", $bad), "\n"; exit(1); }
+        echo "With community values in the template, the converted entries kept their own login, account, work directory and modules, took the community ones only where they had none or a placeholder, and took the template partition and limits.\n";' "$config"
+}
 # Two local entries (a bigmem copy of the node) and no $default_local_cluster: with no
 # --default-local-cluster, step 3 takes the one the template names, and says why; with a template that
 # names neither, it asks, listing only the local entries (ultrascan-tickets#1418).
