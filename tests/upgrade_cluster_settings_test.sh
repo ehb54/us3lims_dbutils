@@ -243,6 +243,8 @@ $cluster_details['anvil']['env_script_lines'] = 'module load site';
 $cluster_details['anvil']['account'] = 'site-alloc';
 $cluster_details['expanse']['login'] = 'TODO@login.expanse.sdsc.edu';
 $cluster_details['expanse']['workdir'] = '';
+$cluster_details['expanse']['sbatch_directives'] = ['#SBATCH -A site-allocation'];
+$cluster_details['expanse-bigmem']['sbatch_directives'] = ['#SBATCH --account=site-allocation', '#SBATCH --mem=100G'];
 PHP
     cp "$config" before.php
     run --check --convert-http
@@ -256,6 +258,17 @@ PHP
                 $bad[] = "$name.$key is " . var_export($cluster_details[$name][$key] ?? null, true) . ", not " . var_export($value, true);
             }
         };
+        // The account a job is charged: the rule of common jobsubmit::plan_directive_fields(), which
+        // takes it from an account directive or the account key and refuses the two disagreeing.
+        $charged = function ($name, $value) use (&$bad, &$cluster_details) {
+            $e = $cluster_details[$name]; $directive = null;
+            foreach ((array) ($e["sbatch_directives"] ?? []) as $line) {
+                if (preg_match("/^#SBATCH\s+(?:--account=|-A\s*)(\S+)$/", $line, $m)) { $directive = $m[1]; }
+            }
+            $key = (string) ($e["account"] ?? "");
+            $got = $directive !== null && $key !== "" && $key !== $directive ? "refused: $key and $directive" : ($directive ?? $key);
+            if ($got !== $value) { $bad[] = "$name charges " . var_export($got, true) . ", not " . var_export($value, true); }
+        };
         foreach ($old as $name => $entry) {
             if (($entry["submittype"] ?? "") !== "http" || !isset($tpl[$name])) { continue; }
             ++$n;
@@ -267,21 +280,33 @@ PHP
                 foreach (["login", "workdir"] as $key) { $want($name, $key, $entry[$key]); }
                 $want($name, "env_script_lines", "module load site");
                 $want($name, "account", "site-alloc");
+                $charged($name, "site-alloc");
             } elseif ($name === "expanse") {
                 $want($name, "login", "community@login.expanse.sdsc.edu");
                 $want($name, "workdir", "/community/work");
                 $want($name, "env_script_lines", "module load community");
-                $want($name, "account", "community-alloc");
+                // Its allocation is in its directives, which the template has none of.
+                $want($name, "account", null);
+                $want($name, "sbatch_directives", ["#SBATCH -A site-allocation"]);
+                $charged($name, "site-allocation");
+            } elseif ($name === "expanse-bigmem") {
+                foreach (["login", "workdir"] as $key) { $want($name, $key, $entry[$key]); }
+                $want($name, "env_script_lines", "module load community");
+                // The memory directive of the template replaces that of the entry; the account line of the entry stays.
+                $want($name, "account", null);
+                $want($name, "sbatch_directives", ["#SBATCH --mem=500000M", "#SBATCH --account=site-allocation"]);
+                $charged($name, "site-allocation");
             } else {
                 foreach (["login", "workdir"] as $key) { $want($name, $key, $entry[$key]); }
                 $want($name, "env_script_lines", "module load community");
                 $want($name, "account", "community-alloc");
+                $charged($name, "community-alloc");
             }
         }
         if ($n !== 9) { $bad[] = "$n national entries converted, not 9"; }
         if ($cluster_details["us3iab-node0"]["env_script_lines"] !== "roles MPI") { $bad[] = "us3iab-node0 lost its env_script_lines"; }
         if ($bad) { echo implode("\n", $bad), "\n"; exit(1); }
-        echo "With community values in the template, the converted entries kept their own login, account, work directory and modules, took the community ones only where they had none or a placeholder, and took the template partition and limits.\n";' "$config"
+        echo "With community values in the template, the converted entries kept their own login, account (one their directives charge included), work directory and modules, took the community ones only where they had none or a placeholder, and took the template partition and limits.\n";' "$config"
 }
 # Two local entries (a bigmem copy of the node) and no $default_local_cluster: with no
 # --default-local-cluster, step 3 takes the one the template names, and says why; with a template that
