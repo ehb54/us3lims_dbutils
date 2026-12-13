@@ -257,6 +257,17 @@ function job_dir_from_script( $script ) {
     return end( $m[ 1 ] );
 }
 
+## The name --copyrun files a test copy under: listen-config.php's $host_name, which uslims_domain_info.php
+## checks against the instances' $org_site, lowercased. '' when it is unset, still the template's
+## placeholder, or not a host name: the same rule common's submit_slurm.php applies to $org_site's host.
+function test_copy_host( $host_name ) {
+    $host = strtolower( trim( (string) $host_name ) );
+    if ( $host === '' || strpos( $host, 'change-me' ) !== false ) {
+        return '';
+    }
+    return preg_match( '/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?\z/', $host ) ? $host : '';
+}
+
 ## global_config.php for a listen-config $class_dir, found by name from its parent, so a $class_dir
 ## that no longer exists (a 4.2.0 config's common/class_local/ after common moves to 4.3.0) still
 ## finds it; "$class_dir/../" does not resolve through a missing directory.

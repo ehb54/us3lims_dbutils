@@ -20,6 +20,10 @@ check( "no script (null jobfile)", job_dir_from_script( null ), null );
 check( "a relative workdir", job_dir_from_script( "cd us3/work/uslims3_Demo-000001\n" ), "us3/work/uslims3_Demo-000001" );
 check( "a cd with characters submission refuses", job_dir_from_script( "cd \x27/a b/c\x27\n" ), null );
 check( "a CRLF line is not taken as part of the path", job_dir_from_script( "cd /a/b\r\n" ), null );
+check( "the test-copy host, lowercased", test_copy_host( " Host-A.Example.org " ), "host-a.example.org" );
+check( "no test-copy host while \$host_name is the template\x27s placeholder", test_copy_host( "CHANGE-ME.example.org" ), "" );
+check( "no test-copy host for an unset \$host_name", test_copy_host( null ), "" );
+check( "no test-copy host for a name with a path in it", test_copy_host( "a.org/../b" ), "" );
 echo "job_dir_test: $n checks, $fail failed\n";
 exit( $fail ? 1 : 0 );
 '
