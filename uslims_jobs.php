@@ -2019,11 +2019,15 @@ if ( $getrundir || $getrun || $copyrun ) {
     ## ultrascan-tickets#1422); a request whose script names none is in the layout
     ## before that, <workdir>/<database>-<request>.
     ## A query that fails is not a request without a script: falling back would name the old layout's
-    ## directory for a job that ran elsewhere.
-    $jobres = @mysqli_query( $db_handle, "select jobfile from $db.HPCAnalysisResult where HPCAnalysisRequestID=" . (int) $reqid
-                                         . " order by HPCAnalysisResultID desc limit 1" );
+    ## directory for a job that ran elsewhere. $db is one of existing_dbs(), checked above.
+    $reqno  = (int) $reqid;
+    $stmt   = @mysqli_prepare( $db_handle, "SELECT jobfile FROM `$db`.HPCAnalysisResult WHERE HPCAnalysisRequestID = ?"
+                                           . " ORDER BY HPCAnalysisResultID DESC LIMIT 1" );
+    $jobres = $stmt && mysqli_stmt_bind_param( $stmt, 'i', $reqno ) && mysqli_stmt_execute( $stmt )
+            ? mysqli_stmt_get_result( $stmt ) : false;
     if ( !$jobres ) {
-        error_exit( "could not read request $reqid's job script from $db.HPCAnalysisResult: " . mysqli_error( $db_handle ) );
+        error_exit( "could not read request $reqid's job script from $db.HPCAnalysisResult: "
+                    . ( $stmt ? mysqli_stmt_error( $stmt ) : mysqli_error( $db_handle ) ) );
     }
     $jobrow = mysqli_fetch_object( $jobres );
     $rundir = job_dir_from_script( $jobrow ? $jobrow->{ 'jobfile' } : '' )
