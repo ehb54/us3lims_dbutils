@@ -23,7 +23,7 @@ the tools ask (the backup tool and stage2 ask y/n). The blocks call `command cp`
    moves: `systemctl stop us3-listen`, then turn the LIMS cron lines off, from this repo's
    directory: `php uslims_upgrade.php --cron-off --apply`. It puts `#lims-upgrade#` in front of
    each live LIMS line in `/etc/crontab`, `/etc/cron.d` and us3's crontab, backing up each
-   crontab first, and step 9 turns those lines back on. This repo is still on the release the
+   crontab first, and step 10 turns those lines back on. This repo is still on the release the
    host runs. On 4.2.0, whose `uslims_upgrade.php` doesn't have `--cron-off`, put the mark in
    front of each of those lines by hand this once (the us3lims-roles play's printed steps do it
    for `/etc/crontab` with `sed`).
@@ -100,8 +100,28 @@ the tools ask (the backup tool and stage2 ask y/n). The blocks call `command cp`
    Then, in `dbupgrade/`, `php stage1_export_dbinsts.php <dbhost>`, then `php
    stage2_import_dbinsts.php <dbhost>`. Stage2 rebuilds every instance from the release's
    us3.sql, which is what puts each one on the release's schema: tables, columns, enum values
-   and stored procedures.
-8. `php uslims_upgrade.php --check` as root to see what it would do, then `--apply` to make
+   and stored procedures. It also converts every instance to utf8mb4 ("Character set
+   conversion" below).
+8. Convert the shared databases and switch the server's default character set, still with
+   nothing serving. The pages choose no character set, so they connect with the server's
+   default, which on an existing host is latin1: with that default they would read the
+   converted instances' text as latin1 and store what is typed in them garbled. From this repo's
+   directory, `php uslims_charset.php --convert-shared` lists what it would change in gfac,
+   newus3, uslims3_global and us3_notice; `php uslims_charset.php --convert-shared --apply`
+   converts them. Then set the server's default to utf8mb4 with utf8mb4_unicode_ci and restart
+   MariaDB. On a host the us3lims-roles play manages, also set `lims_db_charset_standard: true`
+   for it, so the play keeps the same file:
+
+   ```
+   printf '[mysqld]\ncharacter-set-server = utf8mb4\ncollation-server     = utf8mb4_unicode_ci\n' \
+     > /etc/my.cnf.d/server-charset.cnf
+   systemctl restart mariadb
+   ```
+
+   `uslims_upgrade.php` refuses, before its step 0 and changing nothing, while a database with
+   utf8mb4 as its default is on a server whose default is not utf8mb4, or a converted instance
+   is next to a shared database that is not converted.
+9. `php uslims_upgrade.php --check` as root to see what it would do, then `--apply` to make
    the changes. Its step 9 refuses an instance that lacks anything us3.sql defines, naming
    stage1 and stage2: it adds only this release's own tables and columns in place. Where the
    gfac account lacks CREATE, ALTER or INDEX on gfac (a host built before 4.3.0 has only
@@ -110,17 +130,17 @@ the tools ask (the backup tool and stage2 ask y/n). The blocks call `command cp`
    `--check` again. It reads MariaDB root from `db_config.php`, as uslims_permissions.php's
    other options do, and needs no PAM. With those privileges, `--apply` creates gfac's
    dispatch tables and adds gfac.analysis.HPCAnalysisRequestID itself.
-9. Finish as `--apply` prints at its end: turn the LIMS cron lines back on with
-   `php uslims_upgrade.php --cron-on --apply`. It turns on each line marked `#lims-upgrade#`, the
-   dispatch heartbeat check `--apply` added among them, and lists them. A leftover `gridctl.php`,
-   `gridctl_pro.php` or `gridctl_dev.php` line stays off, and a LIMS line commented out without
-   the mark is listed and left alone, since it may be off on purpose. Until this runs, the lines,
-   such as `cluster_status.php` and the nightly backup, stay off, and a later run of the roles'
-   play leaves them off too. Then start the services as it prints: `systemctl start us3-listen`.
-10. Validate: restart the web server, confirm the host is actually serving again, and test
+10. Finish as `--apply` prints at its end: turn the LIMS cron lines back on with
+    `php uslims_upgrade.php --cron-on --apply`. It turns on each line marked `#lims-upgrade#`, the
+    dispatch heartbeat check `--apply` added among them, and lists them. A leftover `gridctl.php`,
+    `gridctl_pro.php` or `gridctl_dev.php` line stays off, and a LIMS line commented out without
+    the mark is listed and left alone, since it may be off on purpose. Until this runs, the lines,
+    such as `cluster_status.php` and the nightly backup, stay off, and a later run of the roles'
+    play leaves them off too. Then start the services as it prints: `systemctl start us3-listen`.
+11. Validate: restart the web server, confirm the host is actually serving again, and test
     (log in, submit a job, check queue_viewer.php) before considering the host upgraded.
 
-Steps 1-7 happen before `--apply` ever runs, with nothing serving requests in between.
+Steps 1-8 happen before `--apply` ever runs, with nothing serving requests in between.
 That's what makes step 9 of `--apply` (the UTC migration) and every config rewrite in
 between safe: there is no window where new code could write a row, or read a config
 file, before the migration has run. `uslims_upgrade.php` doesn't defend against that
@@ -220,7 +240,11 @@ the new release. Run it the way "Upgrading a host" says, from the same root logi
    `git checkout -B <branch> <commit>`: 4.2.0's `--update-pull` stops at a detached
    checkout. A branch that also carries the new release, such as dbutils' `main` or UltraScan's
    `master`, then pulls the new release again.
-3. Restore the full backup from step 5 of "Upgrading a host", with its tool's own restore
+3. If step 8 of "Upgrading a host" switched the server's default character set, switch it back
+   first, since the backup's databases are latin1: `command rm /etc/my.cnf.d/server-charset.cnf`
+   (with us3lims-roles, set `lims_db_charset_standard: false` for the host instead, so the play
+   removes it), and restart MariaDB if the restore below does not.
+   Restore the full backup from step 5 of "Upgrading a host", with its tool's own restore
    (for `uslims_db_binary_backup.php`: stop MariaDB, replace its data directory with the
    backup, as the script printed, and start it again; it names the backup by its full path,
    so its lines run from any directory). It returns every instance as it
@@ -228,7 +252,7 @@ the new release. Run it the way "Upgrading a host" says, from the same root logi
    people_audit UTC conversion, the stored procedures, the dispatch tables in gfac and each
    instance, gfac.analysis.HPCAnalysisRequestID and gfac.runtime_prediction. Request ids are
    then given out again, so remove the cluster work directory of each job submitted after the
-   backup, such as step 10's test job: a job reusing its id would extract its input over the old
+   backup, such as step 11's test job: a job reusing its id would extract its input over the old
    files and fail. Each is `<db>-<request id as six digits>` (`uslims3_x-000003`) under the old
    listen-config.php's `$work_remote`, or the cluster's `workdir`; those to remove are numbered
    above the restored instance's `SELECT MAX(HPCAnalysisRequestID) FROM HPCAnalysisRequest`.
@@ -279,7 +303,7 @@ the new release. Run it the way "Upgrading a host" says, from the same root logi
    gridctl doesn't have it. Then start the old release's services with `systemctl start us3-listen`
    (`systemctl restart us3-listen` if they were stopped with `services.php stop`, which leaves the
    unit marked active). Start
-   the web server. Test as in step 10 of "Upgrading a host": log in, submit a job, and watch it
+   the web server. Test as in step 11 of "Upgrading a host": log in, submit a job, and watch it
    finish in queue_viewer.php.
 
 ## Various utilities for managing the database
@@ -332,7 +356,7 @@ the new release. Run it the way "Upgrading a host" says, from the same root logi
    - `--remove-retired` removes the inactive cluster entries left over from Airavata or another scheduler that the template does not have, and moves the dead Airavata bridge checkout under `common/class/` into the backup directory (it is left in place when `git status` can't read it or it has local changes). Without the option they are only listed. For a site variable also set in the upgrade block, edit its effective assignment in or after that block. Later roles and site assignments retain their precedence. If a computed definition cannot be edited safely, the check names the problem and continues. Resolve the open input before applying.
    - For a cluster to become selectable, enable its submission entry and instance authorization, then run or wait for `cluster_status.php` and verify a fresh row in `gfac.cluster_status`. `cluster_status.php` probes the clusters `global_config.php` has active, using each entry's `status_script` (the path of gridctl's `status/slurm` on the cluster) and `queue`; an active remote entry without `status_script` is not probed, and step 8 fails it. A host upgraded from 4.2.0 keeps its own `global_config.php`, so add `status_script` by hand to each of its active remote entries; the upgrade does not carry a value over. Step 8 also leaves an `[input]` open (exit 3) for an active entry with no `env_script_lines` key, because submission refuses every job to it; the `[input]` names the `uslims_clusters.php` command that sets it in the run's document root (its `--www`, given as `--wwwpath`): `--set-from-template env_script_lines` when the template's entry of that name has a value without a `TODO`, else `--set 'env_script_lines=<setup lines>'`, and `--set env_script_lines=` for a cluster that needs none. `~us3/lims/bin/cluster_config.php` is no longer read: step 3 moves it into the run's backup directory as `lims-bin-cluster_config.php` (left in place while the installed `cluster_status.php` still reads it), and its `status` lines show where gridctl's `status/slurm` is on each cluster, for `status_script`.
     The upgrade does not edit a cluster entry's `env_script_lines`, except that `--convert-http` writes the template's value into an entry it converts that has none (or only a `TODO`): a converted entry keeps its own `login`, `account` (also one its `sbatch_directives` charge, with `#SBATCH -A` or `--account=`, as a list or a single string; that one replaces an `account` that is only a `TODO`), `workdir` and `env_script_lines`. A fresh install gets the MPICH launcher settings (`HYDRA_RMK=slurm`, `HYDRA_LAUNCHER=slurm`, which launch ranks through Slurm inside the job's allocation) from the `us3iab-node0` and `us3iab-node1` entries in `global_config.php.template`. A host upgraded from 4.2.0 keeps its own `env_script_lines`; on a host that uses MPICH, copy those lines from the template into its entry by hand. The roles write them when they set up an MPICH host.
-   - moves an existing host to the Slurm submission contract; run as root at step 8 of "Upgrading a host" above, once the jobs are finished, every repo has moved and stage2 has rebuilt the instances
+   - moves an existing host to the Slurm submission contract; run as root at step 9 of "Upgrading a host" above, once the jobs are finished, every repo has moved, stage2 has rebuilt the instances and step 8 has converted the shared databases and switched the server's default character set
    - host configuration only: the stack code and the database schema are upgraded separately, and the code must be in place first
      0. checks that every stack checkout (us3_sql included) is at 4.3.0 or newer, read from each repository's VERSION, and refuses to go further while one is older (each instance docroot is its own dbinst clone, so each is checked on its own)
      1. refuses to run unless the host is idle: none of listen, manage-us3-pipe, submitctl, dispatchone or esign running (however they were started, not only via the us3-listen unit), no jobmonitor and no unfinished gfac.analysis row, no unsettled dispatch request, no cleanup claim, an empty local Slurm queue, no node allocated, no other client on MariaDB, nobody else logged in, and the LIMS cron entries commented out (`--cron-off --apply` does that); every failing check is reported before it stops. A login that has to stay, such as a console autologin or a monitor, is listed as a note instead when ```--allow-login user[,user]``` (or ```LIMS_ALLOW_LOGINS``` in the environment, comma-separated) names its user; any other login still fails the check. It also fails a host without the us3-listen unit, or one whose unit doesn't run as us3: every LIMS host runs gridctl through that unit
@@ -347,7 +371,7 @@ the new release. Run it the way "Upgrading a host" says, from the same root logi
      10. runs dbinst's read-only installation check (tools/check_installation.php) and reports what needs the operator
    - ```--site-admin-email address``` sets who receives the site's submission-failure and outage notices. Without it the address comes from listen-config.php's ```$admin_email```, except on a host built from the roles' main branch, whose listen-config.php still has their former default (us3-admin@biophysics.uleth.ca): that is reported as input to supply, and the given address replaces it in listen-config.php too. The idle check treats a host that global_config.php records as shared as shared, without ```--single-tenant no```
    - ```--runtime-advisory dir|off``` turns the runtime advisory pilot on or off in step 3. With a directory it checks each runtime_advisory_<family>.json there (2DSA, GA, PCSA) with common's own loader, installs it to ~us3/lims/etc as 0640, owned by us3 and the web account's primary group, when the installed file differs, and sets ```$global_runtime_advisory_enabled = true```. Nothing is installed and the switch is left alone while any artifact fails, or while gfac.runtime_prediction is missing and the gfac account can't create it (the FAIL names `php uslims_permissions.php --gfac-grants --gfac-grants-fix`, which grants the gfac account CREATE). ```off``` sets it false and leaves the files. Step 5 creates the table when the gfac account can; while the advisory is on, a table it can't create or complete is a FAIL
-   - ```--cron-off``` and ```--cron-on``` change only the LIMS cron lines, in us3's crontab, `/etc/crontab` and `/etc/cron.d`, and stop: no other step runs. `--cron-off` puts `#lims-upgrade#` in front of each live line that runs a LIMS program (the lines step 1 needs off: gridctl*, `cluster_status.php`, `update_notice.php`, `listen.php`, `jobmonitor.php`, `dispatch_heartbeat_check.php`, `uslims_daily_backup.php`, `uslims_daily_rsync.php`, `save-jobstats.sh`, run directly or by php, sh or bash, through `cd dir;`, `exec`, `command`, `cronic`, `nice`, `timeout`, `env`, `flock`, `sudo`, `su` or `runuser`). A line that only names one, such as an inventory job's `test -f`, or checks its syntax (`php -l`), runs on through the upgrade, and step 1 doesn't count it either; `--cron-on` takes the mark off again, except from a retired `gridctl.php`, `gridctl_pro.php` or `gridctl_dev.php` line, and lists a LIMS line commented out without the mark, which it leaves alone. Without ```--apply``` each lists what it would change; with it, each crontab it changes is backed up first, like any other file this script changes. Steps 1 and 9 of "Upgrading a host" use them, so nobody edits a crontab by hand
+   - ```--cron-off``` and ```--cron-on``` change only the LIMS cron lines, in us3's crontab, `/etc/crontab` and `/etc/cron.d`, and stop: no other step runs. `--cron-off` puts `#lims-upgrade#` in front of each live line that runs a LIMS program (the lines step 1 needs off: gridctl*, `cluster_status.php`, `update_notice.php`, `listen.php`, `jobmonitor.php`, `dispatch_heartbeat_check.php`, `uslims_daily_backup.php`, `uslims_daily_rsync.php`, `save-jobstats.sh`, run directly or by php, sh or bash, through `cd dir;`, `exec`, `command`, `cronic`, `nice`, `timeout`, `env`, `flock`, `sudo`, `su` or `runuser`). A line that only names one, such as an inventory job's `test -f`, or checks its syntax (`php -l`), runs on through the upgrade, and step 1 doesn't count it either; `--cron-on` takes the mark off again, except from a retired `gridctl.php`, `gridctl_pro.php` or `gridctl_dev.php` line, and lists a LIMS line commented out without the mark, which it leaves alone. Without ```--apply``` each lists what it would change; with it, each crontab it changes is backed up first, like any other file this script changes. Steps 1 and 10 of "Upgrading a host" use them, so nobody edits a crontab by hand
    - ```--quiet``` leaves out the [ok] lines and the informational [note] lines (a note that asks for action still prints) and gives each step that has anything else to show a one-line label instead of its banner; the end says how many notes were left out, and an --apply's report file still has every line
    - dry run by default; ```php uslims_upgrade.php --apply``` makes the changes, backing up each file first; safe to rerun. See "Upgrading a host" above for the actual procedure this fits into, and "Backing out a failed upgrade" for the way back
  - uslims_git_info.php
@@ -379,15 +403,44 @@ the new release. Run it the way "Upgrading a host" says, from the same root logi
    - optionally sends email report with statistics
  - uslims_daily_rsync.php
    - runs rsync of daily backups   
+### Character set conversion (uslims_charset.php)
+ - use : move a host's databases to the standard character set, utf8mb4 with utf8mb4_unicode_ci (JSON columns stay utf8mb4_bin)
+ - older hosts store text as latin1. The web pages send UTF-8 over a latin1 connection, so a name such as Jürgen typed in a page is stored as UTF-8 bytes in a latin1 column and reads as JÃ¼rgen once converted plainly; text from the desktop is real latin1. The conversion keeps the second kind and repairs the first
+ - ```php uslims_charset.php --report```
+   - read-only: the engines, character sets and collations in use, per database and for the whole server
+ - ```php uslims_charset.php --check [--db dbname]```
+   - read-only, per dbinstance (all of them without --db): for each latin1 column with text outside ASCII, how many rows are real latin1 and how many hold UTF-8, with samples of how the UTF-8 rows read now and once repaired, and samples of the rows converted as latin1 (real latin1 reads correctly there; UTF-8 that was cut short or damaged does not); the columns with UTF-8 are the ones the conversion repairs
+   - also lists utf8mb4 columns holding UTF-8 that was read as latin1 and copied there (for example people_audit rows written by triggers); these are a record of what was stored at the time and are left as they are
+   - also lists unique keys whose values would be equal under utf8mb4_unicode_ci (jurgen and jürgen, for example), both as the load first writes them and as the repair leaves them, comparing only the prefix of a prefix key; exits 1 when there are any. The keys checked are the dbinstance's own; a key that only the new us3.sql adds is not checked. Change one value of each pair by hand before the export: the export refuses to start while any remain
+   - real latin1 text that happens to form valid UTF-8 cannot be told apart from it; check the samples, and pass ```--keep-text dbname.table.column``` to leave a column as stored (the export takes the same option)
+ - ```php uslims_charset.php --convert-shared [--db dbname] [--apply]```
+   - converts gfac, newus3, uslims3_global and us3_notice in place: runs the same checks first, then changes the database and table defaults and each text column (keeping its type, default and comment; JSON columns are left as utf8mb4_bin), then repairs the UTF-8 stored in latin1, keeping each ON UPDATE timestamp. A collision in any of them stops it before any change
+   - a dry run unless --apply: lists what it would do and changes nothing. Take a backup first
+   - if it stops partway, run it again: the columns converted but not yet repaired are kept in a table us3_charset_repair_pending in that database, repaired by the next run, and the table is removed once it is empty
+ - where it runs
+   - run the exports with the site offline: the web server stopped and the gridctl services and LIMS cron lines off, as in the first step of "Upgrading a host". The export already refuses a host with unfinished jobs, and a change made after the checks would show up as a table that differs at the import
+   - the dbinstances are converted by their dump and reload, in dbupgrade (stage1, stage2; also the way for a host converting without moving) and in dbmigrate (stage2, stage3): see those sections. The shared databases are converted in place with --convert-shared, on the host that keeps them
+   - in an upgrade, step 8 of "Upgrading a host" runs --convert-shared and then switches the server's own default character set to utf8mb4 (us3lims-roles: `lims_db_charset_standard: true`), only after stage2 has converted the dbinstances; `uslims_upgrade.php` refuses until both are done
+
 ### dbmigrate
  - use : move dbinstances from one server to another
  - on the server to export
+   - run the stages with this release's dbutils: an older release's stage2 writes no repair list, and stage3 refuses its package. On a host still on an older release, clone this release into a directory of its own, leaving the host's dbutils as it is, and run the stages from its `dbmigrate/`:
+
+     ```
+     git clone -b <release branch> https://github.com/ehb54/us3lims_dbutils.git ~us3/lims/database/utils-export
+     command cp ~us3/lims/database/utils/db_config.php ~us3/lims/database/utils-export/
+     ```
+
+     then create `dbmigrate/my.cnf` there as stage1 asks
    - ```php stage0_metadata_dbhosts.php```
      - lists the dbname, dbhost & limshost in the database where status==completed 
    - ```php stage1_export_metadata.php dbhost```
      - extracts metadata, then you can edit, for example to manually remove dbinstance or adjust metadata
      - optionally extracts named databases (see --help for usage details)
    - ```php stage2_export_databases.php dbhost```
+     - first runs the character set checks on every database ("Character set conversion" above) and stops, writing nothing, if a unique key would collide
+     - dumps the data as utf8mb4, and puts in the package each database's repair list and a fingerprint of each table's content as the import should find it
      - extracts databases, each instance's config (its overlay for a migrated instance, found as "Instance discovery during upgrades" describes; kept for reference, stage3 writes the new config) and packages with metadata in a tar file
      - optionally renames databases (see --help for usage details)
    - copy the ```export-full-dbhost.tar``` file to the server to import
@@ -395,6 +448,9 @@ the new release. Run it the way "Upgrading a host" says, from the same root logi
  - on the server to import 
    - ```php -d mysqli.allow_local_infile=On stage3_import_databases.php export_dbhost this_dbhost ipaddress_of_this_dbhost```
      - the -d mysqli is needed for importing metadata from the xml
+     - refuses, before creating anything, a package without each database's repair list (one an older release's dbutils exported: export it again as above), or with a text value that would no longer fit its column in the new us3.sql once loaded as utf8mb4 (a long TEXT value grows, and UTF-8 stored in latin1 doubles until it is repaired; the load would cut it short without an error)
+     - creates each database as utf8mb4_unicode_ci, loads us3.sql and the data as utf8mb4, repairs the listed columns, then loads the routines (us3_procedures.sql); then compares every table's content with the fingerprints from the export and lists the tables that differ (exit 1). Stage3 drops nothing: the exporting host keeps each database as it was, so the way back from a table that differs is to drop the new database here and import again
+     - a FLOAT or DOUBLE value is compared as the server writes it as text, which can differ between MariaDB releases, so a moved table with such columns may be listed as differing when its values are the same
    - ```php uslims_people.php --update```
      - to set the newus3.people and pws in the newly created databases
    - ```php uslims_permissions.php --grant-integrity dbname --grant-integrity-fix```
@@ -409,8 +465,10 @@ the new release. Run it the way "Upgrading a host" says, from the same root logi
   - use: upgrade existing dbinstances on a server to the latest us3_sql sql & procedures 
   - stage1_export_dbinsts.php
     - exports all dbinstances and record counts
+    - first runs the character set checks on every dbinstance ("Character set conversion" above) and stops, writing nothing, if a unique key would collide; dumps the data as utf8mb4 and puts each dbinstance's repair list and table fingerprints in the package
   - stage2_import_dbinsts.php
     - drops dbinstance databases, creates new from latest us3_sql, imports stage1 exported data, compares record counts
+    - the character set conversion: refuses, before the drop, a package without each dbinstance's repair list or with a text value that would no longer fit its new column once loaded as utf8mb4; creates each database as utf8mb4_unicode_ci and loads us3.sql and the data as utf8mb4; after the data, and before the routines (us3_procedures.sql), repairs the UTF-8 stored in latin1 in the listed columns (only rows outside ASCII that are valid UTF-8, keeping each ON UPDATE timestamp); then compares every table's content with the export's fingerprints and lists the tables that differ next to the record counts (exit 1). Each database was dropped before its load, so the way back from a table that differs is the full backup taken in step 5 of "Upgrading a host" (`uslims_db_binary_backup.php`), restored as step 3 of "Backing out a failed upgrade" says
     - before the drop, checks every dump's tables (empty ones included) and columns against the latest us3_sql schema and stops, dropping nothing, if any is missing (stage3_import_databases.php does the same before creating any dbinstance)
     - before the drop, applies every dbinstance's grants (defined once in instance_grants.php) and stops, dropping nothing, if one fails (stage3_import_databases.php does the same before creating any dbinstance); grants go to localhost and '%' only, never to the server's host name, which MariaDB ignores under skip-name-resolve
     - the dispatch tables (dispatch_request, dispatch_attempt, dispatch_event) are defined once in us3_sql's us3_dispatch.sql, which us3.sql loads and uslims_upgrade.php applies in place, and dbmigrate exports them even when its schema rev predates them
