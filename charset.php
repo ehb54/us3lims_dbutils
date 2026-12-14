@@ -48,10 +48,25 @@ function charset_with_session( $conn, callable $fn ) {
     try {
         return [ $fn(), '' ];
     } finally {
-        mysqli_query( $conn, "SET SESSION sql_mode = '" . mysqli_real_escape_string( $conn, $old[ 0 ] )
-                             . "', time_zone = '" . mysqli_real_escape_string( $conn, $old[ 1 ] ) . "'" );
+        charset_bound_query( $conn, "SET SESSION sql_mode = ?, time_zone = ?", [ $old[ 0 ], $old[ 1 ] ] );
         mysqli_set_charset( $conn, $old_charset );
     }
+}
+
+## A statement with its values bound: a query's result, true for any other statement, false on an error ($error).
+function charset_bound_query( $conn, $sql, array $values, &$error = null ) {
+    $error = '';
+    $stmt  = mysqli_prepare( $conn, $sql );
+    if ( !$stmt ) {
+        $error = mysqli_error( $conn );
+        return false;
+    }
+    if ( !mysqli_stmt_bind_param( $stmt, str_repeat( 's', count( $values ) ), ...$values ) || !mysqli_stmt_execute( $stmt ) ) {
+        $error = mysqli_stmt_error( $stmt );
+        return false;
+    }
+    $res = mysqli_stmt_get_result( $stmt );
+    return $res ?: true;
 }
 
 function charset_rows( $conn, $sql ) {
@@ -442,9 +457,10 @@ function charset_convert_shared( $conn, $db, $apply, array $keep = [] ) {
     $schema = $res ? mysqli_fetch_row( $res ) : null;
     ## Columns an earlier run converted but did not repair: still listed, so they are repaired now
     $pending = $resume = [];
-    $pres = schema_query( $conn, "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = '" . charset_pending_table() . "'", $db );
+    $pending_sql = "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?";
+    $pres = charset_bound_query( $conn, $pending_sql, [ $db, charset_pending_table() ] );
     if ( $pres && (int) mysqli_fetch_row( $pres )[ 0 ] > 0 ) {
-        $pend = mysqli_query( $conn, "SELECT tc FROM " . charset_ident( $db ) . "." . charset_ident( charset_pending_table() ) );
+        $pend = mysqli_query( $conn, "SELECT tc FROM " . charset_ident( $db ) . "." . charset_ident( charset_pending_table() ) ); // NOSONAR $db is checked by sql_identifier_or_die() and quoted by charset_ident()
         if ( !$pend ) {
             return [ [], [ "$db: " . mysqli_error( $conn ) ], $text ];
         }
@@ -501,14 +517,14 @@ function charset_convert_shared( $conn, $db, $apply, array $keep = [] ) {
             return $rp;
         }
         foreach ( $tcs as $tc ) {
-            if ( !mysqli_query( $conn, "DELETE FROM $ptable WHERE tc = '" . mysqli_real_escape_string( $conn, $tc ) . "'" ) ) {
-                return [ "$db.$tc: " . mysqli_error( $conn ) ];
+            if ( !charset_bound_query( $conn, "DELETE FROM $ptable WHERE tc = ?", [ $tc ], $error ) ) { // NOSONAR $ptable is checked and quoted; the value is bound
+                return [ "$db.$tc: $error" ];
             }
         }
         return [];
     };
     if ( $resume || array_filter( $alters, function ( $a ) { return !empty( $a[ 2 ] ); } ) ) {
-        if ( !mysqli_query( $conn, "CREATE TABLE IF NOT EXISTS $ptable ( tc VARCHAR(200) NOT NULL PRIMARY KEY )"
+        if ( !mysqli_query( $conn, "CREATE TABLE IF NOT EXISTS $ptable ( tc VARCHAR(200) NOT NULL PRIMARY KEY )" // NOSONAR $ptable is checked and quoted
                                  . " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=$target" ) ) {
             return [ $actions, [ "$db: " . mysqli_error( $conn ) ], $text ];
         }
@@ -519,8 +535,8 @@ function charset_convert_shared( $conn, $db, $apply, array $keep = [] ) {
     ## Each table's columns are listed before its ALTER and taken off only once repaired, so a rerun finishes them
     foreach ( $alters as $a ) {
         foreach ( isset( $a[ 2 ] ) ? $a[ 2 ] : [] as $tc ) {
-            if ( !mysqli_query( $conn, "INSERT IGNORE INTO $ptable VALUES ( '" . mysqli_real_escape_string( $conn, $tc ) . "' )" ) ) {
-                return [ $actions, [ "$db.$tc: " . mysqli_error( $conn ) ], $text ];
+            if ( !charset_bound_query( $conn, "INSERT IGNORE INTO $ptable VALUES ( ? )", [ $tc ], $error ) ) { // NOSONAR $ptable is checked and quoted; the value is bound
+                return [ $actions, [ "$db.$tc: $error" ], $text ];
             }
         }
         if ( !mysqli_query( $conn, $a[ 1 ] ) ) {
@@ -530,10 +546,10 @@ function charset_convert_shared( $conn, $db, $apply, array $keep = [] ) {
             return [ $actions, $rp, $text ];
         }
     }
-    $left = schema_query( $conn, "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = '" . charset_pending_table() . "'", $db );
+    $left = charset_bound_query( $conn, $pending_sql, [ $db, charset_pending_table() ] );
     if ( $left && (int) mysqli_fetch_row( $left )[ 0 ] > 0 ) {
-        $n = mysqli_query( $conn, "SELECT COUNT(*) FROM $ptable" );
-        if ( $n && (int) mysqli_fetch_row( $n )[ 0 ] === 0 && !mysqli_query( $conn, "DROP TABLE $ptable" ) ) {
+        $n = mysqli_query( $conn, "SELECT COUNT(*) FROM $ptable" ); // NOSONAR $ptable is checked and quoted
+        if ( $n && (int) mysqli_fetch_row( $n )[ 0 ] === 0 && !mysqli_query( $conn, "DROP TABLE $ptable" ) ) { // NOSONAR $ptable is checked and quoted
             return [ $actions, [ "$db: " . mysqli_error( $conn ) ], $text ];
         }
     }
