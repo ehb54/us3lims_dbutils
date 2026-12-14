@@ -334,7 +334,7 @@ if ( get_yn_answer( "create dbinstances?" ) ) {
             $charset_failures[ $db ] = $charset_problems;
         }
 
-        ## The routines after the repair and the content check
+        ## The routines and their triggers after the repair, which the GMP evidence triggers would refuse
         $c = "cd $limsdbpath && mysql --defaults-file=$cwd/my.cnf -u root $db < us3_procedures.sql";
         echo "running: $c\n";
         $res = run_cmd( $c );

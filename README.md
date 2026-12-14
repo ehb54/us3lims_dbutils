@@ -396,7 +396,7 @@ the new release. Run it the way "Upgrading a host" says, from the same root logi
    - read-only: the engines, character sets and collations in use, per database and for the whole server
  - ```php uslims_charset.php --check [--db dbname]```
    - read-only, per dbinstance (all of them without --db): for each latin1 column with text outside ASCII, how many rows are real latin1 and how many hold UTF-8, with samples of how they read now and once repaired; the columns with UTF-8 are the ones the conversion repairs
-   - also lists utf8mb4 columns holding UTF-8 that was read as latin1 and copied there (for example people_audit rows written by triggers); these are a record of what was stored at the time and are left as they are
+   - also lists utf8mb4 columns holding UTF-8 that was read as latin1 and copied there (for example people_audit rows written by the triggers); these are a record of what was stored at the time and are left as they are
    - also lists unique keys whose values would be equal under utf8mb4_unicode_ci (jurgen and jürgen, for example), both as the load first writes them and as the repair leaves them, comparing only the prefix of a prefix key; exits 1 when there are any. The keys checked are the dbinstance's own; a key that only the new us3.sql adds is not checked. Change one value of each pair by hand before the export: the export refuses to start while any remain
    - real latin1 text that happens to form valid UTF-8 cannot be told apart from it; check the samples, and pass ```--keep-text dbname.table.column``` to leave a column as stored (the export takes the same option)
  - ```php uslims_charset.php --convert-shared [--db dbname] [--apply]```
@@ -427,7 +427,7 @@ the new release. Run it the way "Upgrading a host" says, from the same root logi
    - ```php -d mysqli.allow_local_infile=On stage3_import_databases.php export_dbhost this_dbhost ipaddress_of_this_dbhost```
      - the -d mysqli is needed for importing metadata from the xml
      - refuses, before creating anything, a package without each database's repair list (one exported before this release), or with a text value that would no longer fit its column in the new us3.sql once loaded as utf8mb4 (a long TEXT value grows, and UTF-8 stored in latin1 doubles until it is repaired; the load would cut it short without an error)
-     - creates each database as utf8mb4_unicode_ci, loads us3.sql and the data as utf8mb4, repairs the listed columns, then loads the routines (us3_procedures.sql), the counter reset and the row-version triggers; then compares every table's content with the fingerprints from the export and lists the tables that differ (exit 1)
+     - creates each database as utf8mb4_unicode_ci, loads us3.sql and the data as utf8mb4, repairs the listed columns, then loads the routines (us3_procedures.sql, whose GMP evidence triggers would refuse the repair of a signed record), the counter reset and the row-version triggers; then compares every table's content with the fingerprints from the export and lists the tables that differ (exit 1)
      - a FLOAT or DOUBLE value is compared as the server writes it as text, which can differ between MariaDB releases, so a moved table with such columns may be listed as differing when its values are the same
    - ```php uslims_people.php --update```
      - to set the newus3.people and pws in the newly created databases
