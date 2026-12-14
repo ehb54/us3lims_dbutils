@@ -55,16 +55,16 @@ The move to utf8mb4 (`charset.php`, `uslims_charset.php`, dbupgrade stage1 and s
 - the report lists each database's default, engines, character sets and collations;
 - the check finds the columns holding UTF-8 (the long value too), leaves real latin1 out of the repair, reports the copied audit text, and finds the colliding names; `--check` exits 1 on them, and `--keep-text` keeps a column;
 - the export stops on the collision before anything is written;
-- after a utf8mb4 dump and a load into an instance built from `US3_SQL_DIR`, the repair restores the UTF-8 text (signed GMP e-signature records too), leaves real latin1 and the audit text as they were, keeps the ON UPDATE timestamps, adds no audit row, and the content matches the export's fingerprints; the routines then load;
+- after a utf8mb4 dump and a load into an instance built from `US3_SQL_DIR`, the repair restores the UTF-8 text (signed GMP e-signature records too), leaves real latin1 and the audit text as they were, keeps the ON UPDATE timestamps, adds no audit row, and the content matches the export's fingerprints; the routines and the row-version steps then load and complete;
 - the import preflight refuses a TEXT value that would no longer fit once loaded as utf8mb4, and passes values that fit;
 - the fingerprint digest is an exact integer, the same for an InnoDB table and a MyISAM copy filled in reverse order;
 - the collision check finds values equal only as loaded (before the repair) and values equal in a prefix key;
 - a changed row and a missing row are reported per table; a package without the repair list is refused;
-- the stages run the checks before writing anything and the repair after the utf8mb4 load and before the routines;
+- the stages run the checks before writing anything and the repair after the utf8mb4 load and before the triggers;
 - `--convert-shared` leaves every table converted before a failed ALTER repaired;
 - `--convert-shared` is a dry run by default, stops on a collision before any change, converts the text columns keeping type, default, comment and ON UPDATE timestamps, leaves a JSON column as utf8mb4_bin, repairs the UTF-8, and changes nothing on a second run.
 
-It needs `US3_SQL_DIR` (us3_sql with the standard) and `US3_SQL_BASE_DIR` (us3_sql before it), which tests/run.sh mounts.
+It needs `US3_SQL_DIR` and `US3_SQL_BASE_DIR`, as row_versions_test.php does.
 
 ## upgrade_log_test.sh
 
