@@ -18,8 +18,9 @@ $wwwpath = "/srv/www/htdocs";
 
 $self = __FILE__;
 
-require_once "utility.php";
+require_once __DIR__ . "/utility.php";
 require_once __DIR__ . "/migrations.php";
+require_once __DIR__ . "/charset.php";
 
 ## Report failed connections and queries as values, not exceptions (PHP 8.1+)
 mysqli_report( MYSQLI_REPORT_OFF );
@@ -79,9 +80,13 @@ gives the whole procedure, in this order:
        root from a login shell ("sudo -i"), "php uslims_git_info.php --update-pull all
        --update-pull-build".
     7. Run dbupgrade's stage1_export_dbinsts.php and stage2_import_dbinsts.php: stage2 puts
-       every instance on the release's schema (us3.sql), which step 9 checks.
-    8. Run this as root. Step 0 refuses while any checkout is older.
-    9. Finish as printed at the end, then validate.
+       every instance on the release's schema (us3.sql), which step 9 checks, and converts
+       it to utf8mb4.
+    8. Convert the shared databases ("php uslims_charset.php --convert-shared", then with
+       --apply), set the server's default character set to utf8mb4 with utf8mb4_unicode_ci,
+       and restart MariaDB. Before step 0 this refuses until both are done.
+    9. Run this as root. Step 0 refuses while any checkout is older.
+   10. Finish as printed at the end, then validate.
 
 Stop and start the services through the us3-listen unit: run by hand, services.php leaves the
 unit marked active, so a later "systemctl start us3-listen" does nothing. Once the new code is
@@ -2309,6 +2314,27 @@ foreach ( $inventory[ 'errors' ] as $error ) {
 }
 if ( $inventory[ 'errors' ] ) {
     error_exit( 'instance inventory is incomplete; nothing was changed' );
+}
+
+## The pages serve converted databases only once the shared ones are converted and the server's default is utf8mb4.
+$cs_login = config_vars( __DIR__ . '/db_config.php' );
+$cs_link  = @mysqli_connect( $cs_login[ 'dbhost' ] ?? 'localhost', $cs_login[ 'user' ] ?? '', $cs_login[ 'passwd' ] ?? '' );
+try {
+    $cs_problems = $cs_link ? charset_serving_problems( $cs_link, $inventory[ 'databases' ] ) : [ "cannot connect with db_config.php: " . mysqli_connect_error() ];
+} catch ( RuntimeException $e ) {
+    $cs_problems = [ $e->getMessage() ];
+}
+if ( $cs_link ) {
+    mysqli_close( $cs_link );
+}
+foreach ( $cs_problems as $problem ) {
+    report( 'FAIL', $problem );
+}
+if ( $cs_problems && !$status_mode ) {
+    error_exit( "do step 8 of README.md's \"Upgrading a host\" first: php uslims_charset.php --convert-shared, then with --apply;"
+                . " then set the server's default to utf8mb4 with utf8mb4_unicode_ci (us3lims-roles: lims_db_charset_standard: true;"
+                . " by hand, character-set-server = utf8mb4 and collation-server = utf8mb4_unicode_ci in a [mysqld] drop-in)"
+                . " and restart MariaDB. Nothing was changed" );
 }
 $stack = upgrade_stack_checkouts( $gridctl_dir, __DIR__, $wwwpath, $us3_home,
                                   $inventory[ 'dirs' ], $inventory[ 'host_dirs' ] );

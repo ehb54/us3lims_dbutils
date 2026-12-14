@@ -176,4 +176,33 @@ rm -rf $ETC/uslims_upgrade-backup-*
 php $UP --apply --web-user us3 > /var/tmp/apply2.out 2>&1
 [ -z "$(ls -d $ETC/uslims_upgrade-backup-* 2>/dev/null)" ] && ok "a refused --apply creates nothing" || bad "a refused --apply creates nothing"
 
+# A converted database while the server's default is still latin1: --check and --apply refuse, naming the README step.
+M="mysql --no-defaults --socket=$dbdir/server.sock -uroot"
+$M -e "ALTER DATABASE uslims3_T CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
+rm -rf $ETC/uslims_upgrade-backup-*
+php $UP --check --web-user us3 > /var/tmp/cs-check.out 2>&1
+rc=$?
+[ $rc != 0 ] && grep -q "server's default character set is latin1, but uslims3_T has utf8mb4" /var/tmp/cs-check.out \
+    && grep -q 'step 8 of README.md' /var/tmp/cs-check.out && ! grep -q 'us3_sql is 4.3.0' /var/tmp/cs-check.out \
+    && ok "--check refuses a converted instance on a latin1 server, naming the step" || { bad "--check on a latin1 server (exit $rc)"; cat /var/tmp/cs-check.out; }
+php $UP --apply --web-user us3 > /var/tmp/cs-apply.out 2>&1
+rc=$?
+[ $rc != 0 ] && grep -q 'step 8 of README.md' /var/tmp/cs-apply.out && [ -z "$(ls -d $ETC/uslims_upgrade-backup-* 2>/dev/null)" ] \
+    && ok "--apply refuses it too, creating nothing" || { bad "--apply on a latin1 server (exit $rc)"; cat /var/tmp/cs-apply.out; }
+# A converted shared database counts too
+$M -e "ALTER DATABASE uslims3_T CHARACTER SET latin1 COLLATE latin1_swedish_ci; CREATE DATABASE newus3 CHARACTER SET utf8mb4"
+php $UP --check --web-user us3 > /var/tmp/cs-check2.out 2>&1
+grep -q "but newus3 has utf8mb4" /var/tmp/cs-check2.out && ok "--check refuses a converted shared database on a latin1 server" || { bad "a converted shared database"; cat /var/tmp/cs-check2.out; }
+# With the server's default switched, an instance converted while a shared database is not is still refused
+$M -e "SET GLOBAL character_set_server = utf8mb4, collation_server = utf8mb4_unicode_ci; ALTER DATABASE uslims3_T CHARACTER SET utf8mb4; ALTER DATABASE newus3 CHARACTER SET latin1"
+php $UP --check --web-user us3 > /var/tmp/cs-check3.out 2>&1
+grep -q "uslims3_T is converted to utf8mb4, but newus3 is not" /var/tmp/cs-check3.out && grep -q 'convert-shared' /var/tmp/cs-check3.out \
+    && ok "--check refuses an unconverted shared database next to a converted instance" || { bad "an unconverted shared database"; cat /var/tmp/cs-check3.out; }
+# Both converted and the server's default switched: the check passes on to step 0
+$M -e "ALTER DATABASE newus3 CHARACTER SET utf8mb4"
+php $UP --check --web-user us3 > /var/tmp/cs-check4.out 2>&1
+! grep -q 'step 8 of README.md' /var/tmp/cs-check4.out && grep -q "us3_sql is 4.3.0 ($SQL_COMMIT)" /var/tmp/cs-check4.out \
+    && ok "--check passes once the server's default is utf8mb4" || { bad "--check with the server's default switched"; cat /var/tmp/cs-check4.out; }
+$M -e "DROP DATABASE newus3; ALTER DATABASE uslims3_T CHARACTER SET latin1 COLLATE latin1_swedish_ci; SET GLOBAL character_set_server = latin1, collation_server = latin1_swedish_ci"
+
 exit $fail
