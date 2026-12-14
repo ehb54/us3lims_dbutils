@@ -411,6 +411,14 @@ the new release. Run it the way "Upgrading a host" says, from the same root logi
 ### dbmigrate
  - use : move dbinstances from one server to another
  - on the server to export
+   - run the stages with this release's dbutils: an older release's stage2 writes no repair list, and stage3 refuses its package. On a host still on an older release, clone this release into a directory of its own, leaving the host's dbutils as it is, and run the stages from its `dbmigrate/`:
+
+     ```
+     git clone -b <release branch> https://github.com/ehb54/us3lims_dbutils.git ~us3/lims/database/utils-export
+     command cp ~us3/lims/database/utils/db_config.php ~us3/lims/database/utils-export/
+     ```
+
+     then create `dbmigrate/my.cnf` there as stage1 asks
    - ```php stage0_metadata_dbhosts.php```
      - lists the dbname, dbhost & limshost in the database where status==completed 
    - ```php stage1_export_metadata.php dbhost```
@@ -426,7 +434,7 @@ the new release. Run it the way "Upgrading a host" says, from the same root logi
  - on the server to import 
    - ```php -d mysqli.allow_local_infile=On stage3_import_databases.php export_dbhost this_dbhost ipaddress_of_this_dbhost```
      - the -d mysqli is needed for importing metadata from the xml
-     - refuses, before creating anything, a package without each database's repair list (one exported before this release), or with a text value that would no longer fit its column in the new us3.sql once loaded as utf8mb4 (a long TEXT value grows, and UTF-8 stored in latin1 doubles until it is repaired; the load would cut it short without an error)
+     - refuses, before creating anything, a package without each database's repair list (one an older release's dbutils exported: export it again as above), or with a text value that would no longer fit its column in the new us3.sql once loaded as utf8mb4 (a long TEXT value grows, and UTF-8 stored in latin1 doubles until it is repaired; the load would cut it short without an error)
      - creates each database as utf8mb4_unicode_ci, loads us3.sql and the data as utf8mb4, repairs the listed columns, then loads the routines (us3_procedures.sql, whose GMP evidence triggers would refuse the repair of a signed record), the counter reset and the row-version triggers; then compares every table's content with the fingerprints from the export and lists the tables that differ (exit 1)
      - a FLOAT or DOUBLE value is compared as the server writes it as text, which can differ between MariaDB releases, so a moved table with such columns may be listed as differing when its values are the same
    - ```php uslims_people.php --update```
