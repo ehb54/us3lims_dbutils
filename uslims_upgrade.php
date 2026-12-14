@@ -241,9 +241,13 @@ Options
                                Only for a network you already trust: --yes does not imply it.
 --convert-http               : convert the national HPC entries (submittype 'http', left over
                                from Airavata, active or not) to the SSH shape in
-                               global_config.php.template. Conversion leaves the entry inactive: only
-                               the cluster can say what its env_script_lines are, so set them, and
-                               'active', in global_config.php by hand.
+                               global_config.php.template. An entry keeps its own login, account
+                               (also one its sbatch_directives charge, which then replaces an
+                               account that is only a TODO), workdir and env_script_lines; the
+                               template's fill in those it lacks (or has only a TODO for), and the
+                               cluster's partition and limits come from the template. Conversion
+                               leaves the entry inactive: check its values, then turn it on with
+                               uslims_clusters.php (--activate name).
 --remove-retired             : remove the inactive cluster entries that are left over from Airavata or
                                another scheduler, and have
                                no entry in global_config.php.template, and move the Airavata bridge
@@ -251,7 +255,10 @@ Options
                                only listed.
 --www path                   : web root (default $wwwpath)
 --web-user name              : account the web code runs as (default: the PHP-FPM pool user, else apache, else www-data)
---local-cluster name         : cluster used for GUI requests naming 'localhost'; sets or changes it
+--default-local-cluster name : \$default_local_cluster, the cluster a request naming 'localhost' (UltraScan's
+                               desktop) goes to; sets or changes it. Every entry with 'localhost' => true
+                               stays local either way. Without it, step 3 takes the only local entry, or with
+                               several the one global_config.php.template names. --local-cluster: the old name
 --site-admin-email address   : who receives the site's submission-failure and outage notices
                                (\$global_site_admin_email); sets or changes it. Needed when listen-config.php
                                still has the roles' former default address, which it then also replaces there.
@@ -386,10 +393,11 @@ while ( count( $u_argv ) && substr( $u_argv[ 0 ], 0, 1 ) == "-" ) {
                 error_exit( "--web-user needs an account name" );
             }
             break;
+        case "--default-local-cluster":
         case "--local-cluster":
             $local_cluster = opt_value( $u_argv, $opt );
             if ( $local_cluster === '' ) {
-                error_exit( "--local-cluster needs a cluster name" );
+                error_exit( "$opt needs a cluster name" );
             }
             break;
         case "--allow-login":
@@ -1937,14 +1945,71 @@ function placeholder_value( $value ) {
     return is_string( $value ) && preg_match( '/\bTODO\b/', $value ) === 1;
 }
 
+## The keys of an entry that belong to the site's account on the cluster rather than to the cluster:
+## conversion keeps a host's own value for each, and writes the template's only where the host has
+## none, an empty one or a placeholder (ehb54/ultrascan-tickets#1273). The template carries the
+## community accounts' values for them, which a site with its own account must not lose. An account
+## the host charges in its sbatch_directives instead counts too (conversion_values()).
+function conversion_site_keys() {
+    return [ 'login', 'account', 'workdir', 'env_script_lines' ];
+}
+
+## The allocation an sbatch directive charges, in either spelling the submission code reads (common's
+## jobsubmit::plan_directive_fields()): '#SBATCH -A <account>' and '#SBATCH --account=<account>';
+## null for any other directive.
+function directive_account( $line ) {
+    return is_string( $line ) && preg_match( '/^#SBATCH\s+(?:--account=|-A\s*)(\S+)$/', $line, $m ) === 1
+         ? $m[ 1 ] : null;
+}
+
+## The lines of an entry's sbatch_directives that charge an allocation (directive_account()). A single
+## string is one directive, as the submission code reads it.
+function account_directives( $directives ) {
+    $lines = [];
+    foreach ( (array) $directives as $line ) {
+        if ( directive_account( $line ) !== null ) {
+            $lines[] = $line;
+        }
+    }
+    return $lines;
+}
+
+## $want, the template's values for an entry, for a host entry whose sbatch_directives charge an
+## allocation of its own, which is its account too: without the template's account beside it, with
+## the template's directives carrying the host's account lines in place of any of their own, and with
+## that account (the last line's, which the submission code takes) for a placeholder account of the
+## host's, which the submission code would refuse beside it. $want for any other entry. Pure.
+function own_account_values( array $want, array $have ) {
+    $own_accounts = account_directives( $have[ 'sbatch_directives' ] ?? [] );
+    if ( !$own_accounts ) {
+        return $want;
+    }
+    unset( $want[ 'account' ] );
+    if ( isset( $want[ 'sbatch_directives' ] ) ) {
+        $theirs                      = (array) $want[ 'sbatch_directives' ];
+        $want[ 'sbatch_directives' ] = array_merge( array_values( array_diff( $theirs, account_directives( $theirs ) ) ),
+                                                    $own_accounts );
+    }
+    if ( placeholder_value( $have[ 'account' ] ?? null ) ) {
+        $want[ 'account' ] = directive_account( end( $own_accounts ) );
+    }
+    return $want;
+}
+
 ## The template's values conversion writes over a host's entry: those that differ, except 'active',
-## which conversion never sets, and a placeholder where the host has its own value. Pure.
+## which conversion never sets, a placeholder where the host has its own value, and a site key
+## (conversion_site_keys()) the host already sets. The cluster's own settings (partition, limits,
+## launcher) take the template's. An allocation the host charges in its sbatch_directives is its
+## account too (own_account_values()). Pure.
 function conversion_values( array $want, array $have ) {
     $values = [];
+    $want   = own_account_values( $want, $have );
     foreach ( $want as $key => $value ) {
-        $own = $have[ $key ] ?? null;
+        $own     = $have[ $key ] ?? null;
+        $has_own = is_string( $own ) && trim( $own ) !== '' && !placeholder_value( $own );
         if ( $key === 'active' || ( array_key_exists( $key, $have ) && $own === $value )
-             || ( placeholder_value( $value ) && is_string( $own ) && trim( $own ) !== '' ) ) {
+             || ( placeholder_value( $value ) && is_string( $own ) && trim( $own ) !== '' )
+             || ( $has_own && in_array( $key, conversion_site_keys(), true ) ) ) {
             continue;
         }
         $values[ $key ] = $value;
@@ -2401,22 +2466,32 @@ function unprobed_active_clusters( $final_clusters ) {
     return $unprobed;
 }
 
-## Active clusters whose entry has no 'env_script_lines' key. Submission refuses every job to such an
-## entry (the key is required; '' says the cluster needs no setup), and the upgrade does not add it. Pure.
-function clusters_without_env_script_lines( $final_clusters ) {
+## Active clusters whose entry has no 'env_script_lines' key, each with the uslims_clusters.php command
+## that sets it in $wwwpath's global_config.php (the upgrade's --www, given as --wwwpath): a copy of the
+## template's when $template (its cluster entries by name) has one for the entry with no TODO in it, else
+## the cluster's own lines. Submission refuses every job to such an entry (the key is required; '' says
+## the cluster needs no setup), and the upgrade does not add it. Pure.
+function clusters_without_env_script_lines( $final_clusters, array $template, $wwwpath ) {
+    $tool    = 'php ' . shell_word( __DIR__ . '/uslims_clusters.php' ) . ' --wwwpath ' . shell_word( $wwwpath );
     $missing = [];
     foreach ( $final_clusters as $name => $c ) {
         if ( is_array( $c ) && ( $c[ 'active' ] ?? false ) && !is_metascheduler_pool_entry( $c )
              && !array_key_exists( 'env_script_lines', $c ) ) {
-            $missing[] = "$name has no 'env_script_lines' (set it by hand, '' if the cluster needs none)";
+            $edit   = "$tool --edit " . shell_word( $name );
+            $theirs = $template[ $name ][ 'env_script_lines' ] ?? null;
+            $missing[] = "$name has no 'env_script_lines': " . ( is_string( $theirs ) && !placeholder_value( $theirs )
+                ? "$edit --set-from-template env_script_lines --apply copies the template's"
+                  . " (without --apply it shows the change), or --set env_script_lines= if the cluster needs none"
+                : "$edit --set 'env_script_lines=<setup lines>' --apply sets it, with the cluster's module and"
+                  . " environment setup in place of <setup lines> (--set env_script_lines= if the cluster needs none)" );
         }
     }
     return $missing;
 }
 
 ## A setting only the operator can give, so an open [input] (exit 3), not a failure.
-function report_clusters_without_env_script_lines( $final_clusters ) {
-    foreach ( clusters_without_env_script_lines( $final_clusters ) as $why ) {
+function report_clusters_without_env_script_lines( $final_clusters, array $template, $wwwpath ) {
+    foreach ( clusters_without_env_script_lines( $final_clusters, $template, $wwwpath ) as $why ) {
         report_input( $why, false );
     }
 }
@@ -2958,6 +3033,40 @@ function marked_local_clusters( array $active ) {
     } ) );
 }
 
+## The cluster step 3 sets $default_local_cluster to, with $why: the one --default-local-cluster gives,
+## else the only local entry, else, of several local entries, the one the template names ($template);
+## null when none of these settles it. Pure.
+function default_local_cluster_proposal( $given, array $local, $template, &$why = null ) {
+    $why = '';
+    if ( $given !== null ) {
+        $why = '--default-local-cluster';
+        return $given;
+    }
+    if ( count( $local ) === 1 ) {
+        $why = 'the only local entry';
+        return $local[ 0 ];
+    }
+    if ( $template !== null && count( $local ) > 1 && in_array( $template, $local, true ) ) {
+        $why = "the template's choice among the local entries " . implode( ', ', $local );
+        return $template;
+    }
+    return null;
+}
+
+## The $default_local_cluster of the deployed global_config.php.template, or null.
+function template_default_local_cluster() {
+    static $value = false;
+    global $wwwpath;
+
+    if ( $value === false ) {
+        $file  = "$wwwpath/common/global_config.php.template";
+        $vars  = is_file( $file ) ? config_vars( $file ) : null;
+        $value = is_string( $vars[ 'default_local_cluster' ] ?? null ) && $vars[ 'default_local_cluster' ] !== ''
+               ? $vars[ 'default_local_cluster' ] : null;
+    }
+    return $value;
+}
+
 ## A metascheduler pool is recognized the one way anything in this stack
 ## recognizes it -- a 'clusters' list -- which is this function's copy of
 ## gridctl's dispatch_is_pool_entry() (dispatch_policy.php). It has no host of its own to run env_script_lines/node-sizing/SSH
@@ -3188,26 +3297,30 @@ if ( !array_key_exists( 'single_tenant_deployment', $gc ) ) {
     report( 'ok', "\$single_tenant_deployment is " . var_export( (bool) $gc[ 'single_tenant_deployment' ], true ) );
 }
 
-## GUI requests name the host's own cluster 'localhost'
+## GUI requests name the host's own cluster 'localhost': $default_local_cluster says which entry that is.
+## It does not decide what is local; every entry with 'localhost' => true is (common's remote_exec).
 if ( !isset( $gc[ 'default_local_cluster' ] ) || !isset( $active[ $gc[ 'default_local_cluster' ] ] ) ) {
-    $marked   = marked_local_clusters( $active );
-    $proposal = $local_cluster ?? ( count( $marked ) === 1 ? $marked[ 0 ] : null );
+    $marked     = marked_local_clusters( $active );
+    $proposal   = default_local_cluster_proposal( $local_cluster, $marked,
+                                                  count( $marked ) > 1 ? template_default_local_cluster() : null, $proposal_why );
+    $candidates = ( $marked ? 'local entries: ' . implode( ', ', $marked ) : 'active entries: ' . implode( ', ', array_keys( $active ) ) );
     if ( $proposal !== null && !isset( $active[ $proposal ] ) ) {
         ## Writing the rest of the block around a bad cluster name would leave
         ## global_config.php naming a cluster that does not exist.
-        fatal( "--local-cluster '$proposal' is not an active cluster (candidates: "
-               . implode( ', ', array_keys( $active ) ) . ")" );
+        fatal( "--default-local-cluster '$proposal' is not an active cluster ($candidates)" );
     } elseif ( $proposal === null ) {
-        report( 'input', "set \$default_local_cluster (pass --local-cluster; candidates: " . implode( ', ', array_keys( $active ) ) . ")" );
+        report( 'input', "set \$default_local_cluster, the cluster a request naming 'localhost' goes to; every entry with"
+                         . " 'localhost' => true stays local either way (pass --default-local-cluster; $candidates)" );
     } else {
-        report( 'todo', "set \$default_local_cluster = '$proposal'" );
+        report( 'todo', "set \$default_local_cluster = '$proposal'"
+                        . ( $local_cluster === null && count( $marked ) > 1 ? " ($proposal_why; --default-local-cluster picks another)" : '' ) );
         $managed[] = '$default_local_cluster = ' . var_export( $proposal, true ) . ';';
     }
 } elseif ( $local_cluster !== null && $local_cluster !== $gc[ 'default_local_cluster' ] ) {
     if ( !isset( $active[ $local_cluster ] ) ) {
-        report( 'FAIL', "--local-cluster '$local_cluster' is not an active cluster" );
+        report( 'FAIL', "--default-local-cluster '$local_cluster' is not an active cluster" );
     } else {
-        report( 'todo', "change \$default_local_cluster from '{$gc['default_local_cluster']}' to '$local_cluster' (--local-cluster)" );
+        report( 'todo', "change \$default_local_cluster from '{$gc['default_local_cluster']}' to '$local_cluster' (--default-local-cluster)" );
         $managed[] = '$default_local_cluster = ' . var_export( $local_cluster, true ) . ';';
         $proposal  = $local_cluster;
     }
@@ -4636,7 +4749,14 @@ if ( $verify_all ) {
             report( 'ok', "every active cluster has what cluster_status.php needs to probe it" );
         }
 
-        report_clusters_without_env_script_lines( $final_clusters );
+        $template_entries = [];
+        foreach ( array_keys( $final_clusters ) as $entry_name ) {
+            $template_entry = template_cluster( (string) $entry_name );
+            if ( $template_entry !== null ) {
+                $template_entries[ $entry_name ] = $template_entry;
+            }
+        }
+        report_clusters_without_env_script_lines( $final_clusters, $template_entries, $wwwpath );
 
         ## sbatch_directives the submission code refuses, checked with its own rule (common's jobsubmit).
         $jobsubmit_file = rtrim( common_dir_default( $wwwpath ), '/' ) . '/class/jobsubmit.php';

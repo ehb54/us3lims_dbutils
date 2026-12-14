@@ -102,7 +102,7 @@ Runs as root in the same images. It takes `git_cmd()`, `git_update()`, `give_bac
 - a checkout reached through a symlink (`/opt/ultrascan3` -> `/home/<someone>/ultrascan3`) behaves like a real one: it's trusted by its real path, so a status as root works on git 2.43; an update leaves nothing root-owned; and the hand-back and `own_checkout_cmd()` (the `chown -R` the updates do) change the checkout, not only the link;
 - no git call in a checkout in `uslims_git_info.php` goes around `git_cmd()`.
 
-## clusters_test.sh (ultrascan-tickets#1411)
+## clusters_test.sh (ultrascan-tickets#1411, #1418)
 
 Runs as root in the same images. It runs `uslims_clusters.php --compare` and `--slurm-memory` on a fixture document root (a `global_config.php`, its template, common's `VERSION` and a stand-in for `jobsubmit::site_directive_error()`), with no `db_config.php`. A stand-in `scontrol` prints `fixtures/slurm/{off,on}-*.txt`. These were cut from a Slurm 26.05.5 host before and after us3lims-roles' `upgrade-lims-slurm` turned its memory limits on (`RealMemory` 15809, `DefMemPerCPU` 988). The tests check that:
 
@@ -114,11 +114,12 @@ Runs as root in the same images. It runs `uslims_clusters.php --compare` and `--
 - with stand-in `slurmd -C`, `mariadbd --verbose --help` and `ps`, the recommendation is memory minus MariaDB's buffers and 1 GB minus the headroom: `RealMemory` 15921 MB, `DefMemPerCPU` 995 MB. `recommended_slurm_memory()` also covers a large host, no MariaDB, a MariaDB holding more than its buffers, and a host too small for any;
 - with no `scontrol`, it says so and still lists the local entries;
 - `--compare` alone prints no instance listing, while `--compare --list` goes on to it;
+- `--compare` lists by name the settings that differ, and those only one side sets, and says how to see their values. `--compare --cluster` compares only the entries named (repeatable, or `a,b`), each value in full, the template's for a key this host lacks, with the command that copies keys; it names an entry only the template has, with the command that adds it, and one neither has. Each command it names carries the same `--wwwpath`; `--compare --setting` shows the settings named, both values in full or "(not set)"; `--cluster` without `--compare` is refused;
 - `slurm_mem_mb()`, `slurm_records()`, `slurm_config_values()` and `mariadb_help_values()` read Slurm's sizes, `-o` records, `show config` lines and MariaDB's settings.
 
-## clusters_edit_test.sh (ultrascan-tickets#1411)
+## clusters_edit_test.sh (ultrascan-tickets#1411, #1418)
 
-Runs as root in the same images. It runs `uslims_clusters.php --add`, `--activate` and `--deactivate` on a fixture document root: a `global_config.php` with a `$subport` reference and a later line that sets one entry, and a `uslims3_newlims` list with double-quoted keys. The tests check that:
+Runs as root in the same images. It runs `uslims_clusters.php --add`, `--edit`, `--activate`, `--deactivate` and `--set-from-template` on a fixture document root: a `global_config.php` with a `$subport` reference and a later line that sets one entry, and a `uslims3_newlims` list with double-quoted keys; for lists of entries, a second `global_config.php` written with trailing commas and its own template. The tests check that:
 
 - a dry run shows the change as a diff, changes nothing and makes no backup directory;
 - `--add --from` copies the source entry's own text (`$subport` included), placed right after it. `--set` changes a key in place, or adds it on a line of its own, lined up with the others;
@@ -132,7 +133,16 @@ Runs as root in the same images. It runs `uslims_clusters.php --add`, `--activat
 - an edit that a later line would undo is refused, with that line named, and nothing is changed;
 - a `global_config.php` with a setting made from `__DIR__` (`$site_data_dir = __DIR__ . "/data"`) takes an `--edit`, dry run and `--apply`, also through a symlinked document root and a relative one (`--wwwpath ../www`): the result is checked in the file's own directory, compared resolved, so the setting reads as in the file, and no check file is left there;
 - run as an account that can't write the file's directory, it is refused at that check; one that may write the directory but not the file is refused at the write; either way before anything is written;
-- `php_value_text()`, `cluster_set_option()`, `php_string_value()` and `php_key_like()` give the expected results.
+- `--edit name --set-from-template a,b` shows the template entry's values as a diff, changing a key where it stands and adding one the entry lacks; `--apply` writes them, nothing else changes, and the log says they came from the template. A key already the template's is said so. `--from-template entry` takes the keys from another template entry, and a value with the template's `TODO` is noted;
+- `--set-from-template` is refused, changing nothing, for an entry the template lacks (it says to name one with `--from-template`), a key the template entry lacks, a key also given by `--set`, with `--activate`, with `--from`, and an empty name in the list; `--edit --from-template` with `--set` alone is refused too;
+- `--set-from-template name,name` without `--edit` changes a setting's last top-level assignment where it stands (one in `uslims_upgrade.php`'s block included, leaving an earlier one alone) and adds one the file lacks before `$cluster_details`; dry run and `--apply`, with owner, mode and backup as for an entry. A setting already the template's is said so, an array setting is copied, a `TODO` value is noted, and no `cluster_status.php` runs. `$cluster_details`, a setting the template lacks, and settings with `--set` or `--compare` are refused;
+- `--edit a,b,c --set-from-template status_script`, on entries written with trailing commas (`'k' => v,` lines; one in `var_export()`'s `array (` form with a comment after its last key, one whose last key has no comma), is one change: one diff, one backup directory holding one copy of `global_config.php`, one log line, and `cluster_status.php` run once, for the active ones. Each new line ends with a comma as its entry's lines do (a last key without one gets one), none starts with one, and a comment stays on its line. A rerun says each entry already has the value. `--edit` repeated is one list, and `--edit a,b --set` sets the key in each;
+- a list is all or nothing: an unknown entry, an entry the template lacks, a key the template lacks for one entry, or an entry a later line holds (named) is refused, and global_config.php is left as it was, the other entries included, with no backup directory and no `cluster_status.php` run. An empty name in the list, `--add a,b` and `--edit` with `--activate` are refused;
+- `--deactivate a,b` and `--activate a,b` change both in one change (an entry already in that state is said so); activating runs `cluster_status.php` once. `--activate a,b --in-lists` makes one change per list, the site's one-line list getting both on its line, all three files in one backup directory;
+- when a file doesn't read back as intended (here, a list that reads otherwise once written, the last of three files), the run fails, saying so, and `global_config.php` and both lists are put back as they were, with owner and mode, and no `cluster_status.php` run;
+- a new key or entry follows its array's comma style: trailing (with or without a comma after the last key, a comment after it, lined up, `array ( )`), leading (gridctl's, a comment after the last key, one key), inline (with a trailing comma, one key), and an entry added after another in either multi-line style; the most common style wins;
+- the commands that `uslims_upgrade.php`'s `[input]` for a missing `env_script_lines` prints (the template's copy and the `--set` one), and the one `--compare` prints, name the selected document root with `--wwwpath`, quoted for the shell (its name has a space and a quote in it). Run as printed, by a copy of the tool whose default root is a second fixture root, they set `env_script_lines` in the selected root's `global_config.php` (the template's value, and the `--set` placeholder as one word) and leave the default root's as it was; the same command without `--wwwpath` edits the default root;
+- `php_value_text()`, `cluster_set_option()`, `php_string_value()` and `php_key_like()` give the expected results. So do `name_list_option()` (`a,b` lists), `php_top_level_assignments()` (only top-level `$name = ...;`), `setting_set_text()` (in place, before `$cluster_details`, before `?>` or at the end) and `template_placeholder()`.
 
 ## clusters_slurm_test.sh (ultrascan-tickets#1411)
 
@@ -172,3 +182,18 @@ Runs as root in the same images, since the modes write `/etc/crontab`, `/etc/cro
 - `--cron-off --apply` marks exactly the live LIMS lines in all three places, the `exec`'d monitor among them, leaves the inventory and lint lines running, keeps the link a link, and keeps the run's report; step 1's idle check then sees no live LIMS line; `/etc/crontab` and a distinct `/etc/cron.d/crontab` are backed up as `crontab` and `cron.d_crontab`, each byte for byte, so both restore as the README's table says, and us3's crontab as `us3.crontab`; a second run changes nothing;
 - `--cron-on` lists the retired controller it leaves off and the line off on purpose it leaves alone; with `--apply` the crontabs are as they were before `--cron-off`, the inventory and lint lines, the `exec`'d monitor and `/etc/cron.d/crontab` included, except that the retired controller stays off and step 6's heartbeat line is on; a second run changes nothing;
 - `--cron-off` with `--cron-on`, or either with `--status`, is refused; with us3's crontab unreadable the run fails, saying so, and still turns off the lines elsewhere.
+
+
+## job_dir_test.sh (ultrascan-tickets#1422)
+
+Runs in the same images. `uslims_jobs.php --getrundir`, `--getrun` and `--copyrun` take a request's run directory from the last `cd` line of its job script (`HPCAnalysisResult.jobfile`), through `utility.php`'s `job_dir_from_script()`. A remote job runs in `<workdir>/ultrascan/<submitting host>/<database>-<request>`. The tests check that it takes the last `cd` line when the cluster's env_script_lines change directory first, and that it takes none from a script without one, from no script, from a `cd` with characters submission refuses, or from a CRLF line. A relative workdir is kept as it is.
+It also checks `test_copy_host()`, the name `--copyrun` files a test copy under: `listen-config.php`'s `$host_name`, lowercased, and none while it is unset, still the template's placeholder, or not a host name.
+
+## jobs_getrun_test.sh (ultrascan-tickets#1422)
+
+Runs as root in the same images, and runs `uslims_jobs.php` as us3 against a throwaway MariaDB, with `'localhost' => true` cluster entries and a stand-in `rsync` that copies between local paths:
+
+- `--getrundir` names the directory a job's script changed into, and the layout before #1422 for a request whose script names none, exiting 0 for both;
+- with an account that can read the request but not its result, `--getrundir` and `--copyrun` exit non-zero, saying the job's script could not be read: they name no directory and fetch nothing;
+- two LIMS hosts each copying their own request 42 of `uslims3_Demo` into one shared work area get `<workdir>/test/<host>/uslims3_Demo/42` each, holding their own job's files;
+- `--copyrun` exits non-zero while `$host_name` is still the template's placeholder.
