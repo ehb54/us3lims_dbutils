@@ -127,7 +127,8 @@ check( count( $enc[ 'copied' ] ) === 1 && $enc[ 'copied' ][ 0 ][ 'table' ] === '
 $coll = charset_collisions( $root, 'cs_src', $enc[ 'repair' ] );
 check( count( $coll ) === 1 && $coll[ 0 ][ 'table' ] === 'people' && $coll[ 0 ][ 'index' ] === 'userNamePAM',
        "check: jurgen and jürgen collide under utf8mb4_unicode_ci", json_encode( $coll ) );
-check( value( $root, "SELECT @@SESSION.sql_mode" ) === value( $root, "SELECT @@GLOBAL.sql_mode" ), "check: the session's sql_mode is restored" );
+check( value( $root, "SELECT @@SESSION.sql_mode" ) === value( $root, "SELECT @@GLOBAL.sql_mode" )
+       && value( $root, "SELECT @@SESSION.time_zone" ) === value( $root, "SELECT @@GLOBAL.time_zone" ), "check: the session's sql_mode and time zone are restored" );
 
 ## The export stops on a collision before it writes anything
 $probe = "require '$repo/charset.php'; \$h = mysqli_connect( 'localhost', 'root', '', '', 0, '$sock' );"
