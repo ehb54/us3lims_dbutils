@@ -245,6 +245,10 @@ $cluster_details['expanse']['login'] = 'TODO@login.expanse.sdsc.edu';
 $cluster_details['expanse']['workdir'] = '';
 $cluster_details['expanse']['sbatch_directives'] = ['#SBATCH -A site-allocation'];
 $cluster_details['expanse-bigmem']['sbatch_directives'] = ['#SBATCH --account=site-allocation', '#SBATCH --mem=100G'];
+$cluster_details['anvil-bigmem']['sbatch_directives'] = '#SBATCH --account=site-string';
+$cluster_details['anvil-gamc']['sbatch_directives'] = '#SBATCH -A site-string';
+$cluster_details['bridges2']['sbatch_directives'] = ['#SBATCH -A site-allocation'];
+$cluster_details['bridges2']['account'] = 'TODO';
 PHP
     cp "$config" before.php
     run --check --convert-http
@@ -295,6 +299,27 @@ PHP
                 // The memory directive of the template replaces that of the entry; the account line of the entry stays.
                 $want($name, "account", null);
                 $want($name, "sbatch_directives", ["#SBATCH --mem=500000M", "#SBATCH --account=site-allocation"]);
+                $charged($name, "site-allocation");
+            } elseif ($name === "anvil-bigmem") {
+                foreach (["login", "workdir"] as $key) { $want($name, $key, $entry[$key]); }
+                $want($name, "env_script_lines", "module load community");
+                // A single directive string, beside the template directives: the template list, with the line of the entry.
+                $want($name, "account", null);
+                $want($name, "sbatch_directives", ["#SBATCH --mem-per-cpu=3000", "#SBATCH --account=site-string"]);
+                $charged($name, "site-string");
+            } elseif ($name === "anvil-gamc") {
+                foreach (["login", "workdir"] as $key) { $want($name, $key, $entry[$key]); }
+                $want($name, "env_script_lines", "module load community");
+                // A single directive string, and no template directives: the string stays as it is.
+                $want($name, "account", null);
+                $want($name, "sbatch_directives", "#SBATCH -A site-string");
+                $charged($name, "site-string");
+            } elseif ($name === "bridges2") {
+                foreach (["login", "workdir"] as $key) { $want($name, $key, $entry[$key]); }
+                $want($name, "env_script_lines", "module load community");
+                // A placeholder account beside the directive takes the account of the directive.
+                $want($name, "account", "site-allocation");
+                $want($name, "sbatch_directives", ["#SBATCH -A site-allocation"]);
                 $charged($name, "site-allocation");
             } else {
                 foreach (["login", "workdir"] as $key) { $want($name, $key, $entry[$key]); }
