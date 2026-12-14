@@ -48,10 +48,25 @@ function charset_with_session( $conn, callable $fn ) {
     try {
         return [ $fn(), '' ];
     } finally {
-        mysqli_query( $conn, "SET SESSION sql_mode = '" . mysqli_real_escape_string( $conn, $old[ 0 ] )
-                             . "', time_zone = '" . mysqli_real_escape_string( $conn, $old[ 1 ] ) . "'" );
+        charset_bound_query( $conn, "SET SESSION sql_mode = ?, time_zone = ?", [ $old[ 0 ], $old[ 1 ] ] );
         mysqli_set_charset( $conn, $old_charset );
     }
+}
+
+## A statement with its values bound: a query's result, true for any other statement, false on an error ($error).
+function charset_bound_query( $conn, $sql, array $values, &$error = null ) {
+    $error = '';
+    $stmt  = mysqli_prepare( $conn, $sql );
+    if ( !$stmt ) {
+        $error = mysqli_error( $conn );
+        return false;
+    }
+    if ( !mysqli_stmt_bind_param( $stmt, str_repeat( 's', count( $values ) ), ...$values ) || !mysqli_stmt_execute( $stmt ) ) {
+        $error = mysqli_stmt_error( $stmt );
+        return false;
+    }
+    $res = mysqli_stmt_get_result( $stmt );
+    return $res ?: true;
 }
 
 function charset_rows( $conn, $sql ) {
@@ -116,9 +131,10 @@ function charset_server_report( $conn ) {
 }
 
 ## The encoding check of $db, read-only. Per latin1 text column with bytes outside ASCII: rows of genuine
-## latin1 and rows of UTF-8 stored in latin1, with samples; 'repair' lists the columns holding the latter.
+## latin1 and rows of UTF-8 stored in latin1, with samples of each; 'repair' lists the columns holding the latter.
 ## 'copied' lists utf8mb4 columns holding UTF-8 that was read as latin1 and copied there (left as recorded).
-## [ 'columns' => [ [ table, column, high, latin1, utf8, samples => [ [ now, utf8 ], ... ] ] ], 'repair' => [ "t.c" ],
+## [ 'columns' => [ [ table, column, high, latin1, utf8, samples => [ [ now, utf8 ], ... ], latin1_samples => [ now, ... ] ] ],
+##   'repair' => [ "t.c" ],
 ##   'copied' => [ [ table, column, rows, samples ] ] ]; throws on a database error.
 function charset_encoding_check( $conn, $db, $samples = 3 ) {
     sql_identifier_or_die( $db );
@@ -137,12 +153,19 @@ function charset_encoding_check( $conn, $db, $samples = 3 ) {
                     continue;
                 }
                 $entry = [ 'table' => $c[ 'TABLE_NAME' ], 'column' => $c[ 'COLUMN_NAME' ], 'high' => (int) $r[ 'hi' ],
-                           'latin1' => (int) $r[ 'hi' ] - (int) $r[ 'dbl' ], 'utf8' => (int) $r[ 'dbl' ], 'samples' => [] ];
+                           'latin1' => (int) $r[ 'hi' ] - (int) $r[ 'dbl' ], 'utf8' => (int) $r[ 'dbl' ], 'samples' => [], 'latin1_samples' => [] ];
                 if ( $entry[ 'utf8' ] ) {
                     $out[ 'repair' ][] = "{$c['TABLE_NAME']}.{$c['COLUMN_NAME']}";
                     foreach ( charset_rows( $conn, "SELECT LEFT( CONVERT( $col USING utf8mb4 ), 60 ) AS now, LEFT( CONVERT( $b USING utf8mb4 ), 60 ) AS utf8"
                                                  . " FROM $t WHERE $hi AND " . charset_valid_utf8( $b ) . " LIMIT " . (int) $samples ) as $s ) {
                         $entry[ 'samples' ][] = [ $s[ 'now' ], $s[ 'utf8' ] ];
+                    }
+                }
+                ## Rows converted as latin1: real latin1 reads correctly, damaged UTF-8 does not
+                if ( $entry[ 'latin1' ] ) {
+                    foreach ( charset_rows( $conn, "SELECT LEFT( CONVERT( $col USING utf8mb4 ), 60 ) AS now"
+                                                 . " FROM $t WHERE $hi AND NOT ( " . charset_valid_utf8( $b ) . " ) LIMIT " . (int) $samples ) as $s ) {
+                        $entry[ 'latin1_samples' ][] = $s[ 'now' ];
                     }
                 }
                 $out[ 'columns' ][] = $entry;
@@ -257,6 +280,9 @@ function charset_check_report( $conn, $db, array $keep = [], $samples = 3 ) {
                           !$c[ 'utf8' ] ? '' : ( in_array( "{$c['table']}.{$c['column']}", $repair, true ) ? ' (repaired)' : ' (kept as stored)' ) );
         foreach ( $c[ 'samples' ] as $s ) {
             $text .= "      now:  {$s[0]}\n      UTF-8: {$s[1]}\n";
+        }
+        foreach ( $c[ 'latin1_samples' ] as $s ) {
+            $text .= "      latin1: $s\n";
         }
     }
     foreach ( $enc[ 'copied' ] as $c ) {
@@ -442,9 +468,10 @@ function charset_convert_shared( $conn, $db, $apply, array $keep = [] ) {
     $schema = $res ? mysqli_fetch_row( $res ) : null;
     ## Columns an earlier run converted but did not repair: still listed, so they are repaired now
     $pending = $resume = [];
-    $pres = schema_query( $conn, "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = '" . charset_pending_table() . "'", $db );
+    $pending_sql = "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?";
+    $pres = charset_bound_query( $conn, $pending_sql, [ $db, charset_pending_table() ] );
     if ( $pres && (int) mysqli_fetch_row( $pres )[ 0 ] > 0 ) {
-        $pend = mysqli_query( $conn, "SELECT tc FROM " . charset_ident( $db ) . "." . charset_ident( charset_pending_table() ) );
+        $pend = mysqli_query( $conn, "SELECT tc FROM " . charset_ident( $db ) . "." . charset_ident( charset_pending_table() ) ); // NOSONAR $db is checked by sql_identifier_or_die() and quoted by charset_ident()
         if ( !$pend ) {
             return [ [], [ "$db: " . mysqli_error( $conn ) ], $text ];
         }
@@ -501,14 +528,14 @@ function charset_convert_shared( $conn, $db, $apply, array $keep = [] ) {
             return $rp;
         }
         foreach ( $tcs as $tc ) {
-            if ( !mysqli_query( $conn, "DELETE FROM $ptable WHERE tc = '" . mysqli_real_escape_string( $conn, $tc ) . "'" ) ) {
-                return [ "$db.$tc: " . mysqli_error( $conn ) ];
+            if ( !charset_bound_query( $conn, "DELETE FROM $ptable WHERE tc = ?", [ $tc ], $error ) ) { // NOSONAR $ptable is checked and quoted; the value is bound
+                return [ "$db.$tc: $error" ];
             }
         }
         return [];
     };
     if ( $resume || array_filter( $alters, function ( $a ) { return !empty( $a[ 2 ] ); } ) ) {
-        if ( !mysqli_query( $conn, "CREATE TABLE IF NOT EXISTS $ptable ( tc VARCHAR(200) NOT NULL PRIMARY KEY )"
+        if ( !mysqli_query( $conn, "CREATE TABLE IF NOT EXISTS $ptable ( tc VARCHAR(200) NOT NULL PRIMARY KEY )" // NOSONAR $ptable is checked and quoted
                                  . " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=$target" ) ) {
             return [ $actions, [ "$db: " . mysqli_error( $conn ) ], $text ];
         }
@@ -519,8 +546,8 @@ function charset_convert_shared( $conn, $db, $apply, array $keep = [] ) {
     ## Each table's columns are listed before its ALTER and taken off only once repaired, so a rerun finishes them
     foreach ( $alters as $a ) {
         foreach ( isset( $a[ 2 ] ) ? $a[ 2 ] : [] as $tc ) {
-            if ( !mysqli_query( $conn, "INSERT IGNORE INTO $ptable VALUES ( '" . mysqli_real_escape_string( $conn, $tc ) . "' )" ) ) {
-                return [ $actions, [ "$db.$tc: " . mysqli_error( $conn ) ], $text ];
+            if ( !charset_bound_query( $conn, "INSERT IGNORE INTO $ptable VALUES ( ? )", [ $tc ], $error ) ) { // NOSONAR $ptable is checked and quoted; the value is bound
+                return [ $actions, [ "$db.$tc: $error" ], $text ];
             }
         }
         if ( !mysqli_query( $conn, $a[ 1 ] ) ) {
@@ -530,14 +557,44 @@ function charset_convert_shared( $conn, $db, $apply, array $keep = [] ) {
             return [ $actions, $rp, $text ];
         }
     }
-    $left = schema_query( $conn, "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = '" . charset_pending_table() . "'", $db );
+    $left = charset_bound_query( $conn, $pending_sql, [ $db, charset_pending_table() ] );
     if ( $left && (int) mysqli_fetch_row( $left )[ 0 ] > 0 ) {
-        $n = mysqli_query( $conn, "SELECT COUNT(*) FROM $ptable" );
-        if ( $n && (int) mysqli_fetch_row( $n )[ 0 ] === 0 && !mysqli_query( $conn, "DROP TABLE $ptable" ) ) {
+        $n = mysqli_query( $conn, "SELECT COUNT(*) FROM $ptable" ); // NOSONAR $ptable is checked and quoted
+        if ( $n && (int) mysqli_fetch_row( $n )[ 0 ] === 0 && !mysqli_query( $conn, "DROP TABLE $ptable" ) ) { // NOSONAR $ptable is checked and quoted
             return [ $actions, [ "$db: " . mysqli_error( $conn ) ], $text ];
         }
     }
     return [ $actions, [], $text ];
+}
+
+## Why the pages, which use the server's default character set, must not serve yet; empty when they may.
+function charset_serving_problems( $conn, array $instances ) {
+    $server   = charset_rows( $conn, "SELECT @@character_set_server AS cs" )[ 0 ][ 'cs' ];
+    $shared   = charset_shared_databases();
+    $defaults = [];
+    foreach ( array_merge( $instances, $shared ) as $db ) {
+        $res = schema_query( $conn, "SELECT DEFAULT_CHARACTER_SET_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ?", $db );
+        if ( !$res ) {
+            throw new RuntimeException( "could not read the default character set of $db: " . mysqli_error( $conn ) );
+        }
+        if ( $row = mysqli_fetch_row( $res ) ) {
+            $defaults[ $db ] = $row[ 0 ];
+        }
+    }
+    $converted = array_keys( array_filter( $defaults, function ( $cs ) { return $cs === 'utf8mb4'; } ) );
+    $problems  = [];
+    if ( $converted && $server !== 'utf8mb4' ) {
+        $problems[] = "the server's default character set is $server, but " . implode( ', ', $converted )
+                    . ( count( $converted ) === 1 ? ' has' : ' have' ) . " utf8mb4 as default: the pages name no character set,"
+                    . " so they would read and write that text as $server";
+    }
+    $instances_done = array_values( array_intersect( $converted, $instances ) );
+    $shared_left    = array_values( array_diff( array_intersect( array_keys( $defaults ), $shared ), $converted ) );
+    if ( $instances_done && $shared_left ) {
+        $problems[] = implode( ', ', $instances_done ) . ( count( $instances_done ) === 1 ? ' is' : ' are' ) . " converted to utf8mb4, but "
+                    . implode( ', ', $shared_left ) . ( count( $shared_left ) === 1 ? ' is' : ' are' ) . " not";
+    }
+    return $problems;
 }
 
 ## The package file carrying an instance's repair list and fingerprints from the export to the import.
@@ -634,7 +691,7 @@ function charset_preflight_lengths( array $records ) {
         foreach ( $records as $db => $file ) {
             $record = json_decode( (string) @file_get_contents( $file ), true );
             if ( !is_array( $record ) || !isset( $record[ 'lengths' ] ) ) {
-                $errors .= "$db: $file has no text lengths; export it again with this release\n";
+                $errors .= "$db: $file has no text lengths; " . charset_export_again() . "\n";
                 continue;
             }
             foreach ( $record[ 'lengths' ] as $tc => $len ) {
@@ -652,13 +709,19 @@ function charset_preflight_lengths( array $records ) {
     };
 }
 
+## What to do with a package an older release's dbutils exported, which writes no repair list.
+function charset_export_again() {
+    return "it was exported by an older release's dbutils. Export it again with this release's dbutils:"
+         . " on a host still on an older release, from a separate checkout of this release (README.md, dbmigrate)";
+}
+
 ## The repair-list files a package must carry, missing ones as error lines ('' when all are there).
 function charset_records_missing( array $files ) {
     $errors = '';
     foreach ( $files as $db => $file ) {
         $record = is_readable( $file ) ? json_decode( (string) file_get_contents( $file ), true ) : null;
         if ( !is_array( $record ) || !isset( $record[ 'repair' ], $record[ 'tables' ] ) ) {
-            $errors .= "$db: the package has no readable $file; export it again with this release\n";
+            $errors .= "$db: the package has no readable $file; " . charset_export_again() . "\n";
         }
     }
     return $errors;

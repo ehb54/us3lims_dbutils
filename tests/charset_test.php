@@ -122,12 +122,16 @@ foreach ( $enc[ 'columns' ] as $c ) {
 check( ( $by[ 'project.description' ][ 'utf8' ] ?? 0 ) === 1, "check: a 600-byte value is found (no REGEXP)" );
 check( ( $by[ 'people.lname' ][ 'latin1' ] ?? 0 ) === 1 && ( $by[ 'people.lname' ][ 'utf8' ] ?? -1 ) === 0, "check: genuine latin1 is not listed for repair" );
 check( ( $by[ 'people.fname' ][ 'samples' ][ 0 ][ 1 ] ?? '' ) === 'Jürgen', "check: a sample reads as UTF-8", json_encode( $by[ 'people.fname' ] ?? null ) );
+check( ( $by[ 'people.lname' ][ 'latin1_samples' ] ?? null ) === [ 'Müller' ] && ( $by[ 'project.goals' ][ 'latin1_samples' ] ?? null ) === [ 'Müller' ]
+       && ( $by[ 'people.fname' ][ 'latin1_samples' ] ?? null ) === [],
+       "check: samples of the rows converted as latin1, in a repaired column too", json_encode( [ $by[ 'people.lname' ] ?? null, $by[ 'project.goals' ] ?? null ] ) );
 check( count( $enc[ 'copied' ] ) === 1 && $enc[ 'copied' ][ 0 ][ 'table' ] === 'people_audit' && $enc[ 'copied' ][ 0 ][ 'column' ] === 'user_name',
        "check: copied text in a utf8mb4 column is reported", json_encode( $enc[ 'copied' ] ) );
 $coll = charset_collisions( $root, 'cs_src', $enc[ 'repair' ] );
 check( count( $coll ) === 1 && $coll[ 0 ][ 'table' ] === 'people' && $coll[ 0 ][ 'index' ] === 'userNamePAM',
        "check: jurgen and jürgen collide under utf8mb4_unicode_ci", json_encode( $coll ) );
-check( value( $root, "SELECT @@SESSION.sql_mode" ) === value( $root, "SELECT @@GLOBAL.sql_mode" ), "check: the session's sql_mode is restored" );
+check( value( $root, "SELECT @@SESSION.sql_mode" ) === value( $root, "SELECT @@GLOBAL.sql_mode" )
+       && value( $root, "SELECT @@SESSION.time_zone" ) === value( $root, "SELECT @@GLOBAL.time_zone" ), "check: the session's sql_mode and time zone are restored" );
 
 ## The export stops on a collision before it writes anything
 $probe = "require '$repo/charset.php'; \$h = mysqli_connect( 'localhost', 'root', '', '', 0, '$sock' );"
@@ -147,6 +151,9 @@ check( $rc === 0 && preg_match( '/^cs_src \(default latin1_swedish_ci\)$/m', $ou
 list( $out, $rc ) = run( "$tool --check --db cs_src $cfg" );
 check( $rc === 1 && strpos( $out, 'COLLISION people key userNamePAM' ) !== false && strpos( $out, 'UTF-8: Jürgen' ) !== false,
        "uslims_charset.php --check: exit 1 on a collision, with samples", $out );
+check( strpos( $out, "people.lname: 1 rows outside ASCII, 1 latin1, 0 UTF-8 stored in latin1\n      latin1: Müller\n" ) !== false
+       && strpos( $out, "      UTF-8: café 😀\n      latin1: Müller\n" ) !== false,
+       "uslims_charset.php --check: samples of the rows converted as latin1", $out );
 list( $out, $rc ) = run( "$tool --check --db cs_src --keep-text cs_src.people.fname $cfg" );
 check( strpos( $out, 'people.fname: 1 rows outside ASCII, 0 latin1, 1 UTF-8 stored in latin1 (kept as stored)' ) !== false,
        "uslims_charset.php --check --keep-text: the column is kept", $out );
@@ -169,8 +176,12 @@ check( strpos( $cmd, '--default-character-set=utf8mb4' ) !== false, "export: dbm
 sh( "cd /var/tmp && cp cs_my.cnf my.cnf && " . $cmd );
 
 ## A record the package lacks stops the import before the drop
-check( charset_records_missing( [ 'cs_dst' => '/var/tmp/none.json' ] ) !== '' && charset_records_missing( [ 'cs_dst' => $record ] ) === '',
+$missing = charset_records_missing( [ 'cs_dst' => '/var/tmp/none.json' ] );
+check( $missing !== '' && charset_records_missing( [ 'cs_dst' => $record ] ) === '',
        "import: a package without the record is refused" );
+check( strpos( $missing, "older release's dbutils" ) !== false && strpos( $missing, "Export it again with this release's dbutils" ) !== false
+       && strpos( $missing, 'separate checkout of this release' ) !== false,
+       "import: the refusal says to export with this release's dbutils, from a separate checkout on an older host", $missing );
 
 ## The stages' order: us3.sql, the data, then (after the repair) us3_procedures.sql.
 function import_instance( $db, $dump ) {

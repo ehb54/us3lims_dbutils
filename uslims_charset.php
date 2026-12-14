@@ -76,7 +76,7 @@ if ( !file_exists( $use_config_file ) ) {
     error_exit( "$use_config_file does not exist\n\nto fix:\n\ncp db_config.php.template $use_config_file\nand edit with appropriate values" );
 }
 file_perms_must_be( $use_config_file );
-require $use_config_file;
+require_once $use_config_file;
 
 open_db();
 $keep_by_db = charset_keep_by_db( $keep_text );
