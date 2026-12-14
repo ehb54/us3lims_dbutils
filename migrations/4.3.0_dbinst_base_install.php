@@ -185,7 +185,7 @@ function dbinst_base_install_from( $loader, $temporary, $apply, array $context, 
         if ( $base_zone !== null && $zones && $zones !== [ $base_zone ] && !in_array( $base_zone, $zones, true ) ) {
             report( 'note', "$base_path sets timezone '$base_zone', but the legacy instances run on '"
                             . implode( "', '", $zones ) . "'; set the base's 'timezone' to the zone they should"
-                            . " keep before migrating them to overlays" );
+                            . " keep before migrating them to overlays", true );
         }
         $want_dir( $instances, 02750 );
         return;

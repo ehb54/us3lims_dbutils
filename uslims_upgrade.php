@@ -60,9 +60,9 @@ each dbinstance (see below). Otherwise, the stack code and the database schema a
 upgraded separately, and the code must be upgraded first. README.md's "Upgrading a host"
 gives the whole procedure, in this order:
 
-    1. Let any dispatch request settle, then stop the web server and the gridctl services ("php services.php stop", while the
-       host's installed copy can still read its own listen-config.php), and comment out
-       the LIMS cron entries.
+    1. Let any dispatch request settle, then stop the web server and the gridctl services
+       ("systemctl stop us3-listen"; every LIMS host has that unit, and step 1 fails one without
+       it), and comment out the LIMS cron entries.
     2. Check each checkout for local changes: "php uslims_git_info.php". Record each checkout's
        commit, branch and local changes, and db_config.php, with README.md's command, which
        writes ~us3/lims/etc/pre-upgrade-checkouts.txt, pre-upgrade-changes/ and
@@ -83,8 +83,9 @@ gives the whole procedure, in this order:
     8. Run this as root. Step 0 refuses while any checkout is older.
     9. Finish as printed at the end, then validate.
 
-Once the new code is in place services.php refuses a pre-upgrade config, and the listener has
-to be stopped with "systemctl stop us3-listen" instead. Step 1 checks that the host is idle
+Stop and start the services through the us3-listen unit: run by hand, services.php leaves the
+unit marked active, so a later "systemctl start us3-listen" does nothing. Once the new code is
+in place, services.php also refuses a pre-upgrade config. Step 1 checks that the host is idle
 and refuses rather than work around a running system.
 
 The web server has to stay stopped until this has run, so
@@ -108,7 +109,8 @@ Steps
 2 : rewrites listen-config.php from gridctl's template, carrying the site's values
 3 : deactivates clusters the Slurm code cannot submit to, or with --convert-http converts
     the national HPC ones to SSH instead, then sets the global_config.php
-    settings the new code requires (queue time, tenant scope, local cluster)
+    settings the new code requires (queue time, tenant scope, local cluster), and moves
+    ~us3/lims/bin/cluster_config.php, which 4.3.0 no longer reads, into the backup directory
 4 : records the host key for each active cluster (and, for the host's own cluster,
     authorizes the key) and checks ssh for us3 and the web account
 5 : creates the shared circuit-breaker directory, the shared ssh-control directory
@@ -119,7 +121,9 @@ Steps
     advisory pilot table -- optional, pilot-scoped; a missing SQL
     file or no CREATE privilege is a note here, not a failure)
 6 : removes leftover cron entries for the retired gridctl.php, gridctl_pro.php and
-    gridctl_dev.php, if any (normally none)
+    gridctl_dev.php, if any (normally none), and adds gridctl's dispatch heartbeat check
+    to /etc/crontab when no cron line runs it, commented out with #lims-upgrade# like the
+    other LIMS lines while the host is idle, so it comes back on with them
 7 : installs the Content-Security-Policy as Report-Only unless a policy is already
     configured (enforcing it is a later step), and installs the /common/{css,images,js}
     Apache alias us3lims-roles' config-lims-apache role normally provides, unless one is
@@ -161,9 +165,12 @@ except db_config.php, which the backout put back from pre-upgrade-db_config.php:
 
   1. a copy is the original: put global_config.php, listen-config.php,
      dbinst-base.v1.php, runtime_advisory_<family>.json, known_hosts.<account>,
-     authorized_keys.<account>, the cron files, us3.crontab and lims-common-alias.conf back,
-     and each config.<name> to the instance, webinfo or newinst config.php it came from, and
-     ultrascan-airavata-bridge to common/class/ (--remove-retired moved it there);
+     authorized_keys.<account>, crontab, cron.d_<name> (to /etc/cron.d/<name>), us3.crontab and
+     lims-common-alias.conf back,
+     and each config.<name> to the instance, webinfo or newinst config.php it came from,
+     ultrascan-airavata-bridge to common/class/ (--remove-retired moved it there), and
+     lims-bin-cluster_config.php to ~us3/lims/bin/cluster_config.php (step 3 moved it
+     there; a release before 4.3.0 can't probe the clusters without it);
   2. a created.txt entry means the host didn't have it: delete it, including step 7's
      lims-csp.conf and lims-common-alias.conf (Debian: "a2disconf" each first);
   3. the circuit-breaker, dispatch spool and ssh-control directories, elog.txt and
@@ -209,7 +216,24 @@ Options
 --status                     : --check on a running host: step 1's idle checks are reported as
                                [busy] instead of stopping the run, so an upgraded host can be
                                checked for what is still open without stopping it
+--quiet                      : leave out the [ok] lines and the informational [note] lines (a note
+                               that asks for action still prints), and give each step that has
+                               anything else to show a one-line label instead of its banner; the
+                               end says how many notes were left out. An --apply's report file
+                               still has every line
 --apply                      : make the changes (each changed file is backed up first)
+--cron-off                   : only turn the live LIMS cron lines off for an upgrade, in us3's
+                               crontab, /etc/crontab and /etc/cron.d, each marked #lims-upgrade#,
+                               and stop; nothing else is checked or changed. A line counts when
+                               it runs a LIMS program; one that only names it (test -f) runs on. With --apply it
+                               makes the change, backing up each crontab first; without, it
+                               lists the lines. Step 1 needs these lines off. Run it at step 1 of
+                               README.md's "Upgrading a host" (dbutils 4.3.0 or later)
+--cron-on                    : only turn back on the LIMS cron lines marked #lims-upgrade#, and
+                               stop, with or without --apply as for --cron-off. A retired
+                               gridctl.php, gridctl_pro.php or gridctl_dev.php line stays off, and
+                               a line commented out without the mark is left alone: it may be off
+                               on purpose. Run it once --apply has finished
 --yes                        : no longer needed: --apply makes the changes --check lists
                                without asking. Settings with no value to propose are reported
                                as [input] and refuse --apply until given.
@@ -217,9 +241,13 @@ Options
                                Only for a network you already trust: --yes does not imply it.
 --convert-http               : convert the national HPC entries (submittype 'http', left over
                                from Airavata, active or not) to the SSH shape in
-                               global_config.php.template. Conversion leaves the entry inactive: only
-                               the cluster can say what its env_script_lines are, so set them, and
-                               'active', in global_config.php by hand.
+                               global_config.php.template. An entry keeps its own login, account
+                               (also one its sbatch_directives charge, which then replaces an
+                               account that is only a TODO), workdir and env_script_lines; the
+                               template's fill in those it lacks (or has only a TODO for), and the
+                               cluster's partition and limits come from the template. Conversion
+                               leaves the entry inactive: check its values, then turn it on with
+                               uslims_clusters.php (--activate name).
 --remove-retired             : remove the inactive cluster entries that are left over from Airavata or
                                another scheduler, and have
                                no entry in global_config.php.template, and move the Airavata bridge
@@ -227,7 +255,10 @@ Options
                                only listed.
 --www path                   : web root (default $wwwpath)
 --web-user name              : account the web code runs as (default: the PHP-FPM pool user, else apache, else www-data)
---local-cluster name         : cluster used for GUI requests naming 'localhost'; sets or changes it
+--default-local-cluster name : \$default_local_cluster, the cluster a request naming 'localhost' (UltraScan's
+                               desktop) goes to; sets or changes it. Every entry with 'localhost' => true
+                               stays local either way. Without it, step 3 takes the only local entry, or with
+                               several the one global_config.php.template names. --local-cluster: the old name
 --site-admin-email address   : who receives the site's submission-failure and outage notices
                                (\$global_site_admin_email); sets or changes it. Needed when listen-config.php
                                still has the roles' former default address, which it then also replaces there.
@@ -269,6 +300,11 @@ function opt_value( &$argv, $opt ) {
 
 $apply         = false;
 $assume_yes    = false;
+$quiet         = false;
+## --quiet: the current step's header, until a line of that step is shown (step(), report()).
+$quiet_header  = '';
+## --quiet: the [note] lines left out, for the end of the run.
+$quiet_notes   = 0;
 ## Set by the roles' play, which idles /etc/crontab only: a LIMS job line in us3's crontab or /etc/cron.d doesn't stop this
 ## run, and one starting gridctl still does. In the environment, so a play can pass it to a script from before it.
 $cron_jobs_elsewhere_ok = getenv( 'LIMS_CRON_JOBS_ELSEWHERE_OK' ) === '1';
@@ -279,6 +315,8 @@ $single_tenant = null;
 $site_admin_email = null;
 $convert_http  = false;
 $status_mode   = false;
+## --cron-off or --cron-on: 'off', 'on', or '' for a normal run.
+$cron_mode     = '';
 $remove_retired = false;
 $advisory_source     = null;
 $advisory_off        = false;
@@ -317,6 +355,17 @@ while ( count( $u_argv ) && substr( $u_argv[ 0 ], 0, 1 ) == "-" ) {
         case "--status":
             $status_mode = true;
             break;
+        case "--cron-off":
+        case "--cron-on":
+            $mode = $opt === '--cron-off' ? 'off' : 'on';
+            if ( $cron_mode !== '' && $cron_mode !== $mode ) {
+                error_exit( "--cron-off and --cron-on cannot be combined" );
+            }
+            $cron_mode = $mode;
+            break;
+        case "--quiet":
+            $quiet = true;
+            break;
         case "--apply":
             $apply = true;
             break;
@@ -344,10 +393,11 @@ while ( count( $u_argv ) && substr( $u_argv[ 0 ], 0, 1 ) == "-" ) {
                 error_exit( "--web-user needs an account name" );
             }
             break;
+        case "--default-local-cluster":
         case "--local-cluster":
             $local_cluster = opt_value( $u_argv, $opt );
             if ( $local_cluster === '' ) {
-                error_exit( "--local-cluster needs a cluster name" );
+                error_exit( "$opt needs a cluster name" );
             }
             break;
         case "--allow-login":
@@ -392,6 +442,9 @@ if ( count( $u_argv ) ) {
 if ( $status_mode && $apply ) {
     error_exit( "--status only reports; it cannot be combined with --apply" );
 }
+if ( $status_mode && $cron_mode !== '' ) {
+    error_exit( "--status cannot be combined with --cron-$cron_mode" );
+}
 
 if ( !is_admin() ) {
     error_exit( "you must be root to run $self" );
@@ -399,7 +452,7 @@ if ( !is_admin() ) {
 
 ## --apply first runs the same checks without --apply and refuses, before any change, while an
 ## [input] it cannot resolve is open. The check pass itself has USLIMS_UPGRADE_PREFLIGHT set.
-if ( $apply && getenv( 'USLIMS_UPGRADE_PREFLIGHT' ) === false ) {
+if ( $apply && $cron_mode === '' && getenv( 'USLIMS_UPGRADE_PREFLIGHT' ) === false ) {
     echo "Checking for settings this run cannot resolve before changing anything...\n";
     $check   = capture( apply_check_command( PHP_BINARY, $self, array_slice( $argv, 1 ), interactive() ) );
     $refusal = apply_refusal( $check[ 0 ], $check[ 1 ] );
@@ -491,6 +544,12 @@ if ( $apply ) {
     register_shutdown_function( 'apply_log_close' );
 }
 
+## --cron-off and --cron-on change the LIMS cron lines only, so they stop here.
+if ( $cron_mode !== '' ) {
+    $apply_exit_code = cron_mode_run( $cron_mode );
+    exit( $apply_exit_code );
+}
+
 ## ------------------------------------------------------------- helpers
 
 ## When, where, how and with what software this --apply ran.
@@ -539,16 +598,33 @@ function apply_log_close() {
     fclose( $apply_log );
 }
 
+## Text for the --apply report file only, never the terminal: what --quiet leaves out still goes there.
+function apply_log_text( $text ) {
+    global $apply_log;
+    if ( isset( $apply_log ) && is_resource( $apply_log ) ) {
+        fwrite( $apply_log, $text );
+    }
+}
+
 function step( $title ) {
-    echo "\n";
-    headerline( $title );
+    global $quiet, $quiet_header;
+    if ( empty( $quiet ) ) {
+        echo "\n";
+        headerline( $title );
+        return;
+    }
+    ## --quiet: the report file gets the full header now; the terminal gets a one-line label with
+    ## the step's first line shown.
+    apply_log_text( "\n" . headerline( $title, "=", 80, false ) );
+    $quiet_header = "== $title\n";
 }
 
 ## 'input' is a todo this script cannot carry out itself, because the value has to
 ## come from an option. It counts toward the dry run's pending total like any other
 ## todo, and separately toward $needs_input, which is the only thing that can still
 ## be outstanding after --apply: every other todo is applied on the way past.
-function report( $status, $msg ) {
+## $quiet_shows: a [note] that asks the operator to do something, which --quiet still prints.
+function report( $status, $msg, $quiet_shows = false ) {
     global $failures, $pending, $needs_input;
     if ( $status === 'FAIL' ) {
         $failures++;
@@ -558,7 +634,23 @@ function report( $status, $msg ) {
         $pending++;
         $needs_input++;
     }
-    printf( "  [%-5s] %s\n", $status, $msg );
+    $line = sprintf( "  [%-5s] %s\n", $status, $msg );
+    global $quiet, $quiet_header, $quiet_notes;
+    if ( !empty( $quiet ) ) {
+        if ( $status === 'ok' || ( $status === 'note' && !$quiet_shows ) ) {
+            ## Counted, so the end of the run can say how many notes were left out.
+            $quiet_notes += $status === 'note' ? 1 : 0;
+            apply_log_text( $line );
+            return;
+        }
+        if ( $quiet_header !== '' ) {
+            ## Straight to the terminal: the report file already has the header (step()). Everything
+            ## printed before is already out, since --apply's output buffer flushes on every write.
+            fwrite( STDOUT, $quiet_header );
+            $quiet_header = '';
+        }
+    }
+    echo $line;
 }
 
 ## A step 1 FAIL that only says the host is in use: under --status a running host is expected.
@@ -577,12 +669,54 @@ function report_input( $msg, $asked_on_apply ) {
     }
 }
 
+## How to stop and start the gridctl services (ultrascan-tickets#1406): through the us3-listen
+## unit, which every LIMS host must have (us3_listen_unit_user_outcome() fails a host without
+## it). It is a oneshot unit that stays active after its start, so services.php run by hand
+## leaves it marked active, and a later "systemctl start" then does nothing.
+function services_stop_hint( $unit_loaded, $listen_config_v2, $us3bin ) {
+    if ( $unit_loaded ) {
+        return "systemctl stop us3-listen";
+    }
+    ## Step 1 fails such a host for the missing unit too, but it still has to be made idle first.
+    return "systemctl stop us3-listen, once the us3-listen unit is installed (it is not: see below); until then, "
+         . ( $listen_config_v2
+             ? "sudo -u us3 bash -c " . escapeshellarg( "cd $us3bin && php services.php stop" )
+             : "kill those processes as us3 (services.php cannot run yet: listen-config.php is still the"
+               . " pre-upgrade format, which the new code refuses)" );
+}
+
+function services_start_hint( $unit_loaded, $unit_active ) {
+    if ( !$unit_loaded ) {
+        return "install the us3-listen unit, which every LIMS host must have, then start the services:"
+             . "   systemctl start us3-listen";
+    }
+    if ( $unit_active ) {
+        return "start the services:   systemctl restart us3-listen   (the unit still reads active, as after a"
+             . " services.php stop by hand, so a plain start would do nothing)";
+    }
+    return "start the services:   systemctl start us3-listen";
+}
+
+## Whether systemd has the us3-listen unit installed ($state: is-active's answer, when asked).
+function us3_listen_unit_loaded( &$state = null ) {
+    list( $out ) = capture( 'systemctl show -p LoadState us3-listen.service' );
+    if ( trim( (string) $out ) !== 'LoadState=loaded' ) {
+        return false;
+    }
+    list( $active ) = capture( 'systemctl is-active us3-listen.service' );
+    $state = trim( (string) $active );
+    return true;
+}
+
 ## The check pass --apply runs before changing anything: the same options without --apply, told
 ## whether the apply after it can ask at a terminal.
 function apply_check_command( $php, $self, array $args, $interactive ) {
     ## --check, not no options: a bare --apply's check pass otherwise printed the help.
+    ## Not --quiet either: the report file keeps the check pass whole, and the terminal never shows it.
     $args = array_merge( array( '--check' ),
-                         array_values( array_filter( $args, function ( $a ) { return $a !== '--apply' && $a !== '--check'; } ) ) );
+                         array_values( array_filter( $args, function ( $a ) {
+                             return $a !== '--apply' && $a !== '--check' && $a !== '--quiet';
+                         } ) ) );
     return 'USLIMS_UPGRADE_PREFLIGHT=' . ( $interactive ? 'interactive' : 'batch' ) . ' '
          . escapeshellarg( $php ) . ' ' . escapeshellarg( $self )
          . ( count( $args ) ? ' ' . implode( ' ', array_map( 'escapeshellarg', $args ) ) : '' );
@@ -691,6 +825,14 @@ function fatal( $msg ) {
                 . ( $changes ? "$changes change(s) were already made; see the backup directory." : "Nothing was changed." ) );
 }
 
+## Whether a cluster_status.php still loads ~us3/lims/bin/cluster_config.php, as releases before
+## 4.3.0 do with require "$us3bin/cluster_config.php";. Only a require or include line counts, not
+## a comment that names the file. A missing cluster_status.php loads nothing.
+function reads_old_probe_file( $cluster_status ) {
+    $code = is_file( $cluster_status ) ? (string) @file_get_contents( $cluster_status ) : '';
+    return preg_match( '/^\s*(?:require|include)(?:_once)?\b[^;\n]*cluster_config\.php/m', $code ) === 1;
+}
+
 ## Create this run's backup directory, once, in a known absolute place. Called
 ## before anything that backs a file up, so utility.php's relative default
 ## ("backup-<timestamp>-pid<pid>" in the current directory) is never the
@@ -704,9 +846,16 @@ function ensure_backup_dir() {
     return $util_backup_dir;
 }
 
-## Where backup_file() puts a copy of $path, and a place to save other originals.
+## The name a file's copy gets in the run's backup directory: its own name, except a file in
+## /etc/cron.d, which gets cron.d_<name>, so /etc/cron.d/crontab's copy can't take the place of
+## /etc/crontab's. Pure.
+function backup_copy_name( $path ) {
+    return dirname( (string) $path ) === '/etc/cron.d' ? 'cron.d_' . basename( $path ) : basename( (string) $path );
+}
+
+## Where write_file() puts a copy of $path, and a place to save other originals.
 function backup_path( $name ) {
-    return ensure_backup_dir() . '/' . basename( $name );
+    return ensure_backup_dir() . '/' . backup_copy_name( $name );
 }
 
 ## The $common_dir value every other on-disk default already assumes for a
@@ -830,8 +979,15 @@ function write_file( $path, $contents, $verify = true ) {
     if ( is_file( $path ) ) {
         ## Once per run: a second rewrite would replace the original with the first rewrite.
         if ( !isset( $written_backups[ $path ] ) ) {
-            ensure_backup_dir();
-            backup_file( $path );
+            ## Under backup_copy_name(), not utility.php's backup_file(), which names every copy by its
+            ## basename alone, so /etc/cron.d/crontab's copy overwrote /etc/crontab's.
+            $copy = backup_path( $path );
+            if ( !copy( $path, $copy ) ) {
+                error_exit( "could not back up $path to $copy; nothing was written to it" );
+            }
+            ## Config copies hold database passwords: readable by root only.
+            chmod( $copy, 0600 );
+            echo "Original $path backed up in to " . dirname( $copy ) . ( basename( $copy ) !== basename( $path ) ? " as " . basename( $copy ) : '' ) . "\n";
             $written_backups[ $path ] = true;
         }
         $saved = backup_path( $path );
@@ -914,14 +1070,17 @@ function systemctl_show_properties( $output ) {
 ## which cannot be thrown off by any ordering systemd chooses on any
 ## version, past or future.
 function us3_listen_unit_user_outcome( $rc, $loadState, $user ) {
+    ## Every LIMS host must run gridctl through the us3-listen unit (ultrascan-tickets#1406): a host
+    ## without it, or one where it can't be checked, fails, rather than being noted and passed.
     if ( $rc !== 0 ) {
-        return [ 'note', "could not query the us3-listen systemd unit (systemctl exited $rc);"
-                        . " skipping the User= check" ];
+        return [ 'FAIL', "could not query the us3-listen systemd unit (systemctl exited $rc); every LIMS"
+                        . " host must run gridctl through that unit, so this can't pass unchecked" ];
     }
 
     if ( $loadState !== 'loaded' ) {
-        return [ 'note', "us3-listen.service is not installed on this host ($loadState);"
-                        . " skipping the User= check" ];
+        return [ 'FAIL', "us3-listen.service is not installed on this host ($loadState); every LIMS host must"
+                        . " run gridctl through that unit (User=us3, as us3lims-roles' start-lims-services role"
+                        . " installs it): install it, systemctl daemon-reload, and rerun" ];
     }
 
     if ( $user === '' || $user === 'root' ) {
@@ -1112,6 +1271,215 @@ function old_controller_crontabs( &$error = null ) {
         }
     }
     return $found;
+}
+
+## us3's crontab, /etc/crontab and /etc/cron.d/*, as [ where => text ]: 'us3' or a file path. $error is set
+## when us3's crontab could not be read at all, which is not the same as there being none.
+function lims_crontab_texts( &$error = null ) {
+    $error = '';
+    list( $us3_tab, $err, $rc ) = capture( 'crontab -l -u us3' );
+    if ( $rc !== 0 && !preg_match( '/no crontab for/i', $err ) ) {
+        $error = $err;
+    }
+    $tabs = [ 'us3' => $rc === 0 ? $us3_tab : '' ];
+    foreach ( array_merge( [ '/etc/crontab' ], glob( '/etc/cron.d/*' ) ?: [] ) as $file ) {
+        $tabs[ $file ] = is_file( $file ) ? (string) @file_get_contents( $file ) : '';
+    }
+    return $tabs;
+}
+
+## Where a line runs $program, live or commented out (it may be off on purpose), in crontab texts keyed
+## by where they are: 'us3' (no account field) or a system file. A line that only names the file, such
+## as test -f on it, doesn't count. Pure.
+function cron_places_running( array $tabs, $program ) {
+    $places = [];
+    foreach ( $tabs as $where => $text ) {
+        foreach ( explode( "\n", (string) $text ) as $line ) {
+            if ( lims_cron_line_program( $line, $where !== 'us3', $account, true ) === $program ) {
+                $places[] = $where;
+                break;
+            }
+        }
+    }
+    return $places;
+}
+
+## The mark the upgrade's idle step puts before each LIMS cron line (the roles' printed steps: sed
+## ... s/^/#lims-upgrade#/, and back with s/^#lims-upgrade#//). Pure.
+function lims_upgrade_cron_mark() {
+    return '#lims-upgrade#';
+}
+
+## The dispatch heartbeat check's /etc/crontab line, as us3lims-roles' start-lims-services writes it. Pure.
+function heartbeat_cron_line( $script ) {
+    return "*/5 * * * * us3 /usr/bin/php $script >/dev/null 2>&1";
+}
+
+## /etc/crontab's text with the heartbeat line added at its end, off like the other LIMS lines while the
+## host is idle, so it comes back on with them. Ends in a newline, which cron needs. Pure.
+function crontab_with_heartbeat( $text, $script ) {
+    $base = rtrim( (string) $text, "\n" );
+    return ( $base === '' ? '' : "$base\n" ) . lims_upgrade_cron_mark() . heartbeat_cron_line( $script ) . "\n";
+}
+
+## A live LIMS cron line: one that runs a LIMS program (lims_cron_line_program()), as step 1's idle check
+## reads it. A line that only names a LIMS file, such as an inventory job's test -f, is not one, and runs
+## on through the upgrade. $system: the line is from /etc/crontab or /etc/cron.d.
+function lims_cron_line_live( $line, $system ) {
+    return lims_cron_line_program( $line, $system ) !== '';
+}
+
+## $text with each live LIMS cron line turned off with the upgrade's mark; $off gets those lines. Pure.
+function crontab_lims_off( $text, $system, &$off = null ) {
+    $off = [];
+    $lines = explode( "\n", (string) $text );
+    foreach ( $lines as $i => $line ) {
+        if ( lims_cron_line_live( $line, $system ) ) {
+            $lines[ $i ] = lims_upgrade_cron_mark() . $line;
+            $off[] = trim( $line );
+        }
+    }
+    return implode( "\n", $lines );
+}
+
+## $text with each line the upgrade's mark turned off back on; $on gets those lines. A retired
+## gridctl.php, gridctl_pro.php or gridctl_dev.php line stays off ($retired), as the roles' restore
+## leaves it. A LIMS line commented out some other way is left alone ($other): it may be off on purpose. Pure.
+function crontab_lims_on( $text, $system, &$on = null, &$retired = null, &$other = null ) {
+    $on = $retired = $other = [];
+    $mark = lims_upgrade_cron_mark();
+    $lines = explode( "\n", (string) $text );
+    foreach ( $lines as $i => $line ) {
+        if ( strpos( $line, $mark ) !== 0 ) {
+            if ( preg_match( '/^\s*#/', $line ) && lims_cron_line_program( $line, $system, $account, true ) !== '' ) {
+                $other[] = trim( $line );
+            }
+            continue;
+        }
+        $restored = substr( $line, strlen( $mark ) );
+        if ( gridctl_cron_line( $restored ) ) {
+            $retired[] = trim( $restored );
+            continue;
+        }
+        $lines[ $i ] = $restored;
+        $on[] = trim( $restored );
+    }
+    return implode( "\n", $lines );
+}
+
+## Installs $text as us3's crontab, first saving $before (what crontab -l printed) as us3.crontab in
+## this run's backup directory. Returns '' or why it failed.
+function install_us3_crontab( $before, $text ) {
+    $saved = backup_path( 'us3.crontab' );
+    if ( !is_file( $saved ) && file_put_contents( $saved, rtrim( $before, "\n" ) . "\n" ) === false ) {
+        return "could not save the current us3 crontab to $saved";
+    }
+    $tmp = tempnam( sys_get_temp_dir(), 'us3cron' );
+    ## crontab(1) rejects a file whose last line has no newline.
+    if ( $tmp === false || file_put_contents( $tmp, rtrim( $text, "\n" ) . "\n" ) === false ) {
+        return "could not stage the new us3 crontab";
+    }
+    list( $out, $err, $rc ) = capture( 'crontab -u us3 ' . escapeshellarg( $tmp ) );
+    unlink( $tmp );
+    if ( $rc !== 0 ) {
+        return "crontab -u us3 failed (exit $rc): " . reason( $err . ' ' . $out ) . "; the original is in $saved";
+    }
+    list( $now, $rb_err, $rb_rc ) = capture( 'crontab -l -u us3' );
+    if ( $rb_rc !== 0 || rtrim( $now, "\n" ) !== rtrim( $text, "\n" ) ) {
+        return "us3's crontab was written but does not read back as intended; the original is in $saved";
+    }
+    $GLOBALS[ 'changes' ]++;
+    return '';
+}
+
+## --cron-off and --cron-on: the LIMS cron lines in us3's crontab, /etc/crontab and /etc/cron.d,
+## turned off with the upgrade's mark or back on. Each file is backed up before it is changed, and
+## /etc/cron.d is read through each symlink once. Returns the exit code: 1 if anything failed.
+function cron_mode_run( $mode ) {
+    global $apply, $failures, $pending, $changes;
+    step( $mode === 'off' ? "LIMS cron lines off for the upgrade (" . lims_upgrade_cron_mark() . ")"
+                          : "LIMS cron lines back on after the upgrade" );
+    $tabs = lims_crontab_texts( $error );
+    if ( $error !== '' ) {
+        report( 'FAIL', "could not read the us3 crontab, so it was left as it is: " . reason( $error ) );
+        unset( $tabs[ 'us3' ] );
+    }
+    $seen = [];
+    $touched = 0;
+    foreach ( $tabs as $where => $text ) {
+        if ( $where !== 'us3' ) {
+            $real = realpath( $where ) ?: $where;
+            if ( isset( $seen[ $real ] ) || !is_file( $where ) ) {
+                continue;
+            }
+            $seen[ $real ] = true;
+        }
+        $label = $where === 'us3' ? "us3's crontab" : $where;
+        if ( $mode === 'off' ) {
+            $new = crontab_lims_off( $text, $where !== 'us3', $lines );
+            $retired = $other = [];
+        } else {
+            $new = crontab_lims_on( $text, $where !== 'us3', $lines, $retired, $other );
+        }
+        foreach ( $retired as $line ) {
+            report( 'note', "$label: left off, retired (per-job monitors handle jobs): $line" );
+        }
+        foreach ( $other as $line ) {
+            report( 'note', "$label: left as it is, commented out without " . lims_upgrade_cron_mark()
+                            . ", so it may be off on purpose: $line", true );
+        }
+        if ( !$lines ) {
+            continue;
+        }
+        $touched++;
+        $verb = $mode === 'off' ? 'off' : 'on';
+        if ( !$apply ) {
+            foreach ( $lines as $line ) {
+                report( 'todo', "$label: turn $verb: $line" );
+            }
+            continue;
+        }
+        if ( $where === 'us3' ) {
+            $why = install_us3_crontab( $text, $new );
+        } else {
+            ## A crontab is not PHP, so this write must not be lint-checked.
+            write_file( $where, $new, false );
+            $why = (string) @file_get_contents( $where ) === $new ? '' : "$where does not read back as written; the original is in "
+                                                                        . backup_path( $where );
+        }
+        if ( $why !== '' ) {
+            report( 'FAIL', "$label: " . $why );
+            continue;
+        }
+        foreach ( $lines as $line ) {
+            report( 'done', "$label: turned $verb: $line" );
+        }
+    }
+    if ( !$touched ) {
+        report( 'ok', $mode === 'off' ? "no LIMS cron line is live" : "no LIMS cron line is off for an upgrade ("
+                                                                       . lims_upgrade_cron_mark() . ")" );
+    }
+    ## What step 1 will see: with the lines off, no live one may be left.
+    if ( $mode === 'off' && $apply && $touched ) {
+        $live = live_lims_crontabs();
+        if ( $error !== '' ) {
+            unset( $live[ 'us3' ] );
+        }
+        foreach ( $live as $where => $lines ) {
+            report( 'FAIL', ( $where === 'us3' ? "us3's crontab" : $where ) . " still has a live LIMS line: "
+                            . reason( implode( ' | ', $lines ) ) );
+        }
+    }
+    echo "\n";
+    if ( !$apply ) {
+        echo "Dry run: nothing was changed. "
+           . ( $pending ? "$pending line(s) would be turned " . ( $mode === 'off' ? 'off' : 'on' ) . "; rerun with --apply.\n"
+                        : "Nothing to change.\n" );
+    } else {
+        echo "$changes crontab(s) changed.\n";
+    }
+    echo "SUMMARY failures=$failures pending=$pending input=0 changes=$changes instance_failures=0\n";
+    return $failures ? 1 : 0;
 }
 
 ## Give an account a key (if it has none) and authorize it for a local login
@@ -1581,14 +1949,71 @@ function placeholder_value( $value ) {
     return is_string( $value ) && preg_match( '/\bTODO\b/', $value ) === 1;
 }
 
+## The keys of an entry that belong to the site's account on the cluster rather than to the cluster:
+## conversion keeps a host's own value for each, and writes the template's only where the host has
+## none, an empty one or a placeholder (ehb54/ultrascan-tickets#1273). The template carries the
+## community accounts' values for them, which a site with its own account must not lose. An account
+## the host charges in its sbatch_directives instead counts too (conversion_values()).
+function conversion_site_keys() {
+    return [ 'login', 'account', 'workdir', 'env_script_lines' ];
+}
+
+## The allocation an sbatch directive charges, in either spelling the submission code reads (common's
+## jobsubmit::plan_directive_fields()): '#SBATCH -A <account>' and '#SBATCH --account=<account>';
+## null for any other directive.
+function directive_account( $line ) {
+    return is_string( $line ) && preg_match( '/^#SBATCH\s+(?:--account=|-A\s*)(\S+)$/', $line, $m ) === 1
+         ? $m[ 1 ] : null;
+}
+
+## The lines of an entry's sbatch_directives that charge an allocation (directive_account()). A single
+## string is one directive, as the submission code reads it.
+function account_directives( $directives ) {
+    $lines = [];
+    foreach ( (array) $directives as $line ) {
+        if ( directive_account( $line ) !== null ) {
+            $lines[] = $line;
+        }
+    }
+    return $lines;
+}
+
+## $want, the template's values for an entry, for a host entry whose sbatch_directives charge an
+## allocation of its own, which is its account too: without the template's account beside it, with
+## the template's directives carrying the host's account lines in place of any of their own, and with
+## that account (the last line's, which the submission code takes) for a placeholder account of the
+## host's, which the submission code would refuse beside it. $want for any other entry. Pure.
+function own_account_values( array $want, array $have ) {
+    $own_accounts = account_directives( $have[ 'sbatch_directives' ] ?? [] );
+    if ( !$own_accounts ) {
+        return $want;
+    }
+    unset( $want[ 'account' ] );
+    if ( isset( $want[ 'sbatch_directives' ] ) ) {
+        $theirs                      = (array) $want[ 'sbatch_directives' ];
+        $want[ 'sbatch_directives' ] = array_merge( array_values( array_diff( $theirs, account_directives( $theirs ) ) ),
+                                                    $own_accounts );
+    }
+    if ( placeholder_value( $have[ 'account' ] ?? null ) ) {
+        $want[ 'account' ] = directive_account( end( $own_accounts ) );
+    }
+    return $want;
+}
+
 ## The template's values conversion writes over a host's entry: those that differ, except 'active',
-## which conversion never sets, and a placeholder where the host has its own value. Pure.
+## which conversion never sets, a placeholder where the host has its own value, and a site key
+## (conversion_site_keys()) the host already sets. The cluster's own settings (partition, limits,
+## launcher) take the template's. An allocation the host charges in its sbatch_directives is its
+## account too (own_account_values()). Pure.
 function conversion_values( array $want, array $have ) {
     $values = [];
+    $want   = own_account_values( $want, $have );
     foreach ( $want as $key => $value ) {
-        $own = $have[ $key ] ?? null;
+        $own     = $have[ $key ] ?? null;
+        $has_own = is_string( $own ) && trim( $own ) !== '' && !placeholder_value( $own );
         if ( $key === 'active' || ( array_key_exists( $key, $have ) && $own === $value )
-             || ( placeholder_value( $value ) && is_string( $own ) && trim( $own ) !== '' ) ) {
+             || ( placeholder_value( $value ) && is_string( $own ) && trim( $own ) !== '' )
+             || ( $has_own && in_array( $key, conversion_site_keys(), true ) ) ) {
             continue;
         }
         $values[ $key ] = $value;
@@ -1761,7 +2186,6 @@ function cleanup_claims( $us3_home ) {
 ## or a file path. An upgrade needs these commented out: left running, cron
 ## restarts the listener or a controller partway through.
 function live_lims_crontabs() {
-    $lims = lims_cron_script_regex();
     list( $us3_tab, $err, $rc ) = capture( 'crontab -l -u us3' );
     $tabs = [ 'us3' => $rc === 0 ? $us3_tab : '' ];
     ## Keyed by realpath, not the glob path, so a symlink under /etc/cron.d
@@ -1782,11 +2206,9 @@ function live_lims_crontabs() {
     $live = [];
     foreach ( $tabs as $where => $text ) {
         foreach ( explode( "\n", $text ) as $line ) {
-            ## A commented entry is exactly what the operator is asked to leave.
-            if ( preg_match( '/^\s*#/', $line ) || trim( $line ) === '' ) {
-                continue;
-            }
-            if ( preg_match( $lims, $line ) ) {
+            ## A line that runs a LIMS program; a commented one is exactly what the operator is asked to
+            ## leave, and one that only names a LIMS file (an inventory job's test -f) runs none.
+            if ( lims_cron_line_live( $line, $where !== 'us3' ) ) {
                 $live[ $where ][] = trim( $line );
             }
         }
@@ -2048,22 +2470,32 @@ function unprobed_active_clusters( $final_clusters ) {
     return $unprobed;
 }
 
-## Active clusters whose entry has no 'env_script_lines' key. Submission refuses every job to such an
-## entry (the key is required; '' says the cluster needs no setup), and the upgrade does not add it. Pure.
-function clusters_without_env_script_lines( $final_clusters ) {
+## Active clusters whose entry has no 'env_script_lines' key, each with the uslims_clusters.php command
+## that sets it in $wwwpath's global_config.php (the upgrade's --www, given as --wwwpath): a copy of the
+## template's when $template (its cluster entries by name) has one for the entry with no TODO in it, else
+## the cluster's own lines. Submission refuses every job to such an entry (the key is required; '' says
+## the cluster needs no setup), and the upgrade does not add it. Pure.
+function clusters_without_env_script_lines( $final_clusters, array $template, $wwwpath ) {
+    $tool    = 'php ' . shell_word( __DIR__ . '/uslims_clusters.php' ) . ' --wwwpath ' . shell_word( $wwwpath );
     $missing = [];
     foreach ( $final_clusters as $name => $c ) {
         if ( is_array( $c ) && ( $c[ 'active' ] ?? false ) && !is_metascheduler_pool_entry( $c )
              && !array_key_exists( 'env_script_lines', $c ) ) {
-            $missing[] = "$name has no 'env_script_lines' (set it by hand, '' if the cluster needs none)";
+            $edit   = "$tool --edit " . shell_word( $name );
+            $theirs = $template[ $name ][ 'env_script_lines' ] ?? null;
+            $missing[] = "$name has no 'env_script_lines': " . ( is_string( $theirs ) && !placeholder_value( $theirs )
+                ? "$edit --set-from-template env_script_lines --apply copies the template's"
+                  . " (without --apply it shows the change), or --set env_script_lines= if the cluster needs none"
+                : "$edit --set 'env_script_lines=<setup lines>' --apply sets it, with the cluster's module and"
+                  . " environment setup in place of <setup lines> (--set env_script_lines= if the cluster needs none)" );
         }
     }
     return $missing;
 }
 
 ## A setting only the operator can give, so an open [input] (exit 3), not a failure.
-function report_clusters_without_env_script_lines( $final_clusters ) {
-    foreach ( clusters_without_env_script_lines( $final_clusters ) as $why ) {
+function report_clusters_without_env_script_lines( $final_clusters, array $template, $wwwpath ) {
+    foreach ( clusters_without_env_script_lines( $final_clusters, $template, $wwwpath ) as $why ) {
         report_input( $why, false );
     }
 }
@@ -2111,17 +2543,8 @@ if ( $listeners === null ) {
     report( 'FAIL', "could not read the process list, so the host cannot be shown to be idle" );
     $busy[] = 'process list unreadable';
 } elseif ( $listeners ) {
-    ## services.php loads gridctl_bootstrap.php, which refuses a pre-upgrade
-    ## listen-config.php. So on a host that still has the old config - which is
-    ## every host reaching this point before step 2 has run - the obvious
-    ## instruction does not work, and the operator has to stop the listener
-    ## without it. Name the right one for the config actually on the host.
-    $how = ( (int) ( $old_listen[ 'listen_config_version' ] ?? 0 ) >= 2 )
-         ? "cd $us3bin && php services.php stop"
-         : "systemctl stop us3-listen   (services.php cannot run yet: this host's"
-           . " listen-config.php is still the pre-upgrade format, which the new"
-           . " code refuses. Stopping the services before pulling the new code"
-           . " avoids this entirely)";
+    $how = services_stop_hint( us3_listen_unit_loaded(),
+                               (int) ( $old_listen[ 'listen_config_version' ] ?? 0 ) >= 2, $us3bin );
     report_in_use( "a gridctl service is still running (pid "
                     . implode( ', ', array_keys( $listeners ) ) . "); stop it with: $how" );
     $busy[] = 'gridctl service running';
@@ -2173,7 +2596,7 @@ $other_risks = other_root_start_risks( $other_service_units, $cron_lines, $rc_lo
 ## so such an entry only fails at start; it is worth removing, not a reason to stop the upgrade.
 if ( $other_risks ) {
     foreach ( $other_risks as $risk ) {
-        report( 'note', "$risk; the daemon will refuse to run as that account" );
+        report( 'note', "$risk; the daemon will refuse to run as that account", true );
     }
 } else {
     report( 'ok', "no other systemd unit, cron entry or rc.local runs gridctl as an account other than us3" );
@@ -2233,7 +2656,7 @@ if ( $webservers === null ) {
     report( 'note', "a web server or php-fpm is running (pid " . implode( ', ', array_keys( $webservers ) )
                    . "). If this is this host's first --apply after pulling 4.3.0 code, stop it"
                    . " first (README: \"Upgrading a host\") -- nothing here can tell a first"
-                   . " transition apart from a routine re-run, so this is a note, not a failure." );
+                   . " transition apart from a routine re-run, so this is a note, not a failure.", true );
 } else {
     report( 'ok', "no web server or php-fpm (httpd, apache2, nginx) is running" );
 }
@@ -2547,7 +2970,7 @@ if ( $live_crons ) {
         report_in_use( "$where still has " . count( $lines ) . " active LIMS cron entr"
                         . ( count( $lines ) === 1 ? 'y' : 'ies' ) . ": " . reason( implode( ' | ', $lines ) ) );
     }
-    $busy[] = 'LIMS cron entries active';
+    $busy[] = "LIMS cron entries active; php $self --cron-off --apply turns them off";
 } else {
     report( 'ok', "no LIMS cron entry is active" );
 }
@@ -2614,6 +3037,40 @@ function marked_local_clusters( array $active ) {
     } ) );
 }
 
+## The cluster step 3 sets $default_local_cluster to, with $why: the one --default-local-cluster gives,
+## else the only local entry, else, of several local entries, the one the template names ($template);
+## null when none of these settles it. Pure.
+function default_local_cluster_proposal( $given, array $local, $template, &$why = null ) {
+    $why = '';
+    if ( $given !== null ) {
+        $why = '--default-local-cluster';
+        return $given;
+    }
+    if ( count( $local ) === 1 ) {
+        $why = 'the only local entry';
+        return $local[ 0 ];
+    }
+    if ( $template !== null && count( $local ) > 1 && in_array( $template, $local, true ) ) {
+        $why = "the template's choice among the local entries " . implode( ', ', $local );
+        return $template;
+    }
+    return null;
+}
+
+## The $default_local_cluster of the deployed global_config.php.template, or null.
+function template_default_local_cluster() {
+    static $value = false;
+    global $wwwpath;
+
+    if ( $value === false ) {
+        $file  = "$wwwpath/common/global_config.php.template";
+        $vars  = is_file( $file ) ? config_vars( $file ) : null;
+        $value = is_string( $vars[ 'default_local_cluster' ] ?? null ) && $vars[ 'default_local_cluster' ] !== ''
+               ? $vars[ 'default_local_cluster' ] : null;
+    }
+    return $value;
+}
+
 ## A metascheduler pool is recognized the one way anything in this stack
 ## recognizes it -- a 'clusters' list -- which is this function's copy of
 ## gridctl's dispatch_is_pool_entry() (dispatch_policy.php). It has no host of its own to run env_script_lines/node-sizing/SSH
@@ -2649,7 +3106,7 @@ if ( $pools && is_file( $dispatch_policy_file ) ) {
             ## The pool refuses its own requests with this reason; the rest of the host converges.
             report( 'note', "metascheduler pool '$name' cannot dispatch and refuses new requests: "
                            . implode( '; ', $policy[ 'reasons' ] )
-                           . "; correct it or confirm it with a 'dispatch' key on the pool, or set it inactive" );
+                           . "; correct it or confirm it with a 'dispatch' key on the pool, or set it inactive", true );
         }
     }
 } elseif ( $pools ) {
@@ -2717,7 +3174,7 @@ foreach ( $active as $name => $c ) {
                         . "), left inactive" );
         $blockers = conversion_blockers( $want, $c );
         if ( $blockers ) {
-            report( 'note', "'$name' cannot be activated yet: " . implode( '; ', $blockers ) );
+            report( 'note', "'$name' cannot be activated yet: " . implode( '; ', $blockers ), true );
         }
         $converted[] = $name;
         unset( $active[ $name ] );
@@ -2762,7 +3219,7 @@ if ( $convert_http ) {
                         . "), left inactive" );
         $blockers = conversion_blockers( $want, $c );
         if ( $blockers ) {
-            report( 'note', "'$name' cannot be activated yet: " . implode( '; ', $blockers ) );
+            report( 'note', "'$name' cannot be activated yet: " . implode( '; ', $blockers ), true );
         }
         $converted[] = $name;
     }
@@ -2799,7 +3256,7 @@ if ( $site_admin_status === 'todo' ) {
                   . " $former_admin, the roles' former default, not necessarily this site's administrator", false );
 } elseif ( $site_admin_status === 'note' ) {
     report( 'note', "\$global_site_admin_email is $former_admin, the roles' former default; if this site's administrator"
-                  . " is someone else, rerun with --site-admin-email ADDRESS" );
+                  . " is someone else, rerun with --site-admin-email ADDRESS", true );
 } else {
     report( 'ok', "\$global_site_admin_email is set" );
 }
@@ -2844,26 +3301,30 @@ if ( !array_key_exists( 'single_tenant_deployment', $gc ) ) {
     report( 'ok', "\$single_tenant_deployment is " . var_export( (bool) $gc[ 'single_tenant_deployment' ], true ) );
 }
 
-## GUI requests name the host's own cluster 'localhost'
+## GUI requests name the host's own cluster 'localhost': $default_local_cluster says which entry that is.
+## It does not decide what is local; every entry with 'localhost' => true is (common's remote_exec).
 if ( !isset( $gc[ 'default_local_cluster' ] ) || !isset( $active[ $gc[ 'default_local_cluster' ] ] ) ) {
-    $marked   = marked_local_clusters( $active );
-    $proposal = $local_cluster ?? ( count( $marked ) === 1 ? $marked[ 0 ] : null );
+    $marked     = marked_local_clusters( $active );
+    $proposal   = default_local_cluster_proposal( $local_cluster, $marked,
+                                                  count( $marked ) > 1 ? template_default_local_cluster() : null, $proposal_why );
+    $candidates = ( $marked ? 'local entries: ' . implode( ', ', $marked ) : 'active entries: ' . implode( ', ', array_keys( $active ) ) );
     if ( $proposal !== null && !isset( $active[ $proposal ] ) ) {
         ## Writing the rest of the block around a bad cluster name would leave
         ## global_config.php naming a cluster that does not exist.
-        fatal( "--local-cluster '$proposal' is not an active cluster (candidates: "
-               . implode( ', ', array_keys( $active ) ) . ")" );
+        fatal( "--default-local-cluster '$proposal' is not an active cluster ($candidates)" );
     } elseif ( $proposal === null ) {
-        report( 'input', "set \$default_local_cluster (pass --local-cluster; candidates: " . implode( ', ', array_keys( $active ) ) . ")" );
+        report( 'input', "set \$default_local_cluster, the cluster a request naming 'localhost' goes to; every entry with"
+                         . " 'localhost' => true stays local either way (pass --default-local-cluster; $candidates)" );
     } else {
-        report( 'todo', "set \$default_local_cluster = '$proposal'" );
+        report( 'todo', "set \$default_local_cluster = '$proposal'"
+                        . ( $local_cluster === null && count( $marked ) > 1 ? " ($proposal_why; --default-local-cluster picks another)" : '' ) );
         $managed[] = '$default_local_cluster = ' . var_export( $proposal, true ) . ';';
     }
 } elseif ( $local_cluster !== null && $local_cluster !== $gc[ 'default_local_cluster' ] ) {
     if ( !isset( $active[ $local_cluster ] ) ) {
-        report( 'FAIL', "--local-cluster '$local_cluster' is not an active cluster" );
+        report( 'FAIL', "--default-local-cluster '$local_cluster' is not an active cluster" );
     } else {
-        report( 'todo', "change \$default_local_cluster from '{$gc['default_local_cluster']}' to '$local_cluster' (--local-cluster)" );
+        report( 'todo', "change \$default_local_cluster from '{$gc['default_local_cluster']}' to '$local_cluster' (--default-local-cluster)" );
         $managed[] = '$default_local_cluster = ' . var_export( $local_cluster, true ) . ';';
         $proposal  = $local_cluster;
     }
@@ -3011,9 +3472,9 @@ if ( $bridge_dir !== null && !$remove_retired ) {
 } elseif ( $bridge_dir !== null ) {
     list( $bridge_dirty, $bridge_git_err, $bridge_git_rc ) = capture( 'GIT_OPTIONAL_LOCKS=0 git -c safe.directory=* -C ' . escapeshellarg( $bridge_dir ) . ' status --porcelain' );
     if ( $bridge_git_rc !== 0 ) {
-        report( 'note', "$bridge_dir: git could not read its status, so --remove-retired left it in place: " . reason( $bridge_git_err ) );
+        report( 'note', "$bridge_dir: git could not read its status, so --remove-retired left it in place: " . reason( $bridge_git_err ), true );
     } elseif ( trim( $bridge_dirty ) !== '' ) {
-        report( 'note', "$bridge_dir has local changes, so --remove-retired left it in place" );
+        report( 'note', "$bridge_dir has local changes, so --remove-retired left it in place", true );
     } else {
         report( 'todo', "move the Airavata bridge $bridge_dir into the backup directory" );
         if ( $apply && confirm( "Move $bridge_dir into the backup directory?" ) ) {
@@ -3024,6 +3485,31 @@ if ( $bridge_dir !== null && !$remove_retired ) {
                 report( 'done', "$bridge_dir is in $bridge_to" );
             } else {
                 report( 'FAIL', "could not move $bridge_dir: " . reason( $bridge_err ) );
+            }
+        }
+    }
+}
+
+## ~us3/lims/bin/cluster_config.php, the status-probe list cluster_status.php read before 4.3.0
+## (ultrascan-tickets#1410). 4.3.0 probes the clusters global_config.php has active, through each
+## entry's status_script, and nothing reads the file; gridctl's .gitignore keeps it out of git, so
+## no pull removes it. --apply moves it into this run's backup directory, where a backout finds
+## it; its status lines show where gridctl's status/slurm is on each cluster, which step 8's
+## status_script needs. Left in place while the installed cluster_status.php still reads it.
+$old_probe_file = "$us3bin/cluster_config.php";
+if ( is_file( $old_probe_file ) || is_link( $old_probe_file ) ) {
+    if ( reads_old_probe_file( "$gridctl_dir/cluster_status.php" ) ) {
+        report( 'note', "$old_probe_file stays: the installed $gridctl_dir/cluster_status.php still reads it" );
+    } else {
+        report( 'todo', "move $old_probe_file, which 4.3.0 no longer reads, into the backup directory" );
+        if ( $apply && confirm( "Move $old_probe_file into the backup directory?" ) ) {
+            $probe_to = ensure_backup_dir() . '/lims-bin-cluster_config.php';
+            list( , $probe_err, $probe_rc ) = capture( 'mv ' . escapeshellarg( $old_probe_file ) . ' ' . escapeshellarg( $probe_to ) );
+            if ( $probe_rc === 0 ) {
+                $changes++;
+                report( 'done', "$old_probe_file is in $probe_to; its status lines show where gridctl's status/slurm is on each cluster, for step 8's status_script" );
+            } else {
+                report( 'FAIL', "could not move $old_probe_file: " . reason( $probe_err ) );
             }
         }
     }
@@ -3442,8 +3928,8 @@ function runtime_advisory_installs( array $plan, array $gc, $group_ok, $group, $
     }
     if ( !$table_ready ) {
         return [ [], true, [ 'FAIL', "--runtime-advisory: gfac.runtime_prediction doesn't exist and the gfac account"
-                                   . " can't create it, so the advisory would record nothing; nothing is installed."
-                                   . " An account with CREATE on gfac can create it (mysql gfac < $pilot_sql); then rerun" ] ];
+                                   . " can't create it, so the advisory would record nothing; nothing is installed; "
+                                   . gfac_grants_remedy() . " (the table's SQL: $pilot_sql)" ] ];
     }
     return [ array_values( array_filter( array_column( $plan, 3 ) ) ), false, null ];
 }
@@ -3516,15 +4002,12 @@ function runtime_prediction_create_outcome( $create_sql, $create_ok, $create_err
     if ( in_array( (int) $create_errno, [ 1142, 1044 ], true ) ) {
         ## 1142 (command denied) / 1044 (access denied to database): the gfac
         ## account lacking CREATE is an expected, optional gap for this
-        ## pilot-scoped table, not an upgrade failure. An account that does
-        ## have CREATE on gfac can still create it by hand with the same file.
-        ## Absolute path: a relative path here fails for an
-        ## operator running the suggested command from anywhere but the
-        ## dbutils checkout itself.
+        ## pilot-scoped table, not an upgrade failure. uslims_permissions.php
+        ## grants the account CREATE, and the next run creates the table
+        ## (ultrascan-tickets#1406: a tool, not hand-typed SQL).
         return runtime_pilot_gap( "gfac account lacks privilege to create the optional runtime advisory"
                         . " pilot table: " . reason( (string) $create_error )
-                        . "; an account with CREATE on gfac can run it by hand:"
-                        . " mysql gfac < $runtime_table_sql", $advisory_on );
+                        . "; " . gfac_grants_remedy() . " (the table's SQL: $runtime_table_sql)", $advisory_on );
     }
     return [ 'FAIL', "could not create gfac.runtime_prediction: " . reason( (string) $create_error ) ];
 }
@@ -3547,8 +4030,7 @@ function runtime_prediction_alter_outcome( $alter_sql, $alter_ok, $alter_errno, 
         return runtime_pilot_gap( "gfac account lacks privilege to add the optional runtime advisory"
                         . " pilot table's prediction_cluster and maxwall_reference_seconds columns, so every record will fail until they exist: "
                         . reason( (string) $alter_error )
-                        . "; an account with ALTER on gfac can run it by hand:"
-                        . " mysql gfac < $runtime_table_alter_sql", $advisory_on );
+                        . "; " . gfac_grants_remedy() . " (the columns' SQL: $runtime_table_alter_sql)", $advisory_on );
     }
     return [ 'FAIL', "could not add gfac.runtime_prediction's prediction_cluster and maxwall_reference_seconds columns: "
                     . reason( (string) $alter_error ) ];
@@ -3614,6 +4096,14 @@ function gfac_runtime_table_alter_privileged( array $grants ) {
     return false;
 }
 
+## What the gfac checks here and in migrations/ tell root to run where the gfac account lacks
+## CREATE or ALTER on gfac: a tool, reading MariaDB root from db_config.php, not hand-typed SQL
+## (ultrascan-tickets#1406). With those privileges the next run makes each change itself.
+function gfac_grants_remedy() {
+    return "as root, in " . __DIR__ . ", run php uslims_permissions.php --gfac-grants --gfac-grants-fix"
+        . " (it grants the gfac account CREATE, ALTER and INDEX on gfac), then rerun";
+}
+
 ## SHOW GRANTS rows for the connected account, as plain strings. Separated
 ## from gfac_runtime_table_create_privileged() so that function stays pure
 ## and testable without a database.
@@ -3671,8 +4161,8 @@ if ( !is_file( $runtime_table_sql ) ) {
             ## neither, so without this, --check would report this as a
             ## pending change forever that --apply could never actually make.
             list( $status, $message ) = runtime_pilot_gap( "gfac account lacks privilege to add the optional runtime advisory"
-                  . " pilot table's prediction_cluster and maxwall_reference_seconds columns, so every record will fail until they exist; an account with ALTER"
-                  . " on gfac can run it by hand: mysql gfac < $runtime_table_alter_sql", $advisory_on_after );
+                  . " pilot table's prediction_cluster and maxwall_reference_seconds columns, so every record will fail until they exist; "
+                  . gfac_grants_remedy(), $advisory_on_after );
             report( $status, $message );
         } else {
             report( 'todo', "add gfac.runtime_prediction.prediction_cluster[_source] and maxwall_reference_seconds columns"
@@ -3707,8 +4197,7 @@ if ( !is_file( $runtime_table_sql ) ) {
         ## reliable enough for --check alone to depend on, so it is
         ## reliable enough for --apply to skip the doomed attempt on too.
         list( $status, $message ) = runtime_pilot_gap( "gfac account lacks privilege to create the optional runtime advisory"
-              . " pilot table; an account with CREATE on gfac can run it by hand:"
-              . " mysql gfac < $runtime_table_sql", $advisory_on_after );
+              . " pilot table; " . gfac_grants_remedy(), $advisory_on_after );
         report( $status, $message );
     } else {
         report( 'todo', "create gfac.runtime_prediction (runtime advisory pilot)" );
@@ -3809,6 +4298,43 @@ foreach ( $old_crons as $where => $text ) {
 }
 if ( !$old_crons ) {
     report( 'ok', "no gridctl.php, gridctl_pro.php or gridctl_dev.php cron entries remain" );
+}
+
+## gridctl's dispatch_heartbeat_check.php is how anyone hears that the dispatch worker died while a
+## pool is active, and it runs only from cron, as us3. us3lims-roles adds its line on a host the play
+## builds; on a host upgraded by hand nothing did. It goes in commented out with the idle step's mark:
+## live, it would fail a rerun's idle check and alert on the worker stopped for the upgrade. A line
+## already running it, live or not, is left alone, since a commented-out one may be off on purpose; a
+## line that only names the file (test -f on it) doesn't count.
+$heartbeat_script = "$gridctl_dir/dispatch_heartbeat_check.php";
+if ( is_file( $heartbeat_script ) ) {
+    $cron_tabs = lims_crontab_texts( $cron_tab_error );
+    $heartbeat_places = cron_places_running( $cron_tabs, 'dispatch_heartbeat_check.php' );
+    if ( $heartbeat_places ) {
+        report( 'ok', "a cron line runs the dispatch heartbeat check ("
+                      . implode( ', ', array_map( function ( $w ) { return $w === 'us3' ? 'us3 crontab' : $w; }, $heartbeat_places ) ) . ")" );
+    } elseif ( $cron_tab_error !== '' ) {
+        report( 'note', "the dispatch heartbeat check was not added: the us3 crontab could not be read, and a line there may run it" );
+    } else {
+        report( 'todo', "/etc/crontab: add the dispatch heartbeat check (" . heartbeat_cron_line( $heartbeat_script )
+                        . "), commented out with " . lims_upgrade_cron_mark() . " like the other LIMS lines while the host is idle" );
+        if ( $apply && confirm( "Add the dispatch heartbeat check to /etc/crontab?" ) ) {
+            $crontab_before = $cron_tabs[ '/etc/crontab' ];
+            ## A crontab is not PHP, so this write must not be lint-checked.
+            write_file( '/etc/crontab', crontab_with_heartbeat( $crontab_before, $heartbeat_script ), false );
+            $crontab_after = (string) @file_get_contents( '/etc/crontab' );
+            $crontab_lost = array_values( array_diff( array_filter( explode( "\n", $crontab_before ), 'strlen' ), explode( "\n", $crontab_after ) ) );
+            if ( $crontab_lost ) {
+                report( 'FAIL', "/etc/crontab lost " . count( $crontab_lost ) . " line(s) adding the dispatch heartbeat check; the original is in "
+                                . backup_path( '/etc/crontab' ) . ": " . reason( implode( ' | ', $crontab_lost ) ) );
+            } elseif ( strpos( $crontab_after, lims_upgrade_cron_mark() . heartbeat_cron_line( $heartbeat_script ) ) === false ) {
+                report( 'FAIL', "/etc/crontab was written but does not have the dispatch heartbeat check" );
+            } else {
+                report( 'done', "/etc/crontab: dispatch heartbeat check added, commented out with " . lims_upgrade_cron_mark()
+                                . "; it comes back on with the other LIMS lines (original in " . backup_path( '/etc/crontab' ) . ")" );
+            }
+        }
+    }
 }
 
 ## Joins a backslash-continued directive ("Header set \\\nContent-Security-
@@ -3998,7 +4524,7 @@ if ( $apache === null ) {
         }
         list( $mods ) = capture( 'apachectl -M' );
         if ( strpos( $mods, 'headers_module' ) === false ) {
-            report( 'note', "mod_headers is not loaded, so Apache sends no CSP header; enable it" );
+            report( 'note', "mod_headers is not loaded, so Apache sends no CSP header; enable it", true );
         }
     }
 }
@@ -4227,7 +4753,14 @@ if ( $verify_all ) {
             report( 'ok', "every active cluster has what cluster_status.php needs to probe it" );
         }
 
-        report_clusters_without_env_script_lines( $final_clusters );
+        $template_entries = [];
+        foreach ( array_keys( $final_clusters ) as $entry_name ) {
+            $template_entry = template_cluster( (string) $entry_name );
+            if ( $template_entry !== null ) {
+                $template_entries[ $entry_name ] = $template_entry;
+            }
+        }
+        report_clusters_without_env_script_lines( $final_clusters, $template_entries, $wwwpath );
 
         ## sbatch_directives the submission code refuses, checked with its own rule (common's jobsubmit).
         $jobsubmit_file = rtrim( common_dir_default( $wwwpath ), '/' ) . '/class/jobsubmit.php';
@@ -4406,7 +4939,7 @@ if ( $installation_checker === '' ) {
                                               . ' --quiet --dbinst-root=' . escapeshellarg( "$wwwpath/uslims3" ) );
     $installation_failures = installation_check_failures( $check_out );
     foreach ( $installation_failures as $failure ) {
-        report( 'note', "installation check: $failure" );
+        report( 'note', "installation check: $failure", true );
     }
     if ( !$installation_failures ) {
         report( 'ok', "dbinst's installation check reports no failure" );
@@ -4436,6 +4969,10 @@ if ( $failures ) {
 } else {
     echo "All checks passed.\n";
 }
+if ( $quiet && $quiet_notes ) {
+    echo "--quiet left out $quiet_notes informational [note] line(s) (those that ask for action are shown above); "
+       . ( $apply ? "the report file has them.\n" : "run without --quiet to see them.\n" );
+}
 if ( $apply && $changes ) {
     global $util_backup_dir;
     if ( isset( $util_backup_dir ) && strlen( $util_backup_dir ) ) {
@@ -4452,22 +4989,19 @@ if ( $apply && $changes ) {
 ## still failing told the operator to bring the host back up as though the
 ## run had finished cleanly.
 if ( $apply && !$failures && !$needs_input && !$declined ) {
-    ## The preflight required an idle host, so this is a start, not a restart, and
-    ## it runs as us3: started as root the services would leave root-owned state.
+    ## The preflight required an idle host, so this is a start (a restart only when the unit still
+    ## reads active), through the us3-listen unit (services_start_hint()). The
+    ## services run as us3, by the unit's User=us3 or sudo -u us3: as root they would leave root-owned state.
+    $unit_loaded = us3_listen_unit_loaded( $unit_state );
     echo "\nFinish the upgrade in this order:\n"
-       . "  1. re-enable the LIMS cron entries that were commented out for the upgrade,\n"
-       . "     except any leftover gridctl.php, gridctl_pro.php or gridctl_dev.php entries\n"
-       . "     removed by step 6. Those scripts are no longer used; per-job monitors already\n"
-       . "     handle jobs. If the host has no dispatch heartbeat check yet (us3lims-roles\n"
-       . "     adds it), add it to /etc/crontab:\n"
-       . "     */5 * * * * us3 /usr/bin/php $us3bin/dispatch_heartbeat_check.php >/dev/null 2>&1\n"
-       . "  2. start the services as us3:   sudo -u us3 bash -c 'cd $us3bin && php services.php start'\n"
+       . "  1. turn the LIMS cron lines back on:\n"
+       . "     php $self --cron-on --apply\n"
+       . "     It turns on each line marked " . lims_upgrade_cron_mark() . ", the dispatch heartbeat check step 6\n"
+       . "     added among them, and lists what it turned on. A retired gridctl.php,\n"
+       . "     gridctl_pro.php or gridctl_dev.php line stays off: per-job monitors handle jobs.\n"
+       . "  2. " . services_start_hint( $unit_loaded, $unit_state === 'active' ) . "\n"
        . "  3. refresh the cluster health table once, so no cluster shows as stale:\n"
-       . "     sudo -u us3 php $gridctl_dir/cluster_status.php\n"
-       . "  4. verify that only the LIMS cron entries active before the upgrade were restored,\n"
-       . "     plus the dispatch heartbeat above; do not restore entries removed by step 6.\n"
-       . "     This prints nothing when none of the retired scripts is back:\n"
-       . "     crontab -l -u us3 2>/dev/null | grep -E 'gridctl(_pro|_dev)?\\.php' ; grep -rE 'gridctl(_pro|_dev)?\\.php' /etc/crontab /etc/cron.d 2>/dev/null\n";
+       . "     sudo -u us3 php $gridctl_dir/cluster_status.php\n";
 }
 ## See upgrade_exit_code(). The summary line is for callers that read --check's outcome.
 echo "SUMMARY failures=$failures pending=$pending input=$needs_input changes=$changes instance_failures=$instance_failures\n";
