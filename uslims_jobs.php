@@ -83,7 +83,9 @@ Options
 --getrundir                : print the remote job directory for a request (requires --reqid)
 --getrun                   : collect a request's job files from the cluster into $getrunbdir/db/HPCAnalysisRequestID (requires --reqid)
 --runinfo                  : display debugging info for a job collected by --getrun (requires --getrun)
---copyrun            queue : collect a request's job files and copy them to another cluster for testing (requires --reqid)
+--copyrun            queue : collect a request's job files and copy them to another cluster for testing, into its
+                             workdir/test/<this host>/db/HPCAnalysisRequestID, this host being listen-config.php's \$host_name
+                             (requires --reqid)
 --maxrss                   : maximum memory used report for selected database
 --get-prior-ids      n     : report n previously completed ids
 
@@ -2011,9 +2013,25 @@ if ( $getrundir || $getrun || $copyrun ) {
     ## instance's own $job['database']['host'], not a literal "localhost".
     $inputfile = "hpcinput-$dbhost-$db-$padreqid.tar";
 
-    ## submit_slurm's direct-ssh layout: one deterministic directory per
-    ## request, not the Airavata PROCESS_*/ directory this used to glob for.
-    $rundir = rtrim( $workdir, '/' ) . '/' . $db . sprintf( "-%06d", $reqid );
+    ## submit_slurm's direct-ssh layout: one directory per request, not the
+    ## Airavata PROCESS_*/ directory this used to glob for. The job's script names
+    ## it (a remote job's is <workdir>/ultrascan/<submitting host>/<database>-<request>,
+    ## ultrascan-tickets#1422); a request whose script names none is in the layout
+    ## before that, <workdir>/<database>-<request>.
+    ## A query that fails is not a request without a script: falling back would name the old layout's
+    ## directory for a job that ran elsewhere. $db is one of existing_dbs(), checked above.
+    $reqno  = (int) $reqid;
+    $stmt   = @mysqli_prepare( $db_handle, "SELECT jobfile FROM `$db`.HPCAnalysisResult WHERE HPCAnalysisRequestID = ?"
+                                           . " ORDER BY HPCAnalysisResultID DESC LIMIT 1" );
+    $jobres = $stmt && mysqli_stmt_bind_param( $stmt, 'i', $reqno ) && mysqli_stmt_execute( $stmt )
+            ? mysqli_stmt_get_result( $stmt ) : false;
+    if ( !$jobres ) {
+        error_exit( "could not read request $reqid's job script from $db.HPCAnalysisResult: "
+                    . ( $stmt ? mysqli_stmt_error( $stmt ) : mysqli_error( $db_handle ) ) );
+    }
+    $jobrow = mysqli_fetch_object( $jobres );
+    $rundir = job_dir_from_script( $jobrow ? $jobrow->{ 'jobfile' } : '' )
+              ?? rtrim( $workdir, '/' ) . '/' . $db . sprintf( "-%06d", $reqid );
 
     echoline();
     echo "$login:$rundir\n";
@@ -2167,7 +2185,14 @@ if ( $getrundir || $getrun || $copyrun ) {
         error_exit( "$global_config_file \$cluster_details['$copyrun'] does not have 'workdir' set" );
     }
 
-    $dworkdir = $cluster_details[ $copyrun ]['workdir'] . "/test/$db/$reqid";
+    ## This host's name keeps two LIMS hosts' copies of the same database and request apart in a work
+    ## area they share (ultrascan-tickets#1422).
+    $dhost = test_copy_host( $host_name ?? '' );
+    if ( $dhost === '' ) {
+        error_exit( "$us3bin/listen-config.php's \$host_name ('" . ( $host_name ?? '' ) . "') is not this host's name; --copyrun"
+                    . " names its test copy by it, so another LIMS host's copy of $db request $reqid does not replace it" );
+    }
+    $dworkdir = $cluster_details[ $copyrun ]['workdir'] . "/test/$dhost/$db/$reqid";
     $dlogin   = $cluster_details[ $copyrun ]['login'];
     ## Same reasoning as $local above,
     ## for the --copyrun destination cluster.

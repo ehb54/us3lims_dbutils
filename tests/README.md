@@ -143,3 +143,17 @@ Runs as root in the same images, since the modes write `/etc/crontab`, `/etc/cro
 - `--cron-on` lists the retired controller it leaves off and the line off on purpose it leaves alone; with `--apply` the crontabs are as they were before `--cron-off`, the inventory and lint lines, the `exec`'d monitor and `/etc/cron.d/crontab` included, except that the retired controller stays off and step 6's heartbeat line is on; a second run changes nothing;
 - `--cron-off` with `--cron-on`, or either with `--status`, is refused; with us3's crontab unreadable the run fails, saying so, and still turns off the lines elsewhere.
 
+
+## job_dir_test.sh (ultrascan-tickets#1422)
+
+Runs in the same images. `uslims_jobs.php --getrundir`, `--getrun` and `--copyrun` take a request's run directory from the last `cd` line of its job script (`HPCAnalysisResult.jobfile`), through `utility.php`'s `job_dir_from_script()`. A remote job runs in `<workdir>/ultrascan/<submitting host>/<database>-<request>`. The tests check that it takes the last `cd` line when the cluster's env_script_lines change directory first, and that it takes none from a script without one, from no script, from a `cd` with characters submission refuses, or from a CRLF line. A relative workdir is kept as it is.
+It also checks `test_copy_host()`, the name `--copyrun` files a test copy under: `listen-config.php`'s `$host_name`, lowercased, and none while it is unset, still the template's placeholder, or not a host name.
+
+## jobs_getrun_test.sh (ultrascan-tickets#1422)
+
+Runs as root in the same images, and runs `uslims_jobs.php` as us3 against a throwaway MariaDB, with `'localhost' => true` cluster entries and a stand-in `rsync` that copies between local paths:
+
+- `--getrundir` names the directory a job's script changed into, and the layout before #1422 for a request whose script names none, exiting 0 for both;
+- with an account that can read the request but not its result, `--getrundir` and `--copyrun` exit non-zero, saying the job's script could not be read: they name no directory and fetch nothing;
+- two LIMS hosts each copying their own request 42 of `uslims3_Demo` into one shared work area get `<workdir>/test/<host>/uslims3_Demo/42` each, holding their own job's files;
+- `--copyrun` exits non-zero while `$host_name` is still the template's placeholder.
