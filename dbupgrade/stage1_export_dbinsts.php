@@ -6,6 +6,7 @@ $compresswith = "pigz --fast";
 $compressext  = "gz";
 
 include "../utility.php";
+require_once "../charset.php";
 
 $notes = <<<__EOD
 usage: $self {options} dbhost {config_file}
@@ -19,6 +20,7 @@ Options
 
 --help                 : print this information and exit
 --db                   : specify db to upgrade (can be specified multiple times)
+--keep-text db.table.column : leave this column's UTF-8 text stored in latin1 as it is (can be specified multiple times)
 
 
 __EOD;
@@ -27,6 +29,7 @@ $u_argv = $argv;
 array_shift( $u_argv ); # first element is program name
 
 $use_dbs             = [];
+$keep_text           = [];
 $debug               = 0;
 
 while( count( $u_argv ) && substr( $u_argv[ 0 ], 0, 1 ) == "-" ) {
@@ -41,6 +44,14 @@ while( count( $u_argv ) && substr( $u_argv[ 0 ], 0, 1 ) == "-" ) {
                 error_exit( "ERROR: option '$arg' requires an argument\n$notes" );
             }
             $use_dbs[] = array_shift( $u_argv );
+            break;
+        }
+        case "--keep-text": {
+            array_shift( $u_argv );
+            if ( !count( $u_argv ) ) {
+                error_exit( "ERROR: option '$arg' requires an argument\n$notes" );
+            }
+            $keep_text[] = array_shift( $u_argv );
             break;
         }
         case "--debug": {
@@ -148,6 +159,11 @@ foreach ( $dbnames_used as $k => $v ) {
 echo "All metadata found\n";
 echoline( '=' );
 
+## The text is read and written as utf8mb4; a unique key that would collide stops the export here.
+echo "Checking every dbinstance's text before the move to " . charset_target_collation() . "\n";
+$charset_repairs = charset_export_checks( $db_handle, array_keys( $dbnames_used ), charset_keep_by_db( $keep_text ) );
+echoline( '=' );
+
 # make & change to directory
 newfile_dir_init( "export-$use_dbhost" );
 if ( !chdir( $newfile_dir ) ) {
@@ -198,7 +214,7 @@ foreach ( $dbnames_used as $db => $val ) {
     run_cmd( $cmd );
 
     $dumpfile = "export-$use_dbhost-$db.sql";
-    $cmd = "mysqldump --defaults-file=../my.cnf -u root --no-create-info --complete-insert";
+    $cmd = "mysqldump --defaults-file=../my.cnf -u root --default-character-set=utf8mb4 --no-create-info --complete-insert";
 
     $schema_file = "../../schema_rev_tmp_$db.sql";
     if ( !file_exists( $schema_file ) ) {
@@ -229,6 +245,11 @@ foreach ( $dbnames_used as $db => $val ) {
     }
     echo "complete: exporting $db to $dumpfile\n";
     $dumped[] = $dumpfile;
+
+    $charsetfile = charset_package_file( $use_dbhost, $db );
+    echo "starting: the repair list and table fingerprints of $db to $charsetfile\n";
+    charset_write_record( $db_handle, $db, $charset_repairs[ $db ], $ignore_tables, $charsetfile );
+    $extra_files[] = $charsetfile;
 
     $cdumpfile = "$dumpfile.$compressext";
     echo "starting: compressing $dumpfile with $compresswith\n";

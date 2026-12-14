@@ -379,6 +379,25 @@ the new release. Run it the way "Upgrading a host" says, from the same root logi
    - optionally sends email report with statistics
  - uslims_daily_rsync.php
    - runs rsync of daily backups   
+### Character set conversion (uslims_charset.php)
+ - use : move a host's databases to the standard character set, utf8mb4 with utf8mb4_unicode_ci (JSON columns stay utf8mb4_bin)
+ - older hosts store text as latin1. The web pages send UTF-8 over a latin1 connection, so a name such as Jürgen typed in a page is stored as UTF-8 bytes in a latin1 column and reads as JÃ¼rgen once converted plainly; text from the desktop is real latin1. The conversion keeps the second kind and repairs the first
+ - ```php uslims_charset.php --report```
+   - read-only: the engines, character sets and collations in use, per database and for the whole server
+ - ```php uslims_charset.php --check [--db dbname]```
+   - read-only, per dbinstance (all of them without --db): for each latin1 column with text outside ASCII, how many rows are real latin1 and how many hold UTF-8, with samples of how they read now and once repaired; the columns with UTF-8 are the ones the conversion repairs
+   - also lists utf8mb4 columns holding UTF-8 that was read as latin1 and copied there (for example people_audit rows written by triggers); these are a record of what was stored at the time and are left as they are
+   - also lists unique keys whose values would be equal under utf8mb4_unicode_ci (jurgen and jürgen, for example), both as the load first writes them and as the repair leaves them, comparing only the prefix of a prefix key; exits 1 when there are any. The keys checked are the dbinstance's own; a key that only the new us3.sql adds is not checked. Change one value of each pair by hand before the export: the export refuses to start while any remain
+   - real latin1 text that happens to form valid UTF-8 cannot be told apart from it; check the samples, and pass ```--keep-text dbname.table.column``` to leave a column as stored (the export takes the same option)
+ - ```php uslims_charset.php --convert-shared [--db dbname] [--apply]```
+   - converts gfac, newus3, uslims3_global and us3_notice in place: runs the same checks first, then changes the database and table defaults and each text column (keeping its type, default and comment; JSON columns are left as utf8mb4_bin), then repairs the UTF-8 stored in latin1, keeping each ON UPDATE timestamp. A collision in any of them stops it before any change
+   - a dry run unless --apply: lists what it would do and changes nothing. Take a backup first
+   - if it stops partway, run it again: the columns converted but not yet repaired are kept in a table us3_charset_repair_pending in that database, repaired by the next run, and the table is removed once it is empty
+ - where it runs
+   - run the exports with the site offline: the web server stopped and the gridctl services and LIMS cron lines off, as in the first step of "Upgrading a host". The export already refuses a host with unfinished jobs, and a change made after the checks would show up as a table that differs at the import
+   - the dbinstances are converted by their dump and reload, in dbupgrade (stage1, stage2; also the way for a host converting without moving) and in dbmigrate (stage2, stage3): see those sections. The shared databases are converted in place with --convert-shared, on the host that keeps them
+   - the server's own default character set (a us3lims-roles setting) is switched to utf8mb4 for a host only after its conversion
+
 ### dbmigrate
  - use : move dbinstances from one server to another
  - on the server to export
@@ -388,6 +407,8 @@ the new release. Run it the way "Upgrading a host" says, from the same root logi
      - extracts metadata, then you can edit, for example to manually remove dbinstance or adjust metadata
      - optionally extracts named databases (see --help for usage details)
    - ```php stage2_export_databases.php dbhost```
+     - first runs the character set checks on every database ("Character set conversion" above) and stops, writing nothing, if a unique key would collide
+     - dumps the data as utf8mb4, and puts in the package each database's repair list and a fingerprint of each table's content as the import should find it
      - extracts databases, each instance's config (its overlay for a migrated instance, found as "Instance discovery during upgrades" describes; kept for reference, stage3 writes the new config) and packages with metadata in a tar file
      - optionally renames databases (see --help for usage details)
    - copy the ```export-full-dbhost.tar``` file to the server to import
@@ -395,6 +416,9 @@ the new release. Run it the way "Upgrading a host" says, from the same root logi
  - on the server to import 
    - ```php -d mysqli.allow_local_infile=On stage3_import_databases.php export_dbhost this_dbhost ipaddress_of_this_dbhost```
      - the -d mysqli is needed for importing metadata from the xml
+     - refuses, before creating anything, a package without each database's repair list (one exported before this release), or with a text value that would no longer fit its column in the new us3.sql once loaded as utf8mb4 (a long TEXT value grows, and UTF-8 stored in latin1 doubles until it is repaired; the load would cut it short without an error)
+     - creates each database as utf8mb4_unicode_ci, loads us3.sql and the data as utf8mb4, repairs the listed columns, then loads the routines (us3_procedures.sql); then compares every table's content with the fingerprints from the export and lists the tables that differ (exit 1)
+     - a FLOAT or DOUBLE value is compared as the server writes it as text, which can differ between MariaDB releases, so a moved table with such columns may be listed as differing when its values are the same
    - ```php uslims_people.php --update```
      - to set the newus3.people and pws in the newly created databases
    - ```php uslims_permissions.php --grant-integrity dbname --grant-integrity-fix```
@@ -409,8 +433,10 @@ the new release. Run it the way "Upgrading a host" says, from the same root logi
   - use: upgrade existing dbinstances on a server to the latest us3_sql sql & procedures 
   - stage1_export_dbinsts.php
     - exports all dbinstances and record counts
+    - first runs the character set checks on every dbinstance ("Character set conversion" above) and stops, writing nothing, if a unique key would collide; dumps the data as utf8mb4 and puts each dbinstance's repair list and table fingerprints in the package
   - stage2_import_dbinsts.php
     - drops dbinstance databases, creates new from latest us3_sql, imports stage1 exported data, compares record counts
+    - the character set conversion: refuses, before the drop, a package without each dbinstance's repair list or with a text value that would no longer fit its new column once loaded as utf8mb4; creates each database as utf8mb4_unicode_ci and loads us3.sql and the data as utf8mb4; after the data, and before the routines (us3_procedures.sql), repairs the UTF-8 stored in latin1 in the listed columns (only rows outside ASCII that are valid UTF-8, keeping each ON UPDATE timestamp); then compares every table's content with the export's fingerprints and lists the tables that differ next to the record counts (exit 1)
     - before the drop, checks every dump's tables (empty ones included) and columns against the latest us3_sql schema and stops, dropping nothing, if any is missing (stage3_import_databases.php does the same before creating any dbinstance)
     - before the drop, applies every dbinstance's grants (defined once in instance_grants.php) and stops, dropping nothing, if one fails (stage3_import_databases.php does the same before creating any dbinstance); grants go to localhost and '%' only, never to the server's host name, which MariaDB ignores under skip-name-resolve
     - the dispatch tables (dispatch_request, dispatch_attempt, dispatch_event) are defined once in us3_sql's us3_dispatch.sql, which us3.sql loads and uslims_upgrade.php applies in place, and dbmigrate exports them even when its schema rev predates them
