@@ -69,7 +69,10 @@ and edit with appropriate values
 require "../utility.php";
 require_once "../instance_grants.php";
 require_once "../row_versions.php";
+require_once "../charset.php";
 $row_version_failures = [];
+$charset_failures     = [];
+$charset_checked      = [];
 file_perms_must_be( $use_config_file );
 require $use_config_file;
 
@@ -203,6 +206,11 @@ foreach ( $dbnames_used as $db => $val ) {
         $errors .= "Missing file in tar package '$cdumpfile'\n";
     }
 }
+$charset_files = [];
+foreach ( $dbnames_used as $db => $val ) {
+    $charset_files[ $db ] = charset_package_file( $export_dbhost, $db );
+}
+$errors .= charset_records_missing( $charset_files );
 
 if ( strlen( $errors ) ) {
     error_exit( "ERRORS:\n" . $errors . "Terminating" );
@@ -260,7 +268,7 @@ if ( get_yn_answer( "create dbinstances" ) ) {
     foreach ( $dbnames_used as $db => $val ) {
         $dumps[ $db ] = [ "export-$export_dbhost-$db.sql.$compressext", "export-$export_dbhost-$db-autoincrements.sql" ];
     }
-    $errors = preflight_instance_imports( $db_handle, "mysql --defaults-file=$cwd/my.cnf -u root", $limsdbpath, $dumps );
+    $errors = preflight_instance_imports( $db_handle, "mysql --defaults-file=$cwd/my.cnf -u root", $limsdbpath, $dumps, charset_preflight_lengths( $charset_files ) );
     if ( strlen( $errors ) ) {
         error_exit( "ERRORS (nothing was created):\n" . $errors . "Terminating" );
     }
@@ -295,7 +303,7 @@ if ( get_yn_answer( "create dbinstances" ) ) {
         $secure_pw   = $res->{ 'secure_pw' };
         ## the grants were applied before this loop
         $querys = [
-    "CREATE database $db"
+    "CREATE database $db CHARACTER SET utf8mb4 COLLATE " . charset_target_collation()
         ];
         foreach ( $querys as $q ) {
     # echo "query: $q\n";
@@ -306,7 +314,6 @@ if ( get_yn_answer( "create dbinstances" ) ) {
         }
         $cmds = [
     "cd $limsdbpath && mysql --defaults-file=$cwd/my.cnf -u root $db < us3.sql"
-    ,"cd $limsdbpath && mysql --defaults-file=$cwd/my.cnf -u root $db < us3_procedures.sql"
         ];
         foreach ( $cmds as $c ) {
             echo "running: $c\n";
@@ -343,8 +350,8 @@ if ( get_yn_answer( "create dbinstances" ) ) {
         }
 
         $cmds = [
-    "$uncompresswith $sqldata | mysql --defaults-file=$cwd/my.cnf -u root $db"
-    ,"mysql --defaults-file=$cwd/my.cnf -u root $db < export-$export_dbhost-$db-autoincrements.sql"
+    "$uncompresswith $sqldata | mysql --defaults-file=$cwd/my.cnf -u root --default-character-set=utf8mb4 $db"
+    ,"mysql --defaults-file=$cwd/my.cnf -u root --default-character-set=utf8mb4 $db < export-$export_dbhost-$db-autoincrements.sql"
             ];
         foreach ( $cmds as $c ) {
             echo "running: $c\n";
@@ -352,6 +359,22 @@ if ( get_yn_answer( "create dbinstances" ) ) {
             if ( trim( $res ) != '' ) {
                 echo "command returns: $res\n";
             }
+        }
+
+        ## The text repair runs before the triggers exist, then the content is compared with the export's
+        check_db();
+        $charset_problems = charset_import_finish( $db_handle, $db, $charset_files[ $db ] );
+        $charset_checked[ $db ] = true;
+        if ( $charset_problems ) {
+            $charset_failures[ $db ] = $charset_problems;
+        }
+
+        ## The routines after the repair and the content check
+        $c = "cd $limsdbpath && mysql --defaults-file=$cwd/my.cnf -u root $db < us3_procedures.sql";
+        echo "running: $c\n";
+        $res = run_cmd( $c );
+        if ( trim( $res ) != '' ) {
+            echo "command returns: $res\n";
         }
 
         ## The repairs, the counter reset and the triggers, then the routines and triggers recorded as
@@ -387,6 +410,19 @@ if ( get_yn_answer( "create dbinstances" ) ) {
     }
 }
 
+if ( $charset_checked ) {
+    echoline();
+    echo "Verifying table contents\n";
+    foreach ( array_keys( $charset_checked ) as $db ) {
+        if ( empty( $charset_failures[ $db ] ) ) {
+            echo "$db: every table's content matches the export\n";
+        } else {
+            echo "ERROR: $db: " . count( $charset_failures[ $db ] ) . " table(s) differ from the export:\n  "
+               . implode( "\n  ", $charset_failures[ $db ] ) . "\n";
+        }
+    }
+}
+
 if ( !empty( $row_version_failures ) ) {
     echoline();
     echo "Row versions are not complete in " . count( $row_version_failures ) . " instance(s); fix each as named,"
@@ -394,5 +430,8 @@ if ( !empty( $row_version_failures ) ) {
     foreach ( $row_version_failures as $db => $error ) {
         echo "  $db: $error\n";
     }
+    exit( 1 );
+}
+if ( !empty( $charset_failures ) ) {
     exit( 1 );
 }
