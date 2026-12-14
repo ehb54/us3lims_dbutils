@@ -567,6 +567,36 @@ function charset_convert_shared( $conn, $db, $apply, array $keep = [] ) {
     return [ $actions, [], $text ];
 }
 
+## Why the pages, which use the server's default character set, must not serve yet; empty when they may.
+function charset_serving_problems( $conn, array $instances ) {
+    $server   = charset_rows( $conn, "SELECT @@character_set_server AS cs" )[ 0 ][ 'cs' ];
+    $shared   = charset_shared_databases();
+    $defaults = [];
+    foreach ( array_merge( $instances, $shared ) as $db ) {
+        $res = schema_query( $conn, "SELECT DEFAULT_CHARACTER_SET_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ?", $db );
+        if ( !$res ) {
+            throw new RuntimeException( "could not read the default character set of $db: " . mysqli_error( $conn ) );
+        }
+        if ( $row = mysqli_fetch_row( $res ) ) {
+            $defaults[ $db ] = $row[ 0 ];
+        }
+    }
+    $converted = array_keys( array_filter( $defaults, function ( $cs ) { return $cs === 'utf8mb4'; } ) );
+    $problems  = [];
+    if ( $converted && $server !== 'utf8mb4' ) {
+        $problems[] = "the server's default character set is $server, but " . implode( ', ', $converted )
+                    . ( count( $converted ) === 1 ? ' has' : ' have' ) . " utf8mb4 as default: the pages name no character set,"
+                    . " so they would read and write that text as $server";
+    }
+    $instances_done = array_values( array_intersect( $converted, $instances ) );
+    $shared_left    = array_values( array_diff( array_intersect( array_keys( $defaults ), $shared ), $converted ) );
+    if ( $instances_done && $shared_left ) {
+        $problems[] = implode( ', ', $instances_done ) . ( count( $instances_done ) === 1 ? ' is' : ' are' ) . " converted to utf8mb4, but "
+                    . implode( ', ', $shared_left ) . ( count( $shared_left ) === 1 ? ' is' : ' are' ) . " not";
+    }
+    return $problems;
+}
+
 ## The package file carrying an instance's repair list and fingerprints from the export to the import.
 function charset_package_file( $host, $db ) {
     return "export-$host-$db-charset.json";

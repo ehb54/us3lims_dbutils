@@ -52,6 +52,7 @@ Runs as root in the same images. It builds a stack of 4.3.0 checkouts whose grid
 - `--check` creates no backup directory;
 - `--apply` keeps `report-<time>-pid<pid>.log` (mode 600, owned by the sudo user) in its backup directory, named after that directory, with the command, the OS, PHP and MariaDB versions, step 0's lines, the error that stopped it, and how the run ended;
 - an `--apply` that its check pass refuses creates nothing.
+- with the server's default latin1, an instance or a shared database with utf8mb4 as its default makes `--check` and `--apply` refuse before step 0, naming step 8 of "Upgrading a host", and `--apply` creates nothing; with the default utf8mb4, a converted instance next to a shared database that is not converted is refused too, and once both are converted the check goes on to step 0.
 
 ## gfac_grants_test.sh (ultrascan-tickets#1406)
 
