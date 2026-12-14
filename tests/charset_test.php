@@ -9,6 +9,7 @@
 
 $repo = dirname( __DIR__ );
 require_once "$repo/charset.php";
+require_once "$repo/row_versions.php";
 mysqli_report( MYSQLI_REPORT_OFF );
 
 $sock     = getenv( 'SRC_SOCK' );
@@ -192,6 +193,7 @@ function import_instance( $db, $dump ) {
         must( $root, "DELETE FROM $db.$t" );
     }
     prepare_imported_instance_schema( $root, $db );
+    row_version_import_relax( $root, $db );
     sh( "mysql --no-defaults -S $sock -u root --default-character-set=utf8mb4 $db < $dump" );
 }
 import_instance( 'cs_dst', $dump );
@@ -213,6 +215,8 @@ check( value( $root, "SELECT autoflowName FROM cs_dst.autoflowGMPReportEsignHist
        && value( $root, "SELECT autoflowName FROM cs_dst.autoflowGMPReportEsign" ) === 'run-Jürgen',
        "import: signed e-signature records repaired" );
 load( $sql_dir, 'cs_dst', 'us3_procedures.sql' );
+$error = row_version_import_complete( $root, 'cs_dst', $sql_dir, "mysql --no-defaults -S $sock -u root cs_dst", $root );
+check( $error === '', "import: row_version_import_complete after the repair", $error );
 check( value( $root, "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = 'cs_dst' AND CHARACTER_SET_NAME = 'latin1'" ) == 0,
        "import: no latin1 column left" );
 
@@ -235,10 +239,12 @@ foreach ( [ 'dbupgrade/stage2_import_dbinsts.php', 'dbmigrate/stage3_import_data
     $t = $src( $f );
     check( $before( $t, 'charset_records_missing', 'preflight_instance_imports' )
            && $before( $t, '-u root --default-character-set=utf8mb4 $db"', 'charset_import_finish' )
+           && $before( $t, 'charset_import_finish', 'row_version_import_complete( $db_handle' )
            && $before( $t, 'charset_import_finish', 'us3_procedures.sql' )
+           && $before( $t, 'us3_procedures.sql', 'row_version_import_complete( $db_handle' )
            && strpos( $t, 'charset_preflight_lengths( $charset_files )' ) !== false
            && strpos( $t, 'CHARACTER SET utf8mb4 COLLATE " . charset_target_collation()' ) !== false,
-           "$f: record and lengths checked before anything is dropped, repair after the utf8mb4 load and before the routines" );
+           "$f: record and lengths checked before anything is dropped, repair after the utf8mb4 load and before the routines and triggers" );
 }
 foreach ( [ 'dbupgrade/stage1_export_dbinsts.php' => 'table_record_counts', 'dbmigrate/stage2_export_databases.php' => 'table_record_counts' ] as $f => $first ) {
     $t = $src( $f );
