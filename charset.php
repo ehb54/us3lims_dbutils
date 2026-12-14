@@ -131,9 +131,10 @@ function charset_server_report( $conn ) {
 }
 
 ## The encoding check of $db, read-only. Per latin1 text column with bytes outside ASCII: rows of genuine
-## latin1 and rows of UTF-8 stored in latin1, with samples; 'repair' lists the columns holding the latter.
+## latin1 and rows of UTF-8 stored in latin1, with samples of each; 'repair' lists the columns holding the latter.
 ## 'copied' lists utf8mb4 columns holding UTF-8 that was read as latin1 and copied there (left as recorded).
-## [ 'columns' => [ [ table, column, high, latin1, utf8, samples => [ [ now, utf8 ], ... ] ] ], 'repair' => [ "t.c" ],
+## [ 'columns' => [ [ table, column, high, latin1, utf8, samples => [ [ now, utf8 ], ... ], latin1_samples => [ now, ... ] ] ],
+##   'repair' => [ "t.c" ],
 ##   'copied' => [ [ table, column, rows, samples ] ] ]; throws on a database error.
 function charset_encoding_check( $conn, $db, $samples = 3 ) {
     sql_identifier_or_die( $db );
@@ -152,12 +153,19 @@ function charset_encoding_check( $conn, $db, $samples = 3 ) {
                     continue;
                 }
                 $entry = [ 'table' => $c[ 'TABLE_NAME' ], 'column' => $c[ 'COLUMN_NAME' ], 'high' => (int) $r[ 'hi' ],
-                           'latin1' => (int) $r[ 'hi' ] - (int) $r[ 'dbl' ], 'utf8' => (int) $r[ 'dbl' ], 'samples' => [] ];
+                           'latin1' => (int) $r[ 'hi' ] - (int) $r[ 'dbl' ], 'utf8' => (int) $r[ 'dbl' ], 'samples' => [], 'latin1_samples' => [] ];
                 if ( $entry[ 'utf8' ] ) {
                     $out[ 'repair' ][] = "{$c['TABLE_NAME']}.{$c['COLUMN_NAME']}";
                     foreach ( charset_rows( $conn, "SELECT LEFT( CONVERT( $col USING utf8mb4 ), 60 ) AS now, LEFT( CONVERT( $b USING utf8mb4 ), 60 ) AS utf8"
                                                  . " FROM $t WHERE $hi AND " . charset_valid_utf8( $b ) . " LIMIT " . (int) $samples ) as $s ) {
                         $entry[ 'samples' ][] = [ $s[ 'now' ], $s[ 'utf8' ] ];
+                    }
+                }
+                ## Rows converted as latin1: real latin1 reads correctly, damaged UTF-8 does not
+                if ( $entry[ 'latin1' ] ) {
+                    foreach ( charset_rows( $conn, "SELECT LEFT( CONVERT( $col USING utf8mb4 ), 60 ) AS now"
+                                                 . " FROM $t WHERE $hi AND NOT ( " . charset_valid_utf8( $b ) . " ) LIMIT " . (int) $samples ) as $s ) {
+                        $entry[ 'latin1_samples' ][] = $s[ 'now' ];
                     }
                 }
                 $out[ 'columns' ][] = $entry;
@@ -272,6 +280,9 @@ function charset_check_report( $conn, $db, array $keep = [], $samples = 3 ) {
                           !$c[ 'utf8' ] ? '' : ( in_array( "{$c['table']}.{$c['column']}", $repair, true ) ? ' (repaired)' : ' (kept as stored)' ) );
         foreach ( $c[ 'samples' ] as $s ) {
             $text .= "      now:  {$s[0]}\n      UTF-8: {$s[1]}\n";
+        }
+        foreach ( $c[ 'latin1_samples' ] as $s ) {
+            $text .= "      latin1: $s\n";
         }
     }
     foreach ( $enc[ 'copied' ] as $c ) {
