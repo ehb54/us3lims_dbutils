@@ -175,8 +175,12 @@ check( strpos( $cmd, '--default-character-set=utf8mb4' ) !== false, "export: dbm
 sh( "cd /var/tmp && cp cs_my.cnf my.cnf && " . $cmd );
 
 ## A record the package lacks stops the import before the drop
-check( charset_records_missing( [ 'cs_dst' => '/var/tmp/none.json' ] ) !== '' && charset_records_missing( [ 'cs_dst' => $record ] ) === '',
+$missing = charset_records_missing( [ 'cs_dst' => '/var/tmp/none.json' ] );
+check( $missing !== '' && charset_records_missing( [ 'cs_dst' => $record ] ) === '',
        "import: a package without the record is refused" );
+check( strpos( $missing, "older release's dbutils" ) !== false && strpos( $missing, "Export it again with this release's dbutils" ) !== false
+       && strpos( $missing, 'separate checkout of this release' ) !== false,
+       "import: the refusal says to export with this release's dbutils, from a separate checkout on an older host", $missing );
 
 ## The stages' order: us3.sql, the data, then (after the repair) us3_procedures.sql.
 function import_instance( $db, $dump ) {

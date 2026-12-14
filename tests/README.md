@@ -37,7 +37,7 @@ The move to utf8mb4 (`charset.php`, `uslims_charset.php`, dbupgrade stage1 and s
 - the import preflight refuses a TEXT value that would no longer fit once loaded as utf8mb4, and passes values that fit;
 - the fingerprint digest is an exact integer, the same for an InnoDB table and a MyISAM copy filled in reverse order;
 - the collision check finds values equal only as loaded (before the repair) and values equal in a prefix key;
-- a changed row and a missing row are reported per table; a package without the repair list is refused;
+- a changed row and a missing row are reported per table; a package without the repair list is refused, the refusal saying to export it with this release's dbutils;
 - the stages run the checks before writing anything and the repair after the utf8mb4 load and before the routines;
 - `--convert-shared` leaves every table converted before a failed ALTER repaired;
 - `--convert-shared` is a dry run by default, stops on a collision before any change, converts the text columns keeping type, default, comment and ON UPDATE timestamps, leaves a JSON column as utf8mb4_bin, repairs the UTF-8, and changes nothing on a second run.

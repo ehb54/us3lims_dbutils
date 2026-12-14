@@ -661,7 +661,7 @@ function charset_preflight_lengths( array $records ) {
         foreach ( $records as $db => $file ) {
             $record = json_decode( (string) @file_get_contents( $file ), true );
             if ( !is_array( $record ) || !isset( $record[ 'lengths' ] ) ) {
-                $errors .= "$db: $file has no text lengths; export it again with this release\n";
+                $errors .= "$db: $file has no text lengths; " . charset_export_again() . "\n";
                 continue;
             }
             foreach ( $record[ 'lengths' ] as $tc => $len ) {
@@ -679,13 +679,19 @@ function charset_preflight_lengths( array $records ) {
     };
 }
 
+## What to do with a package an older release's dbutils exported, which writes no repair list.
+function charset_export_again() {
+    return "it was exported by an older release's dbutils. Export it again with this release's dbutils:"
+         . " on a host still on an older release, from a separate checkout of this release (README.md, dbmigrate)";
+}
+
 ## The repair-list files a package must carry, missing ones as error lines ('' when all are there).
 function charset_records_missing( array $files ) {
     $errors = '';
     foreach ( $files as $db => $file ) {
         $record = is_readable( $file ) ? json_decode( (string) file_get_contents( $file ), true ) : null;
         if ( !is_array( $record ) || !isset( $record[ 'repair' ], $record[ 'tables' ] ) ) {
-            $errors .= "$db: the package has no readable $file; export it again with this release\n";
+            $errors .= "$db: the package has no readable $file; " . charset_export_again() . "\n";
         }
     }
     return $errors;
