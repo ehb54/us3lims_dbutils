@@ -236,9 +236,13 @@ Options
                                Only for a network you already trust: --yes does not imply it.
 --convert-http               : convert the national HPC entries (submittype 'http', left over
                                from Airavata, active or not) to the SSH shape in
-                               global_config.php.template. Conversion leaves the entry inactive: only
-                               the cluster can say what its env_script_lines are, so set them, and
-                               'active', with uslims_clusters.php (--edit name --set, --activate name).
+                               global_config.php.template. An entry keeps its own login, account
+                               (also one its sbatch_directives charge, which then replaces an
+                               account that is only a TODO), workdir and env_script_lines; the
+                               template's fill in those it lacks (or has only a TODO for), and the
+                               cluster's partition and limits come from the template. Conversion
+                               leaves the entry inactive: check its values, then turn it on with
+                               uslims_clusters.php (--activate name).
 --remove-retired             : remove the inactive cluster entries that are left over from Airavata or
                                another scheduler, and have
                                no entry in global_config.php.template, and move the Airavata bridge
@@ -1940,14 +1944,71 @@ function placeholder_value( $value ) {
     return is_string( $value ) && preg_match( '/\bTODO\b/', $value ) === 1;
 }
 
+## The keys of an entry that belong to the site's account on the cluster rather than to the cluster:
+## conversion keeps a host's own value for each, and writes the template's only where the host has
+## none, an empty one or a placeholder (ehb54/ultrascan-tickets#1273). The template carries the
+## community accounts' values for them, which a site with its own account must not lose. An account
+## the host charges in its sbatch_directives instead counts too (conversion_values()).
+function conversion_site_keys() {
+    return [ 'login', 'account', 'workdir', 'env_script_lines' ];
+}
+
+## The allocation an sbatch directive charges, in either spelling the submission code reads (common's
+## jobsubmit::plan_directive_fields()): '#SBATCH -A <account>' and '#SBATCH --account=<account>';
+## null for any other directive.
+function directive_account( $line ) {
+    return is_string( $line ) && preg_match( '/^#SBATCH\s+(?:--account=|-A\s*)(\S+)$/', $line, $m ) === 1
+         ? $m[ 1 ] : null;
+}
+
+## The lines of an entry's sbatch_directives that charge an allocation (directive_account()). A single
+## string is one directive, as the submission code reads it.
+function account_directives( $directives ) {
+    $lines = [];
+    foreach ( (array) $directives as $line ) {
+        if ( directive_account( $line ) !== null ) {
+            $lines[] = $line;
+        }
+    }
+    return $lines;
+}
+
+## $want, the template's values for an entry, for a host entry whose sbatch_directives charge an
+## allocation of its own, which is its account too: without the template's account beside it, with
+## the template's directives carrying the host's account lines in place of any of their own, and with
+## that account (the last line's, which the submission code takes) for a placeholder account of the
+## host's, which the submission code would refuse beside it. $want for any other entry. Pure.
+function own_account_values( array $want, array $have ) {
+    $own_accounts = account_directives( $have[ 'sbatch_directives' ] ?? [] );
+    if ( !$own_accounts ) {
+        return $want;
+    }
+    unset( $want[ 'account' ] );
+    if ( isset( $want[ 'sbatch_directives' ] ) ) {
+        $theirs                      = (array) $want[ 'sbatch_directives' ];
+        $want[ 'sbatch_directives' ] = array_merge( array_values( array_diff( $theirs, account_directives( $theirs ) ) ),
+                                                    $own_accounts );
+    }
+    if ( placeholder_value( $have[ 'account' ] ?? null ) ) {
+        $want[ 'account' ] = directive_account( end( $own_accounts ) );
+    }
+    return $want;
+}
+
 ## The template's values conversion writes over a host's entry: those that differ, except 'active',
-## which conversion never sets, and a placeholder where the host has its own value. Pure.
+## which conversion never sets, a placeholder where the host has its own value, and a site key
+## (conversion_site_keys()) the host already sets. The cluster's own settings (partition, limits,
+## launcher) take the template's. An allocation the host charges in its sbatch_directives is its
+## account too (own_account_values()). Pure.
 function conversion_values( array $want, array $have ) {
     $values = [];
+    $want   = own_account_values( $want, $have );
     foreach ( $want as $key => $value ) {
-        $own = $have[ $key ] ?? null;
+        $own     = $have[ $key ] ?? null;
+        $has_own = is_string( $own ) && trim( $own ) !== '' && !placeholder_value( $own );
         if ( $key === 'active' || ( array_key_exists( $key, $have ) && $own === $value )
-             || ( placeholder_value( $value ) && is_string( $own ) && trim( $own ) !== '' ) ) {
+             || ( placeholder_value( $value ) && is_string( $own ) && trim( $own ) !== '' )
+             || ( $has_own && in_array( $key, conversion_site_keys(), true ) ) ) {
             continue;
         }
         $values[ $key ] = $value;
