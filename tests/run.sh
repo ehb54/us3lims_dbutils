@@ -3,6 +3,7 @@
 # (instance_grants.php), row versions in place (row_versions.php), uslims_upgrade.php's --apply log,
 # uslims_permissions.php --gfac-grants, uslims_git_info.php's checkout ownership, uslims_clusters.php
 # (reports and edits), uslims_upgrade.php's dispatch heartbeat cron line and its --cron-off and --cron-on,
+# the character set conversion (charset.php, uslims_charset.php),
 # in throwaway containers:
 #   el8:  OL8,  MariaDB 10.3,  PHP 7.4
 #   el10: OL10, MariaDB 10.11, PHP 8.3

@@ -1240,7 +1240,7 @@ function dispatch_tables_newer_than_schema_revs() {
 function dbmigrate_export_command( $db, $dumpfile ) {
     sql_identifier_or_die( $db );
     ## No triggers: the importer loads them after the data and the counter reset.
-    return "mysqldump --defaults-file=my.cnf -u root --no-create-info --complete-insert --skip-triggers " . escapeshellarg( $db ) . " > "
+    return "mysqldump --defaults-file=my.cnf -u root --default-character-set=utf8mb4 --no-create-info --complete-insert --skip-triggers " . escapeshellarg( $db ) . " > "
          . escapeshellarg( $dumpfile );
 }
 
@@ -2220,8 +2220,9 @@ function instance_schema_mismatches( $conn, $db, array $schema, array $skip = []
 ## an instance (us3.sql, then prepare_imported_instance_schema()), before
 ## anything is dropped. $dumps is [ dbname => [ dump file, autoincrement file ] ];
 ## $mysql is the mysql command line, without a database name.
+## $scratch_check, when given, is called with ( $db_handle, scratch database ) and returns more error lines.
 ## @return string one line per instance that would not import; empty when all fit
-function preflight_instance_imports( $db_handle, $mysql, $limsdbpath, array $dumps ) {
+function preflight_instance_imports( $db_handle, $mysql, $limsdbpath, array $dumps, ?callable $scratch_check = null ) {
     ## Every dump is read first: an unreadable one stops here, before the scratch schema exists.
     $columns = [];
     foreach ( $dumps as $db => $files ) {
@@ -2242,6 +2243,9 @@ function preflight_instance_imports( $db_handle, $mysql, $limsdbpath, array $dum
         if ( count( $missing ) ) {
             $errors .= "$db: not in the imported schema: " . implode( ', ', $missing ) . "\n";
         }
+    }
+    if ( $scratch_check ) {
+        $errors .= $scratch_check( $db_handle, $scratch );
     }
     mysqli_query( $db_handle, "DROP DATABASE IF EXISTS $scratch" );
     return $errors;
