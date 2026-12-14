@@ -31,7 +31,7 @@ The container starts two servers with `skip-name-resolve`, as config-lims-databa
 The move to utf8mb4 (`charset.php`, `uslims_charset.php`, dbupgrade stage1 and stage2, dbmigrate stage2 and stage3). The source is a latin1 instance built from `US3_SQL_BASE_DIR`, holding text as each client writes it: UTF-8 sent over a latin1 connection (a name, four-byte text, a 600-byte value), real latin1, text copied into a utf8mb4 audit column, and two names equal under utf8mb4_unicode_ci. The tests check that:
 
 - the report lists each database's default, engines, character sets and collations;
-- the check finds the columns holding UTF-8 (the long value too), leaves real latin1 out of the repair, reports the copied audit text, and finds the colliding names; `--check` exits 1 on them, and `--keep-text` keeps a column;
+- the check finds the columns holding UTF-8 (the long value too), leaves real latin1 out of the repair, shows samples of the rows converted as latin1 (in a repaired column too), reports the copied audit text, and finds the colliding names; `--check` exits 1 on them, and `--keep-text` keeps a column;
 - the export stops on the collision before anything is written;
 - after a utf8mb4 dump and a load into an instance built from `US3_SQL_DIR`, the repair restores the UTF-8 text (signed GMP e-signature records too), leaves real latin1 and the audit text as they were, keeps the ON UPDATE timestamps, adds no audit row, and the content matches the export's fingerprints; the routines then load;
 - the import preflight refuses a TEXT value that would no longer fit once loaded as utf8mb4, and passes values that fit;
