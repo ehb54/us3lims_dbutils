@@ -27,7 +27,6 @@ function progress_new( $label, $total_bytes, $total_files, $after_bytes = 0, $ou
         'after'      => (int) $after_bytes,
         'out'        => $out,
         'tty'        => (bool) $tty,
-        'width'      => $tty ? progress_tty_width() : 0,
         'every'      => $tty ? 1 : $log_interval,
         'start'      => $now,
         ## a terminal shows the first line at once; a log waits a whole interval
@@ -84,9 +83,12 @@ function progress_abort( array &$p ) {
 
 function progress_show( array &$p, $line ) {
     if ( $p['tty'] ) {
-        ## a line wider than the terminal would wrap, and \r would then redraw only its last row
-        $line = substr( $line, 0, $p['width'] - 1 );
-        fwrite( $p['out'], "\r" . $line . str_repeat( ' ', max( 0, $p['drawn'] - strlen( $line ) ) ) );
+        ## a line wider than the terminal would wrap, and \r would then redraw only its last row:
+        ## cut it, and the blanks over the line before, to the width the terminal has now
+        $width = progress_tty_width();
+        $line  = substr( $line, 0, $width - 1 );
+        $pad   = max( 0, min( $p['drawn'], $width - 1 ) - strlen( $line ) );
+        fwrite( $p['out'], "\r" . $line . str_repeat( ' ', $pad ) );
         $p['drawn'] = strlen( $line );
     } else {
         fwrite( $p['out'], "$line\n" );
@@ -182,11 +184,14 @@ function progress_isatty( $out ) {
     return function_exists( 'posix_isatty' ) && @posix_isatty( $out );
 }
 
+## The terminal's width now (it may be resized while a phase runs), else $COLUMNS, else 80.
 function progress_tty_width() {
-    $cols = (int) getenv( 'COLUMNS' );
-    if ( $cols < 20
-         && preg_match( '/^\d+ (\d+)$/', trim( (string) @shell_exec( 'stty size < /dev/tty 2> /dev/null' ) ), $m ) ) {
+    $cols = 0;
+    if ( preg_match( '/^\d+ (\d+)$/', trim( (string) @shell_exec( '{ stty size < /dev/tty; } 2> /dev/null' ) ), $m ) ) {
         $cols = (int) $m[1];
+    }
+    if ( $cols < 20 ) {
+        $cols = (int) getenv( 'COLUMNS' );
     }
     return $cols >= 20 ? $cols : 80;
 }
@@ -230,9 +235,12 @@ function run_cmd_progress( $cmd, array &$progress, callable $measure ) {
             $raw .= $chunk;
         }
         if ( microtime( true ) >= $next ) {
+            $began = microtime( true );
             list( $bytes, $files ) = $measure( $pid, $raw );
             progress_update( $progress, $bytes, $files );
-            $next = microtime( true ) + 1;
+            ## a measure that takes long (a copy of very many files) runs less often, so as not to
+            ## slow the command it measures
+            $next = microtime( true ) + max( 1, 4 * ( microtime( true ) - $began ) );
         }
     }
     fclose( $pipes[1] );
@@ -240,14 +248,31 @@ function run_cmd_progress( $cmd, array &$progress, callable $measure ) {
     if ( $code === null ) {
         $code = $closed;
     }
-    $res = progress_exec_lines( $raw );
     if ( $code ) {
         progress_abort( $progress );
-        error_exit( "shell command '$cmd' returned result:\n" . implode( "\n", $res ) . "\nand with exit status '$code'" );
+        error_exit( "shell command '$cmd' returned result:\n" . substr( progress_exec_text( $raw ), 0, -1 ) . "\nand with exit status '$code'" );
     }
     list( $bytes, $files ) = $measure( 0, $raw );
     progress_finish( $progress, $bytes, $files );
-    return implode( "\n", $res ) . "\n";
+    return progress_exec_text( $raw );
+}
+
+## The text run_cmd() returns for a command's output: exec()'s lines (below) joined by newlines,
+## and a newline after the last. When no line ends in whitespace that exec() removes, that is the
+## output itself, with a last newline added if it has none: a large output (the verify's
+## sha256sum lines) is not copied, nor split into an array of lines.
+function progress_exec_text( $raw ) {
+    $last  = substr( $raw, -1 );
+    $as_is = $raw !== '' && strpos( " \t\r\x0B\x0C", $last ) === false;
+    foreach ( [ " \n", "\t\n", "\r\n", "\x0B\n", "\x0C\n" ] as $ws ) {
+        if ( $as_is && strpos( $raw, $ws ) !== false ) {
+            $as_is = false;
+        }
+    }
+    if ( $as_is ) {
+        return $last === "\n" ? $raw : $raw . "\n";
+    }
+    return implode( "\n", progress_exec_lines( $raw ) ) . "\n";
 }
 
 ## The lines exec() makes of a command's output: split at each newline, the last one's dropped,
@@ -288,31 +313,31 @@ function progress_tree_size( $dir ) {
     return [ $bytes, $files ];
 }
 
-## What a sha256 pass over $tree reads, in the order it reads it: find . -type f, sorted as
-## LC_ALL=C sort -z sorts (by bytes). 'before'[i] is the bytes of the files before file i, and
-## 'before'[n] the total.
+## What a sha256 pass over $tree reads, in the order it reads it: the pipeline's own
+## find . -type f -print0 | LC_ALL=C sort -z. 'before'[i] is the bytes of the files before file
+## i, and 'before'[n] the total. 'index' maps "./path" to its place i only for files of at least
+## 0.01% of the total: there can be at most 10,000 of them, however many files the tree has, and
+## a smaller file can't move the percent shown (0.1% steps) by itself; the printed lines count
+## it once it is done.
 function progress_hash_plan( $tree ) {
-    $root  = realpath( $tree );
-    $raw   = (string) shell_exec( "cd " . escapeshellarg( $root ) . " && find . -type f -printf '%p\\0%s\\0'" );
-    $parts = explode( "\0", $raw );
-    $sizes = [];
-    for ( $i = 0; $i + 1 < count( $parts ); $i += 2 ) {
-        $sizes[ $parts[ $i ] ] = (int) $parts[ $i + 1 ];
+    clearstatcache();
+    $root   = realpath( $tree );
+    $names  = (string) shell_exec( "cd " . escapeshellarg( $root ) . " && find . -type f -print0 | LC_ALL=C sort -z" );
+    $before = [ 0 ];
+    $sum    = 0;
+    for ( $at = 0; ( $end = strpos( $names, "\0", $at ) ) !== false; $at = $end + 1 ) {
+        $size = @filesize( "$root/" . substr( $names, $at, $end - $at ) );
+        $sum += $size === false ? 0 : $size;
+        $before[] = $sum;
     }
-    ksort( $sizes, SORT_STRING );
-    $plan = [ 'root' => $root, 'index' => [], 'before' => [], 'size' => [], 'bytes' => 0, 'files' => count( $sizes ) ];
-    $sum  = 0;
-    $i    = 0;
-    foreach ( $sizes as $name => $size ) {
-        $plan['index'][ $name ] = $i;
-        $plan['before'][ $i ]   = $sum;
-        $plan['size'][ $i ]     = $size;
-        $sum += $size;
-        ++$i;
+    $min   = max( 1, intdiv( $sum, 10000 ) );
+    $index = [];
+    for ( $i = 0, $at = 0; ( $end = strpos( $names, "\0", $at ) ) !== false; ++$i, $at = $end + 1 ) {
+        if ( $before[ $i + 1 ] - $before[ $i ] >= $min ) {
+            $index[ substr( $names, $at, $end - $at ) ] = $i;
+        }
     }
-    $plan['before'][ $i ] = $sum;
-    $plan['bytes']        = $sum;
-    return $plan;
+    return [ 'root' => $root, 'index' => $index, 'before' => $before, 'bytes' => $sum, 'files' => count( $before ) - 1 ];
 }
 
 ## How far a sha256 pass over $plan's tree is: the files before the one sha256sum has open, plus
@@ -339,7 +364,8 @@ function progress_hash_measure( array $plan, $pid, $output ) {
             }
             $i    = $plan['index'][ $name ];
             $info = @file_get_contents( "/proc/$p/fdinfo/" . basename( $fd ) );
-            $pos  = $info !== false && preg_match( '/^pos:\s*(\d+)/m', $info, $m ) ? min( (int) $m[1], $plan['size'][ $i ] ) : 0;
+            $size = $plan['before'][ $i + 1 ] - $plan['before'][ $i ];
+            $pos  = $info !== false && preg_match( '/^pos:\s*(\d+)/m', $info, $m ) ? min( (int) $m[1], $size ) : 0;
             if ( $plan['before'][ $i ] + $pos > $bytes ) {
                 $bytes = $plan['before'][ $i ] + $pos;
                 $files = $i;

@@ -64,6 +64,8 @@ foreach ( [ "the verify's pipeline over odd names" => $verify_pipeline( $odd ),
             "no output"                           => "true",
             "output without a last newline"       => "printf x",
             "blank lines and trailing spaces"     => "printf '\\n\\na  \\n\\n'",
+            "a last line of blanks, no newline"   => "printf 'a\\n   '",
+            "trailing blanks, no last newline"    => "printf 'a \\nb\\t'",
             "output on stderr too"                => "{ echo out; echo err >&2; echo out2; }" ] as $what => $cmd ) {
     $want = run_cmd( $cmd );
     $p    = progress_new( "t", 1, 1, 0, fopen( $log, "w" ), false );
@@ -89,11 +91,33 @@ $debug = 0;
 $echoed = ob_get_clean();
 check( "with \$debug set, the command is echoed first, as run_cmd() echoes it", $echoed === "true\ntrue\n", show( $echoed ) );
 
-# 4. The plan of a sha256 pass is in the pipeline's order, and the sizes are find's.
-$plan  = progress_hash_plan( $odd );
-$order = explode( "\0", rtrim( shell_exec( "cd $odd && find . -type f -print0 | LC_ALL=C sort -z" ), "\0" ) );
-check( "progress_hash_plan() lists the files in LC_ALL=C sort -z order", array_keys( $plan['index'] ) === $order,
-       show( array_keys( $plan['index'] ) ) . "\n" . show( $order ) );
+# 4. The plan of a sha256 pass: the running byte totals in the pipeline's order, and the places
+#    of the files of at least 0.01% of the total (here every file but the empty one).
+$plan   = progress_hash_plan( $odd );
+$order  = explode( "\0", rtrim( shell_exec( "cd $odd && find . -type f -print0 | LC_ALL=C sort -z" ), "\0" ) );
+$want_b = [ 0 ];
+$want_i = [];
+foreach ( $order as $i => $name ) {
+    $want_b[] = end( $want_b ) + filesize( "$odd/$name" );
+    if ( filesize( "$odd/$name" ) > 0 ) {
+        $want_i[ $name ] = $i;
+    }
+}
+check( "progress_hash_plan()'s running totals follow LC_ALL=C sort -z's order", $plan['before'] === $want_b,
+       show( $plan['before'] ) . "\n" . show( $want_b ) );
+check( "progress_hash_plan() places the files of at least 0.01% of the total", $plan['index'] === $want_i,
+       show( $plan['index'] ) . "\n" . show( $want_i ) );
+$many = "$work/many";
+mkdir( $many );
+for ( $i = 0; $i < 20000; ++$i ) {
+    touch( sprintf( "%s/f%05d", $many, $i ) );
+}
+file_put_contents( "$many/big", str_repeat( "x", 100000 ) );
+file_put_contents( "$many/f00007", str_repeat( "x", 9 ) );
+file_put_contents( "$many/f00008", str_repeat( "x", 10 ) );
+$p20k = progress_hash_plan( $many );
+check( "with 20,001 files, only those of at least 0.01% of the total have a place: " . show( $p20k['index'] ),
+       $p20k['files'] === 20001 && $p20k['bytes'] === 100019 && $p20k['index'] === [ "./big" => 0, "./f00008" => 9 ] );
 $find_bytes = (int) trim( shell_exec( "find $odd -type f -printf '%s\\n' | awk '{ s += \$1 } END { print s + 0 }'" ) );
 check( "progress_hash_plan() totals the files' bytes", $plan['bytes'] === $find_bytes && $plan['files'] === count( $names ),
        "$plan[bytes] bytes, $plan[files] files; find: $find_bytes bytes, " . count( $names ) . " files" );
@@ -142,6 +166,21 @@ foreach ( [ 80, 40 ] as $cols ) {
            (bool) preg_match( '/^  slow 100\.0%  done in/', $last ), show( $last ) );
 }
 putenv( "COLUMNS" );
+
+# 6b. The terminal narrows while a phase runs (ultrascan-tickets#1442 review, 81-2): the next
+#     draw is cut to the new width, and so are the blanks over the line before.
+putenv( "COLUMNS=80" );
+$log = "$work/tty-narrows.log";
+$p   = progress_new( "narrows", 194.4e9, 3323, 0, fopen( $log, "w" ), true );
+$p['start'] = 1000.0;
+$p['shown'] = 0.0;
+progress_update( $p, 50e9, 1000, 1010.0 );
+putenv( "COLUMNS=40" );
+progress_update( $p, 60e9, 1200, 1012.0 );
+putenv( "COLUMNS" );
+$draws = explode( "\r", substr( file_get_contents( $log ), 1 ) );
+check( "a terminal that narrows from 80 to 40 columns: the draw before is wider than 39, the next one, blanks and all, isn't",
+       count( $draws ) === 2 && strlen( $draws[0] ) > 39 && strlen( $draws[0] ) <= 79 && strlen( $draws[1] ) <= 39, show( $draws ) );
 
 # 7. The sha256 measure sees inside a file: a stand-in sha256sum reads it slowly through fd 3 (its
 #    read position shows in /proc/<pid>/fdinfo/3, as the real one's does) and then prints the real

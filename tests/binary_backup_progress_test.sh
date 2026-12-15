@@ -63,11 +63,11 @@ PHP
 chmod 600 "$fixture/db_config.php"
 echo "MariaDB $(sql 'SELECT VERSION()'), PHP $(php -r 'echo PHP_VERSION;')"
 
-backup() { # $1: output file; $2: the answers (stop?, restart?); the rest: options
+backup() { # $1: output file; $2: the answers (stop?, restart?); the rest: options. PHP_OPTS: php's own options
     local out=$1 answers=$2
     shift 2
     sleep 1   # the backup directory is named to the second
-    ( cd "$fixture" && printf "$answers" | php uslims_db_binary_backup.php "$@" db_config.php ) > "$out" 2>&1
+    ( cd "$fixture" && printf "$answers" | php ${PHP_OPTS:-} uslims_db_binary_backup.php "$@" db_config.php ) > "$out" 2>&1
 }
 newest_backup() { ls -td "$fixture"/mariadb-binary-backup-* | head -1; }
 # type, mode, owner, group, mtime, size (files) and path of everything in a tree but the manifests
@@ -119,6 +119,16 @@ backup "$work/nock.out" 'y\ny\n' --no-checksum; rc=$?
 has "$work/nock.out" "^  copy 100\.0%  done in .*  ([0-9]+)/\1 files$" "--no-checksum: the copy's last line"
 grep -qE '^  (1/2|2/2) ' "$work/nock.out" && bad "--no-checksum: there is a sha256 progress line" || ok "--no-checksum: no sha256 progress"
 has "$work/nock.out" "^BACKUP VERIFICATION: PASSED$" "--no-checksum: the backup verifies"
+
+# 4. Very many files (160,000 more, empty, in one directory) under PHP's default memory_limit,
+#    128M: the backup still verifies, writes its manifests and reaches the restart prompt.
+mkdir "$dbdir/many" && ( cd "$dbdir/many" && seq -f 'f%06g' 1 160000 | xargs touch ) && chown -R mysql: "$dbdir/many" || exit 1
+PHP_OPTS="-d memory_limit=128M" backup "$work/many.out" 'y\ny\n'; rc=$?
+[ $rc = 0 ] && ok "160,000 more files, memory_limit 128M: the backup exits 0" || { bad "160,000 more files, memory_limit 128M: exited $rc:"; tail -20 "$work/many.out"; }
+grep -q "Allowed memory size" "$work/many.out" && bad "160,000 more files: PHP ran out of memory" || ok "160,000 more files: PHP doesn't run out of memory"
+has "$work/many.out" "^BACKUP VERIFICATION: PASSED$" "160,000 more files: the backup verifies"
+has "$work/many.out" "^wrote into .*: BACKUP_MANIFEST.txt, FILE_MANIFEST.txt, SHA256SUMS.txt$" "160,000 more files: the manifests are written"
+has "$work/many.out" "^OK: db is running$" "160,000 more files: it reaches the restart prompt and restarts the server"
 
 [ $fail = 0 ] && echo "binary backup progress: all passed" || echo "binary backup progress: FAILURES"
 exit $fail

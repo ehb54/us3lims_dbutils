@@ -167,20 +167,23 @@ if ( $checksum ) {
     # cd into each tree so the paths (and thus sha256sum -c later) are relative
     $ck      = "-type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum";
     # the same pipelines as ever; while each runs, the progress is where sha256sum is in the
-    # files in that order
-    $src_plan = progress_hash_plan( $realdatadir );
-    $dst_plan = progress_hash_plan( $newfile_dir );
+    # files in that order. One plan at a time: with very many files, each is large.
     echo "  progress: 1/2 hashes the datadir, 2/2 the backup; the ETA is for both\n";
-    $hash_progress = progress_new( "1/2 datadir", $src_plan['bytes'], $src_plan['files'], $dst_plan['bytes'] );
+    $plan = progress_hash_plan( $realdatadir );
+    # the ETA counts the backup's pass too: the backup is as large as the datadir it copies
+    $hash_progress = progress_new( "1/2 datadir", $plan['bytes'], $plan['files'], $plan['bytes'] );
     $src_ver = run_cmd_progress( "cd $realdatadir && find . $ck", $hash_progress,
-        function ( $pid, $output ) use ( $src_plan ) {
-            return progress_hash_measure( $src_plan, $pid, $output );
+        function ( $pid, $output ) use ( $plan ) {
+            return progress_hash_measure( $plan, $pid, $output );
         } );
-    $hash_progress = progress_new( "2/2 backup", $dst_plan['bytes'], $dst_plan['files'] );
+    unset( $plan );
+    $plan = progress_hash_plan( $newfile_dir );
+    $hash_progress = progress_new( "2/2 backup", $plan['bytes'], $plan['files'] );
     $dst_ver = run_cmd_progress( "cd $newfile_dir && find . $ck", $hash_progress,
-        function ( $pid, $output ) use ( $dst_plan ) {
-            return progress_hash_measure( $dst_plan, $pid, $output );
+        function ( $pid, $output ) use ( $plan ) {
+            return progress_hash_measure( $plan, $pid, $output );
         } );
+    unset( $plan );
 } else {
     $vlabel  = "name + byte size";
     echo "verifying backup matches datadir (per-file $vlabel)\n";
