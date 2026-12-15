@@ -69,8 +69,41 @@ function charset_bound_query( $conn, $sql, array $values, &$error = null ) {
     return $res ?: true;
 }
 
+## Lets a caller watch the long reads here (dbupgrade's stages show their progress): $fn( $db, $table, $what )
+## as each of them starts ($what: text, keys, fingerprint, length, repair), then $fn() about once a second while
+## a statement runs. null stops it. Unwatched, every statement runs as it always has.
+function charset_watch( ?callable $fn ) {
+    $GLOBALS[ 'charset_watcher' ] = $fn;
+}
+
+function charset_watching( $db, $table, $what ) {
+    if ( !empty( $GLOBALS[ 'charset_watcher' ] ) ) {
+        call_user_func( $GLOBALS[ 'charset_watcher' ], $db, $table, $what );
+    }
+}
+
+## mysqli_query(). While a watcher is set, the same statement runs asynchronously, so that the watcher runs
+## meanwhile; its result, or its error (mysqli_error()), is the same.
+function charset_query( $conn, $sql ) {
+    $fn = empty( $GLOBALS[ 'charset_watcher' ] ) ? null : $GLOBALS[ 'charset_watcher' ];
+    if ( !$fn ) {
+        return mysqli_query( $conn, $sql );
+    }
+    if ( !mysqli_query( $conn, $sql, MYSQLI_ASYNC ) ) {
+        return false;
+    }
+    do {
+        $read = $error = $reject = [ $conn ];
+        $ready = mysqli_poll( $read, $error, $reject, 1 );
+        if ( $ready === 0 && !$reject ) {
+            call_user_func( $fn );
+        }
+    } while ( $ready === 0 && !$reject );
+    return mysqli_reap_async_query( $conn );
+}
+
 function charset_rows( $conn, $sql ) {
-    $res = mysqli_query( $conn, $sql );
+    $res = charset_query( $conn, $sql );
     if ( !$res ) {
         throw new RuntimeException( mysqli_error( $conn ) . " in: " . substr( $sql, 0, 200 ) );
     }
@@ -145,6 +178,9 @@ function charset_encoding_check( $conn, $db, $samples = 3 ) {
         foreach ( $cols as $c ) {
             $t   = "$d." . charset_ident( $c[ 'TABLE_NAME' ] );
             $col = charset_ident( $c[ 'COLUMN_NAME' ] );
+            if ( in_array( $c[ 'CHARACTER_SET_NAME' ], [ 'latin1', 'utf8mb4' ], true ) ) {
+                charset_watching( $db, $c[ 'TABLE_NAME' ], 'text' );
+            }
             if ( $c[ 'CHARACTER_SET_NAME' ] === 'latin1' ) {
                 $b  = "CAST( $col AS BINARY )";
                 $hi = charset_non_ascii( $b );
@@ -245,6 +281,7 @@ function charset_collisions( $conn, $db, array $repair, $target = null, $samples
             if ( $repaired !== $loaded ) {
                 $variants[ 'after the repair' ] = $repaired;
             }
+            charset_watching( $db, $t, 'keys' );
             foreach ( $variants as $when => $exprs ) {
                 $groups = charset_rows( $conn, "SELECT COUNT(*) AS n, GROUP_CONCAT( CONCAT_WS( ' | ', " . implode( ', ', array_map( function ( $p ) {
                         return "CONVERT( $p USING utf8mb4 )"; }, $plain ) ) . " ) SEPARATOR '  ~  ' ) AS vals"
@@ -350,6 +387,7 @@ function charset_fingerprints( $conn, $db, array $repair = [], $expected = null,
                 $out[ $t ] = [ 'missing' => isset( $by[ $t ] ) ? $missing : [ $t ], 'columns' => $cols ];
                 continue;
             }
+            charset_watching( $db, $t, 'fingerprint' );
             $exprs = array_map( function ( $cn ) use ( $by, $t, $repair ) {
                 return charset_value_expr( $by[ $t ][ $cn ], in_array( "$t.$cn", $repair, true ) );
             }, $cols );
@@ -418,7 +456,8 @@ function charset_repair( $conn, $db, array $repair ) {
             $sql = "UPDATE " . charset_ident( $db ) . "." . charset_ident( $t ) . " SET $col = CONVERT( $l1b USING utf8mb4 )$keep"
                  . " WHERE CAST( CONVERT( CONVERT( $col USING latin1 ) USING utf8mb4 ) AS BINARY ) = CAST( $col AS BINARY )"
                  . " AND " . charset_non_ascii( $l1b ) . " AND " . charset_valid_utf8( $l1b );
-            if ( !mysqli_query( $conn, $sql ) ) {
+            charset_watching( $db, $t, 'repair' );
+            if ( !charset_query( $conn, $sql ) ) {
                 $problems[] = "$tc: " . mysqli_error( $conn );
                 continue;
             }
@@ -656,6 +695,7 @@ function charset_loaded_lengths( $conn, $db, array $tables ) {
     list( $out, $err ) = charset_with_session( $conn, function () use ( $conn, $db, $by ) {
         $out = [];
         foreach ( $by as $t => $cols ) {
+            charset_watching( $db, $t, 'length' );
             $sel = [];
             foreach ( $cols as $i => $cn ) {
                 $v = "CONVERT( " . charset_ident( $cn ) . " USING utf8mb4 )";

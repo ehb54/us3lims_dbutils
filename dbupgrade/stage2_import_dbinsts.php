@@ -135,6 +135,7 @@ and edit with appropriate values
 require "../utility.php";
 require_once "../instance_grants.php";
 require_once "../charset.php";
+require_once "../progress_db.php";
 $charset_failures = [];
 $charset_checked  = [];
 file_perms_must_be( $use_config_file );
@@ -201,7 +202,7 @@ if ( count( $named_dbs ) ) {
 
 $cmd = "tar xf ../$pkgname";
 echo "starting: extracting $pkgname in $workdir\n";
-run_cmd( $cmd );
+progress_db_run_reading( "extract", $cmd, "../$pkgname" );
 echo "finished: extracting $pkgname in $workdir\n";
 
 $dbnames_used = array_fill_keys( existing_dbs(), 1 );
@@ -285,7 +286,9 @@ $dumps = [];
 foreach ( $dbnames_used as $db => $v ) {
     $dumps[ $db ] = [ "export-$use_dbhost-$db.sql.$compressext", "export-$use_dbhost-$db-autoincrements.sql" ];
 }
-$errors = preflight_instance_imports( $db_handle, "mysql --defaults-file=$cwd/my.cnf -u root", $limsdbpath, $dumps, charset_preflight_lengths( $charset_files ) );
+$errors = preflight_instance_imports( $db_handle, "mysql --defaults-file=$cwd/my.cnf -u root", $limsdbpath, $dumps, charset_preflight_lengths( $charset_files ),
+                                      progress_db_reader( "reading the dumps", $dumps, array_keys( $dbnames_used ) ) );
+progress_db_reader_end();
 if ( strlen( $errors ) ) {
     error_exit( "ERRORS (nothing was dropped):\n" . $errors . "Terminating" );
 }
@@ -418,9 +421,11 @@ if ( get_yn_answer( "create dbinstances?" ) ) {
     "$uncompresswith $sqldata | mysql --defaults-file=$cwd/my.cnf -u root --default-character-set=utf8mb4 $db"
     ,"mysql --defaults-file=$cwd/my.cnf -u root --default-character-set=utf8mb4 $db < export-$use_dbhost-$db-autoincrements.sql"
         ];
-        foreach ( $cmds as $c ) {
+        $place = progress_db_place( $db, array_keys( $dbnames_used ) );
+        foreach ( $cmds as $i => $c ) {
             echo "running: $c\n";
-            $res = run_cmd( $c );
+            ## the dump's import shows how far zcat has read the compressed dump
+            $res = $i === 0 ? progress_db_run_reading( "import $place", $c, $sqldata ) : run_cmd( $c );
             if ( trim( $res ) != '' ) {
                 echo "command returns: $res\n";
             }
@@ -428,7 +433,9 @@ if ( get_yn_answer( "create dbinstances?" ) ) {
 
         ## The text repair runs before the triggers exist, then the content is compared with the export's
         check_db();
+        progress_db_sql_begin( "content check", progress_db_import_plan( $db, $charset_files[ $db ] ), array_keys( $dbnames_used ) );
         $charset_problems = charset_import_finish( $db_handle, $db, $charset_files[ $db ] );
+        progress_db_sql_end();
         $charset_checked[ $db ] = true;
         if ( $charset_problems ) {
             $charset_failures[ $db ] = $charset_problems;
@@ -460,13 +467,14 @@ if ( get_yn_answer( "create dbinstances?" ) ) {
 
 echoline();
 echo "Verifying record counts\n";
+$counts = progress_db_counts_begin( "record counts", array_keys( $dbnames_used ) );
 foreach ( $dbnames_used as $db => $val ) {
     echoline();
     echo "Verifying record counts for $db\n";
     $e_reccount = "export-$use_dbhost-$db-record-counts.txt";
     $i_reccount = "import-$use_dbhost-$db-record-counts.txt";
     $cmd = "php ../../table_record_counts.php $db ../../db_config.php > $i_reccount";
-    run_cmd( $cmd );
+    progress_db_counts_run( $counts, $cmd, $db, $i_reccount );
     if ( !file_exists( $i_reccount ) ) {
         echo  "ERROR: could not create '$i_reccount'\n";
     } else {
@@ -476,6 +484,7 @@ foreach ( $dbnames_used as $db => $val ) {
         echo run_cmd( $cmd, false );
     }
 }
+progress_db_finish( $counts );
 foreach ( $dbnames_skipped as $db ) {
     echoline();
     echo "$db: skipped, left as it was; no record counts to verify\n";

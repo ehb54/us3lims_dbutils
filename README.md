@@ -478,6 +478,7 @@ the new release. Run it the way "Upgrading a host" says, from the same root logi
 
 ### dbupgrade
   - use: upgrade existing dbinstances on a server to the latest us3_sql sql & procedures 
+  - both stages show the progress of their long phases (progress_db.php): the percent done, a rate and an ETA, with the dbinstance's place (i/n); on a terminal one line updated in place, otherwise (a log or a pipe) a line every 60 seconds, then a line with the time each took. Stage1: the character set check, the record counts, and for each dbinstance its dump, table fingerprints and compression, then the package; stage2: the extraction, the check of every dump, and for each dbinstance its import and content check, then the record counts. The progress only watches them: the commands, statements and files are the same
   - stage1_export_dbinsts.php
     - exports all dbinstances and record counts
     - first runs the character set checks on every dbinstance ("Character set conversion" above) and stops, writing nothing, if a unique key would collide; dumps the data as utf8mb4 and puts each dbinstance's repair list and table fingerprints in the package

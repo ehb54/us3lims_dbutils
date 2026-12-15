@@ -208,3 +208,21 @@ Runs as root in the same images, end to end on one server set up as a host on th
 - after `uslims_charset.php --convert-shared --apply` and the server's default switched to utf8mb4 (step 8 of "Upgrading a host"), `uslims_upgrade.php`'s character set check passes, and its step 9 fails the skipped instance only: `--check` and `--apply` exit 1 with `failures=1 instance_failures=1`, `--apply` is not refused, prints no closing steps, converts the skipped instance's people_audit to UTC and loads no routines into it.
 
 The run of `uslims_upgrade.php` is a copy that jumps from the character set check to step 9's per-instance loop, since steps 0 to 8 need a whole host, and runs no `dispatch_instance_tables` (it needs common's `class/dispatch_schema.php`).
+
+## dbupgrade_progress_test.sh (ultrascan-tickets#1445)
+
+Runs as root in the same images, with us3_sql mounted as for `charset_test.php`. dbupgrade's stage1 and stage2 show the progress of their long phases (`progress_db.php`). It starts a throwaway server on the default socket, with root's password in the stages' `my.cnf` and `db_config.php`. First `tests/progress_db_test.php` checks the parts:
+
+- the plans list exactly the statements `charset.php` makes, each once: the check (a scan per text column, one per unique key), the record (a fingerprint per table, the text lengths) and the import's (a repair per listed column, a fingerprint per table);
+- watched, those reads give the same report, the same record file byte for byte, the same repaired import and the same error for a statement that fails, and the connection stays usable after it;
+- to a log: while one statement reads 300,000 rows the percent moves with the rows the server reads; each line has the place (i/n), the ETA, the rows per second and the table; the percent rises and stays under 100 until the last line, which has the time it took; a step over two databases ends with one line for both;
+- a dump's lines name the table mysqldump reads, k of n; compression and an import follow how far the compressor or zcat has read the file; a package grows to its files' bytes; each run returns what `run_cmd()` returns, and one that fails stops with `run_cmd()`'s message and status;
+- the record counts of two databases are one display with one last line, and their files are `table_record_counts.php`'s;
+- the dumps read with the progress give the same tables and columns (`dump_insert_columns()`);
+- on a terminal (through `script`), a line the script writes takes the open progress line's place, which is drawn again below it, and an `error_exit()` message starts on a line of its own; not on a terminal, the output is the script's as it writes it.
+
+Then both stages run on three latin1 instances built from the latin1 us3_sql (`/us3_sql_base`): one with 40 MB of raw data and 60,000 models, one nearly empty, one with UTF-8 stored in latin1.
+
+- to a log: both exit 0, with no carriage return; each long phase ends with a line at 100% with the time it took, the place (i/n) and, as fits the phase, the bytes and their rate, the rows per second, or all its tables: stage1's character set check and record counts (one line for the 3 databases), each export, fingerprints and compression, the package; stage2's extraction, the reading of the dumps, each import and content check, the record counts. An export's line comes between its `starting:` and `complete:` lines; the record counts match and the content matches the export's fingerprints;
+- the same instances through the base's dbutils (`BASE_REF`, default origin/main, from /repo's git): the same exit statuses; the output, without the progress lines, line for line; the package's file list and every file in it (the dumps without mysqldump's date line); the imported databases, routines and triggers included; the import's record counts;
+- on a terminal: each phase's line is redrawn in place up to 100%, no wider than the terminal less one column, and the stages' own lines are those they write to a log.
