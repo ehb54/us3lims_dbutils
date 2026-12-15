@@ -4695,7 +4695,8 @@ if ( $apache !== null ) {
                 ## Backed up first, like any file this script rewrites.
                 write_file( $deny_conf, webroot_deny_backups_conf( $wwwpath ), false );
             } else {
-                if ( file_put_contents( $deny_conf, webroot_deny_backups_conf( $wwwpath ) ) === false || !chmod( $deny_conf, 0644 ) ) {
+                ## Under root's umask, as lims-csp.conf and lims-common-alias.conf are.
+                if ( file_put_contents( $deny_conf, webroot_deny_backups_conf( $wwwpath ) ) === false ) {
                     error_exit( "could not write $deny_conf" );
                 }
                 $changes++;

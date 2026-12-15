@@ -269,7 +269,7 @@ run --apply
 has "[ok   ] $CONF installed; httpd is not running, so it takes effect when it starts" "--apply installs it (systemd does not run httpd here)"
 php -r 'require "/repo/webroot_backups.php"; echo webroot_deny_backups_conf("/srv/www/htdocs");' > want.conf
 cmp -s want.conf $CONF && ok "... as webroot_deny_backups_conf() writes it" || { bad "conf contents"; diff want.conf $CONF; }
-[ "$(stat -c %a $CONF)" = 644 ] && ok "... mode 644" || bad "conf mode $(stat -c %a $CONF)"
+[ "$(stat -c %U $CONF)" = root ] && [ -z "$(find $CONF -perm /022)" ] && ok "... root's, writable by root only" || bad "conf is $(stat -c '%a %U' $CONF)"
 ! grep -qs lims-deny-backups backups/created.txt && ok "... and not in created.txt: a backout leaves it" || bad "created.txt lists it"
 httpd -t > t.out 2>&1 && grep -q 'Syntax OK' t.out && ok "httpd -t: Syntax OK" || { bad "httpd -t"; cat t.out; }
 has "failures=6" "the backups are still FAILs: step 7 does not move them"
