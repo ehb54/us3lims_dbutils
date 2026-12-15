@@ -112,13 +112,15 @@ store usage statistics for this database
     --help                   : print this information and exit
 
     --create                 : create the global database
-    --csv startyear endyear  : produce csv output: a column for each cluster recorded in the
-                               usage of those years, under the name it was recorded with
-    --by-site                : instead group the clusters into sites (\$usage_consolidation),
-                               listing only approved sites (\$usage_approvedList)
-    --csv-all                : with --by-site, report on all clusters (ignores approved list)
-    --summary-info           : list the clusters used, each with its first and last use, and
-                               the date range in the global database
+    --csv startyear endyear  : produce csv output
+    --csv-all                : report on all clusters (ignores approved list)
+    --summary-info           : list of the clusters used and the date range in the global database
+
+    --by-cluster             : report each cluster on its own, under the name it was recorded
+                               with, instead of grouped into approved sites: --csv has a column
+                               for each cluster recorded in the usage of its years (--csv-all
+                               changes nothing), and --summary-info gives each cluster's first
+                               and last use
 
     --debug                  : turn on debugging
 
@@ -136,7 +138,7 @@ $csv                 = false;
 $startyear           = 0;
 $endyear             = 9999;
 $csvall              = false;
-$bysite              = false;
+$bycluster           = false;
 $summaryinfo         = false;
 
 while( count( $u_argv ) && substr( $u_argv[ 0 ], 0, 1 ) == "-" ) {
@@ -165,9 +167,9 @@ while( count( $u_argv ) && substr( $u_argv[ 0 ], 0, 1 ) == "-" ) {
             $csvall = true;
             break;
         }
-        case "--by-site": {
+        case "--by-cluster": {
             array_shift( $u_argv );
-            $bysite = true;
+            $bycluster = true;
             break;
         }
         case "--summary-info": {
@@ -466,7 +468,7 @@ if ( $summaryinfo ) {
     }
 
 
-    ## list clusters used in the created db, each with its first and last use
+    ## list clusters used in the created db (with --by-cluster, each with its first and last use)
     ## get the information about clusters
     $query  =
         "SELECT Cluster_Name, MIN( DateTime ), MAX( DateTime ) "
@@ -485,8 +487,8 @@ if ( $summaryinfo ) {
     $usedlist = [];
     $noconsol = [];
     while ( list( $Cluster_Name, $first, $last ) = mysqli_fetch_array( $res ) ) {
-        $usedlist[] = sprintf( "%-40s %s .. %s", $Cluster_Name, $first, $last );
-        if ( $bysite && !array_key_exists( $Cluster_Name, $usage_consolidation ) ) {
+        $usedlist[] = $bycluster ? sprintf( "%-40s %s .. %s", $Cluster_Name, $first, $last ) : $Cluster_Name;
+        if ( !$bycluster && !array_key_exists( $Cluster_Name, $usage_consolidation ) ) {
             $noconsol[] = $Cluster_Name;
         }
     }
@@ -495,7 +497,7 @@ if ( $summaryinfo ) {
     echoline();
     echo $dateinfo;
     echoline();
-    echo "Clusters used, first and last use\n";
+    echo $bycluster ? "Clusters used, first and last use\n" : "Clusters used\n";
     echoline();
     sort( $usedlist );
     echo implode( "\n", $usedlist ) . "\n";
@@ -516,16 +518,16 @@ if ( $csv ) {
 
     $usage_consolidation_map = array_flip_safe( $usage_consolidation );
 
-    ## get the information about clusters: by default, those recorded in the usage of
-    ## the years asked for, each under the name it was recorded with; with --by-site,
-    ## all recorded clusters, grouped into the sites of $usage_consolidation
+    ## get the information about clusters: all recorded clusters, grouped into the sites of
+    ## $usage_consolidation; with --by-cluster, those recorded in the usage of the years
+    ## asked for, each under the name it was recorded with
     $query  =
         "SELECT DISTINCT Cluster_Name "
         . "FROM $globaldb.submissions "
         . "WHERE Cluster_Name != '' "       ## These were canceled jobs
         . "AND DateTime NOT LIKE '0000%' "
         ;
-    if ( !$bysite ) {
+    if ( $bycluster ) {
         $query .= sprintf( "AND DateTime >= '%04d-01-01 00:00:00' AND DateTime <= '%04d-12-31 23:59:59' ",
                            (int) $startyear, (int) $endyear );
     }
@@ -539,13 +541,13 @@ if ( $csv ) {
     $cluster_where  = [];
     
     while ( list( $Cluster_Name ) = mysqli_fetch_array( $res ) ) {
-        if ( $bysite && array_key_exists( $Cluster_Name, $usage_consolidation ) ) {
+        if ( !$bycluster && array_key_exists( $Cluster_Name, $usage_consolidation ) ) {
             $usename = $usage_consolidation[ $Cluster_Name ];
         } else {
             $usename = $Cluster_Name;
         }
 
-        if ( !$bysite || $csvall || in_array( $usename, $usage_approvedList ) ) {
+        if ( $bycluster || $csvall || in_array( $usename, $usage_approvedList ) ) {
             if ( !in_array( $usename, $cluster_list ) ) {
                 $cluster_list[]   = $usename;
             }
@@ -561,7 +563,7 @@ if ( $csv ) {
 
         ## group all consolidated
 
-        if ( $bysite && array_key_exists( $cluster, $usage_consolidation_map ) ) {
+        if ( !$bycluster && array_key_exists( $cluster, $usage_consolidation_map ) ) {
             $cluster_where[ $cluster ] = "( Cluster_Name = '" . implode( "' OR Cluster_Name ='", $usage_consolidation_map[ $cluster ] ) . "') ";
             $cluster_all = array_merge( $cluster_all, $usage_consolidation_map[ $cluster ] );
         } else {

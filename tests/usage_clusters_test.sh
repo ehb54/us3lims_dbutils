@@ -1,12 +1,12 @@
 #!/bin/bash
 # Run by tests/run.sh inside a test container, as root (ultrascan-tickets#1461): uslims_usage.php
 # --csv and --summary-info, run as us3 against a throwaway uslims3_global.
-#  - By default the CSV has a column for each cluster recorded in the usage of the years asked
-#    for, under the name it was recorded with: no fixed list decides which clusters show, or
-#    folds one into another, and a cluster used only in other years has no column.
-#  - --by-site groups the clusters into the sites of $usage_consolidation and lists only the
-#    approved sites unless --csv-all, as before.
-#  - --summary-info lists each cluster with its first and last use.
+#  - By default, as before: the clusters are grouped into the sites of $usage_consolidation, and
+#    only the approved sites are listed unless --csv-all.
+#  - With --by-cluster, the CSV has a column for each cluster recorded in the usage of the years
+#    asked for, under the name it was recorded with: no fixed list decides which clusters show,
+#    or folds one into another, and a cluster used only in other years has no column; and
+#    --summary-info lists each cluster with its first and last use.
 set -u
 fail=0
 ok()  { echo "ok   $1"; }
@@ -71,45 +71,51 @@ usage() {  # output file, options...
 echo "MariaDB $(sql 'SELECT VERSION()'), PHP $(php -r 'echo PHP_VERSION;')"
 
 head='"Server","Year","Month",'
-usage /var/tmp/csv-2026.out --csv 2026 2026
-has   /var/tmp/csv-2026.out "$head\"CpuHrs-remote-old.example.org\",\"CpuHrs-remote.example.org\",\"CpuHrs-us3iab-node0.localhost\",\"CpuHrs-TOTAL\"" \
-    "a column for each cluster recorded in 2026, under its recorded name"
-hasnt /var/tmp/csv-2026.out 'retired.example.org' "a cluster used only in other years has no column"
-hasnt /var/tmp/csv-2026.out 'CpuHrs-remotesite' "no site grouping by default"
-has   /var/tmp/csv-2026.out '"2026","Mar","0.00","16.00","8.00","24.00"' "March: 16 and 8 core-hours"
-has   /var/tmp/csv-2026.out '"2026","Apr","2.00","0.00","0.00","2.00"' "April: 2 core-hours under the other name"
-has   /var/tmp/csv-2026.out '"2026","Total","2.00","16.00","8.00","26.00"' "the year's total row"
-has   /var/tmp/csv-2026.out '"All","Total","2.00","16.00","8.00","26.00"' "the all-years total row"
-usage /var/tmp/csv-2026-all.out --csv 2026 2026 --csv-all
-cmp -s /var/tmp/csv-2026.out /var/tmp/csv-2026-all.out && ok "--csv-all alone changes nothing" \
-    || { bad "--csv-all alone changed the output:"; diff /var/tmp/csv-2026.out /var/tmp/csv-2026-all.out | sed 's/^/       /'; }
-usage /var/tmp/csv-2025.out --csv 2025 2025
-has   /var/tmp/csv-2025.out "$head\"CpuHrs-retired.example.org\",\"CpuHrs-TOTAL\"" "2025: the retired cluster alone"
-has   /var/tmp/csv-2025.out '"2025","Jun","8.00","8.00"' "2025: June's 8 core-hours"
 
-usage /var/tmp/csv-site.out --csv 2026 2026 --by-site
-has   /var/tmp/csv-site.out "$head\"CpuHrs-remotesite\",\"CpuHrs-TOTAL\"" "--by-site: the approved site alone"
-has   /var/tmp/csv-site.out '"2026","Mar","16.00","16.00"' "--by-site: March, the site's 16 core-hours"
-has   /var/tmp/csv-site.out '"2026","Apr","2.00","2.00"' "--by-site: April, the other name counts under the site"
-usage /var/tmp/csv-site-all.out --csv 2026 2026 --by-site --csv-all
+# The default, as before: sites, the approved ones unless --csv-all.
+usage /var/tmp/csv-site.out --csv 2026 2026
+has   /var/tmp/csv-site.out "$head\"CpuHrs-remotesite\",\"CpuHrs-TOTAL\"" "default: the approved site alone"
+has   /var/tmp/csv-site.out '"2026","Mar","16.00","16.00"' "default: March, the site's 16 core-hours"
+has   /var/tmp/csv-site.out '"2026","Apr","2.00","2.00"' "default: April, the other name counts under the site"
+usage /var/tmp/csv-site-all.out --csv 2026 2026 --csv-all
 has   /var/tmp/csv-site-all.out "$head\"CpuHrs-remotesite\",\"CpuHrs-retired.example.org\",\"CpuHrs-us3iab-node0.localhost\",\"CpuHrs-TOTAL\"" \
-    "--by-site --csv-all: every recorded cluster, of any year, grouped into sites"
-has   /var/tmp/csv-site-all.out '"2026","Mar","16.00","0.00","8.00","24.00"' "--by-site --csv-all: March"
+    "--csv-all: every recorded cluster, of any year, grouped into sites"
+has   /var/tmp/csv-site-all.out '"2026","Mar","16.00","0.00","8.00","24.00"' "--csv-all: March"
 
-usage /var/tmp/summary.out --summary-info
-has   /var/tmp/summary.out 'Clusters used, first and last use' "--summary-info lists the clusters used"
+# --by-cluster: each recorded cluster of the years asked for, under its recorded name.
+usage /var/tmp/csv-2026.out --csv 2026 2026 --by-cluster
+has   /var/tmp/csv-2026.out "$head\"CpuHrs-remote-old.example.org\",\"CpuHrs-remote.example.org\",\"CpuHrs-us3iab-node0.localhost\",\"CpuHrs-TOTAL\"" \
+    "--by-cluster: a column for each cluster recorded in 2026, under its recorded name"
+hasnt /var/tmp/csv-2026.out 'retired.example.org' "--by-cluster: a cluster used only in other years has no column"
+hasnt /var/tmp/csv-2026.out 'CpuHrs-remotesite' "--by-cluster: no site grouping"
+has   /var/tmp/csv-2026.out '"2026","Mar","0.00","16.00","8.00","24.00"' "--by-cluster: March, 16 and 8 core-hours"
+has   /var/tmp/csv-2026.out '"2026","Apr","2.00","0.00","0.00","2.00"' "--by-cluster: April, 2 core-hours under the other name"
+has   /var/tmp/csv-2026.out '"2026","Total","2.00","16.00","8.00","26.00"' "--by-cluster: the year's total row"
+has   /var/tmp/csv-2026.out '"All","Total","2.00","16.00","8.00","26.00"' "--by-cluster: the all-years total row"
+usage /var/tmp/csv-2026-all.out --csv 2026 2026 --by-cluster --csv-all
+cmp -s /var/tmp/csv-2026.out /var/tmp/csv-2026-all.out && ok "--by-cluster: --csv-all changes nothing" \
+    || { bad "--by-cluster: --csv-all changed the output:"; diff /var/tmp/csv-2026.out /var/tmp/csv-2026-all.out | sed 's/^/       /'; }
+usage /var/tmp/csv-2025.out --csv 2025 2025 --by-cluster
+has   /var/tmp/csv-2025.out "$head\"CpuHrs-retired.example.org\",\"CpuHrs-TOTAL\"" "--by-cluster 2025: the retired cluster alone"
+has   /var/tmp/csv-2025.out '"2025","Jun","8.00","8.00"' "--by-cluster 2025: June's 8 core-hours"
+
+# --summary-info: as before by default; first and last use with --by-cluster.
+usage /var/tmp/summary-site.out --summary-info
+has   /var/tmp/summary-site.out 'Clusters used' "default --summary-info lists the clusters used"
+hasnt /var/tmp/summary-site.out 'first and last use' "default --summary-info: no first and last use"
+has   /var/tmp/summary-site.out 'Clusters used but not consolidated' "default --summary-info: names outside the sites"
+sed -n '/not consolidated/,$p' /var/tmp/summary-site.out > /var/tmp/summary-site.noconsol
+has   /var/tmp/summary-site.noconsol 'us3iab-node0.localhost' "default --summary-info: the appliance node is outside the sites"
+hasnt /var/tmp/summary-site.noconsol 'remote.example.org' "default --summary-info: the site's names are not listed as outside"
+usage /var/tmp/summary.out --summary-info --by-cluster
+has   /var/tmp/summary.out 'Clusters used, first and last use' "--by-cluster --summary-info lists the clusters used"
 for c in 'remote-old.example.org 2026-04-02' 'remote.example.org 2026-03-12' 'retired.example.org 2025-06-20' \
          'us3iab-node0.localhost 2026-03-10'; do
     set -- $c
     has /var/tmp/summary.out "$(printf '%-40s %s .. %s' "$1" "$2 10:00:00" "$2 10:00:00")" \
-        "--summary-info: $1 with its first and last use"
+        "--by-cluster --summary-info: $1 with its first and last use"
 done
-hasnt /var/tmp/summary.out 'not consolidated' "--summary-info: no site check by default"
-usage /var/tmp/summary-site.out --summary-info --by-site
-has   /var/tmp/summary-site.out 'Clusters used but not consolidated' "--summary-info --by-site: names outside the sites"
-sed -n '/not consolidated/,$p' /var/tmp/summary-site.out > /var/tmp/summary-site.noconsol
-has   /var/tmp/summary-site.noconsol 'us3iab-node0.localhost' "--summary-info --by-site: the appliance node is outside the sites"
-hasnt /var/tmp/summary-site.noconsol 'remote.example.org' "--summary-info --by-site: the site's names are not listed as outside"
+hasnt /var/tmp/summary.out 'not consolidated' "--by-cluster --summary-info: no site check"
 
 [ $fail = 0 ] && echo "usage_clusters_test: all passed" || echo "usage_clusters_test: FAILURES"
 exit $fail

@@ -213,6 +213,6 @@ The run of `uslims_upgrade.php` is a copy that jumps from the character set chec
 
 Runs as root in the same images, and runs `uslims_usage.php` as us3 against a throwaway `uslims3_global` holding usage on the appliance's own node and on a remote cluster under two names in 2026, and on a cluster retired since in 2025:
 
-- `--csv 2026 2026` has a column for each cluster recorded in 2026, under the name it was recorded with, and none for the retired one; no site grouping folds the remote cluster's two names together; the month, year and all-years rows add up; `--csv-all` alone changes nothing; `--csv 2025 2025` has the retired cluster alone;
-- `--by-site` groups the remote cluster's two names into their site and lists only that approved site; with `--csv-all` it lists every recorded cluster of any year, grouped into sites, as before;
-- `--summary-info` lists each cluster with its first and last use, and no site check; with `--by-site` it lists the appliance's node as outside the sites, and not the site's names.
+- by default, as before: `--csv 2026 2026` groups the remote cluster's two names into their site and lists only that approved site; with `--csv-all` it lists every recorded cluster of any year, grouped into sites; `--summary-info` lists the clusters used and the appliance's node as outside the sites, and not the site's names;
+- `--csv 2026 2026 --by-cluster` has a column for each cluster recorded in 2026, under the name it was recorded with, and none for the retired one; no site grouping folds the remote cluster's two names together; the month, year and all-years rows add up; `--csv-all` changes nothing; `--csv 2025 2025 --by-cluster` has the retired cluster alone;
+- `--summary-info --by-cluster` lists each cluster with its first and last use, and no site check.
