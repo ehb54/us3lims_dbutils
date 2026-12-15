@@ -66,6 +66,7 @@ foreach ( [ "the verify's pipeline over odd names" => $verify_pipeline( $odd ),
             "blank lines and trailing spaces"     => "printf '\\n\\na  \\n\\n'",
             "a last line of blanks, no newline"   => "printf 'a\\n   '",
             "trailing blanks, no last newline"    => "printf 'a \\nb\\t'",
+            "blanks and their newline in two reads" => "{ printf 'a  '; sleep 1; printf '\\nb \\n'; }",
             "output on stderr too"                => "{ echo out; echo err >&2; echo out2; }" ] as $what => $cmd ) {
     $want = run_cmd( $cmd );
     $p    = progress_new( "t", 1, 1, 0, fopen( $log, "w" ), false );

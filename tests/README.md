@@ -181,7 +181,7 @@ Runs as root in the same images, and runs `uslims_jobs.php` as us3 against a thr
 
 Runs as root in the same images. First `tests/progress_test.php` checks `progress.php`'s parts:
 
-- `run_cmd_progress()` returns what `run_cmd()` returns, byte for byte: the verify's sha256 pipeline over file names that end in whitespace or hold a backslash, a newline or a byte that isn't UTF-8, and output with blank lines, without a last newline (also after a line of blanks or one that ends in blanks) or on stderr; a command that fails stops with `run_cmd()`'s message and exit status; with `$debug` set, the command is echoed first;
+- `run_cmd_progress()` returns what `run_cmd()` returns, byte for byte: the verify's sha256 pipeline over file names that end in whitespace or hold a backslash, a newline or a byte that isn't UTF-8, and output with blank lines, without a last newline (also after a line of blanks or one that ends in blanks), with a line's blanks and its newline in two reads, or on stderr; a command that fails stops with `run_cmd()`'s message and exit status; with `$debug` set, the command is echoed first;
 - the sha256 plan's running byte totals follow `LC_ALL=C sort -z`'s order, and it places only the files of at least 0.01% of the total (with 20,001 files, two); the copy's measure counts regular files and not symlinks, as `find -type f` does, and sees a file grow between two looks;
 - to a log, a line every interval with the percent rising, an ETA, the bytes, the rate and the files, then a last line at 100% with the time it took, and no carriage return;
 - on a terminal, one line rewritten in place with `\r`, drawn at once, never wider than the terminal (`COLUMNS` 80 and 40), ended by one newline; when the terminal narrows from 80 to 40 columns while it runs, the next draw, blanks over the line before included, fits the 40;
@@ -194,4 +194,4 @@ Then it backs up a throwaway MariaDB's datadir (the system tables and an InnoDB 
 - the backup has the same types, modes, owners, mtimes and sizes as a plain `cp -rp` copy of the stopped datadir, and as the datadir; the datadir checks against its `SHA256SUMS.txt`, which is the verify pipeline's output as before;
 - on a terminal (through `script`): each phase's line is redrawn in place up to 100%, none wider than 79 columns; the backup verifies and the server is restarted;
 - `--no-checksum`: the copy's line, no sha256 progress, and the backup verifies;
-- with 160,000 more (empty) files in one directory and PHP's default `memory_limit` of 128M, the backup verifies, writes its manifests and reaches the restart prompt.
+- with 250,000 more (empty) files in one directory, and one more whose name ends in a space (so one sha256sum line has a space before its newline), under PHP's default `memory_limit` of 128M: the backup verifies, writes its three manifests and reaches the restart prompt, and `SHA256SUMS.txt` lists that name without its trailing space, as before.

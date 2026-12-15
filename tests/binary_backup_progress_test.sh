@@ -120,15 +120,24 @@ has "$work/nock.out" "^  copy 100\.0%  done in .*  ([0-9]+)/\1 files$" "--no-che
 grep -qE '^  (1/2|2/2) ' "$work/nock.out" && bad "--no-checksum: there is a sha256 progress line" || ok "--no-checksum: no sha256 progress"
 has "$work/nock.out" "^BACKUP VERIFICATION: PASSED$" "--no-checksum: the backup verifies"
 
-# 4. Very many files (160,000 more, empty, in one directory) under PHP's default memory_limit,
-#    128M: the backup still verifies, writes its manifests and reaches the restart prompt.
-mkdir "$dbdir/many" && ( cd "$dbdir/many" && seq -f 'f%06g' 1 160000 | xargs touch ) && chown -R mysql: "$dbdir/many" || exit 1
+# 4. Very many files (250,000 more, empty, in one directory), one of them named with a trailing
+#    space, so that one sha256sum line has a space before its newline, under PHP's default
+#    memory_limit, 128M: the backup still verifies, writes its manifests and reaches the restart
+#    prompt (ultrascan-tickets#1442 review, 81-1).
+mkdir "$dbdir/scale" || exit 1
+php -r 'for ( $i = 0; $i < 250000; ++$i ) { touch( sprintf( "%s/table_%06d.ibd", $argv[1], $i ) ); }' "$dbdir/scale"
+touch "$dbdir/scale/trailing-space "
+chown -R mysql: "$dbdir/scale" || exit 1
 PHP_OPTS="-d memory_limit=128M" backup "$work/many.out" 'y\ny\n'; rc=$?
-[ $rc = 0 ] && ok "160,000 more files, memory_limit 128M: the backup exits 0" || { bad "160,000 more files, memory_limit 128M: exited $rc:"; tail -20 "$work/many.out"; }
-grep -q "Allowed memory size" "$work/many.out" && bad "160,000 more files: PHP ran out of memory" || ok "160,000 more files: PHP doesn't run out of memory"
-has "$work/many.out" "^BACKUP VERIFICATION: PASSED$" "160,000 more files: the backup verifies"
-has "$work/many.out" "^wrote into .*: BACKUP_MANIFEST.txt, FILE_MANIFEST.txt, SHA256SUMS.txt$" "160,000 more files: the manifests are written"
-has "$work/many.out" "^OK: db is running$" "160,000 more files: it reaches the restart prompt and restarts the server"
+[ $rc = 0 ] && ok "250,001 more files, one with a trailing space, memory_limit 128M: the backup exits 0" || { bad "250,001 more files, memory_limit 128M: exited $rc:"; tail -20 "$work/many.out"; }
+grep -q "Allowed memory size" "$work/many.out" && bad "250,001 more files: PHP ran out of memory" || ok "250,001 more files: PHP doesn't run out of memory"
+has "$work/many.out" "^BACKUP VERIFICATION: PASSED$" "250,001 more files: the backup verifies"
+has "$work/many.out" "^wrote into .*: BACKUP_MANIFEST.txt, FILE_MANIFEST.txt, SHA256SUMS.txt$" "250,001 more files: the three manifests are written"
+has "$work/many.out" "^OK: db is running$" "250,001 more files: it reaches the restart prompt and restarts the server"
+b4=$(newest_backup)
+grep -qF "  ./scale/trailing-space" "$b4/SHA256SUMS.txt" && ! grep -qF "  ./scale/trailing-space " "$b4/SHA256SUMS.txt" \
+    && ok "250,001 more files: SHA256SUMS.txt lists the trailing-space name without its space, as before" \
+    || bad "250,001 more files: SHA256SUMS.txt's line for the trailing-space name: $(grep -F trailing-space "$b4/SHA256SUMS.txt" | cat -A)"
 
 [ $fail = 0 ] && echo "binary backup progress: all passed" || echo "binary backup progress: FAILURES"
 exit $fail

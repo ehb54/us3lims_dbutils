@@ -201,6 +201,11 @@ function progress_tty_width() {
 ## the same text. Meanwhile, every second, $measure( $pid, $output_so_far ) returns
 ## [ bytes, files ] done, which updates $progress; $pid is the shell's. At the end,
 ## $measure( 0, $output ) gives the last line.
+##
+## run_cmd()'s text is exec()'s: each line with its trailing whitespace removed (isspace():
+## space, \t, \v, \f, \r), joined by newlines, with a newline after the last line. Each block of
+## complete lines is made so as it arrives, so the output is held once, never also split into
+## an array of lines (the verify's output is a line per file of the datadir).
 function run_cmd_progress( $cmd, array &$progress, callable $measure ) {
     global $debug;
     if ( isset( $debug ) && $debug ) {
@@ -218,7 +223,8 @@ function run_cmd_progress( $cmd, array &$progress, callable $measure ) {
     $pid    = $status['running'] ? $status['pid'] : 0;
     $code   = $status['running'] ? null : $status['exitcode'];
     stream_set_blocking( $pipes[1], false );
-    $raw  = '';
+    $text = '';   # the complete lines so far, as exec() leaves them
+    $tail = '';   # the line still without its newline
     $next = microtime( true );
     while ( !feof( $pipes[1] ) ) {
         $wait   = max( 0, $next - microtime( true ) );
@@ -232,11 +238,16 @@ function run_cmd_progress( $cmd, array &$progress, callable $measure ) {
                 ## a read error, not just no data yet: proc_close() below still waits for the command
                 break;
             }
-            $raw .= $chunk;
+            $tail .= $chunk;
+            $cut   = strrpos( $tail, "\n" );
+            if ( $cut !== false ) {
+                $text .= progress_exec_block( substr( $tail, 0, $cut + 1 ) );
+                $tail  = (string) substr( $tail, $cut + 1 );
+            }
         }
         if ( microtime( true ) >= $next ) {
             $began = microtime( true );
-            list( $bytes, $files ) = $measure( $pid, $raw );
+            list( $bytes, $files ) = $measure( $pid, $text );
             progress_update( $progress, $bytes, $files );
             ## a measure that takes long (a copy of very many files) runs less often, so as not to
             ## slow the command it measures
@@ -248,47 +259,32 @@ function run_cmd_progress( $cmd, array &$progress, callable $measure ) {
     if ( $code === null ) {
         $code = $closed;
     }
+    ## a last line without a newline gets one, as does no output at all
+    if ( $tail !== '' || $text === '' ) {
+        $text .= rtrim( $tail, " \t\r\x0B\x0C" ) . "\n";
+    }
     if ( $code ) {
         progress_abort( $progress );
-        error_exit( "shell command '$cmd' returned result:\n" . substr( progress_exec_text( $raw ), 0, -1 ) . "\nand with exit status '$code'" );
+        error_exit( "shell command '$cmd' returned result:\n" . substr( $text, 0, -1 ) . "\nand with exit status '$code'" );
     }
-    list( $bytes, $files ) = $measure( 0, $raw );
+    list( $bytes, $files ) = $measure( 0, $text );
     progress_finish( $progress, $bytes, $files );
-    return progress_exec_text( $raw );
+    return $text;
 }
 
-## The text run_cmd() returns for a command's output: exec()'s lines (below) joined by newlines,
-## and a newline after the last. When no line ends in whitespace that exec() removes, that is the
-## output itself, with a last newline added if it has none: a large output (the verify's
-## sha256sum lines) is not copied, nor split into an array of lines.
-function progress_exec_text( $raw ) {
-    $last  = substr( $raw, -1 );
-    $as_is = $raw !== '' && strpos( " \t\r\x0B\x0C", $last ) === false;
+## A block of complete lines (it ends in a newline) as exec() leaves them: each line's trailing
+## whitespace removed. A block with none to remove, the usual case, is returned as it is.
+function progress_exec_block( $block ) {
     foreach ( [ " \n", "\t\n", "\r\n", "\x0B\n", "\x0C\n" ] as $ws ) {
-        if ( $as_is && strpos( $raw, $ws ) !== false ) {
-            $as_is = false;
+        if ( strpos( $block, $ws ) !== false ) {
+            $out = '';
+            for ( $at = 0; ( $end = strpos( $block, "\n", $at ) ) !== false; $at = $end + 1 ) {
+                $out .= rtrim( substr( $block, $at, $end - $at ), " \t\r\x0B\x0C" ) . "\n";
+            }
+            return $out;
         }
     }
-    if ( $as_is ) {
-        return $last === "\n" ? $raw : $raw . "\n";
-    }
-    return implode( "\n", progress_exec_lines( $raw ) ) . "\n";
-}
-
-## The lines exec() makes of a command's output: split at each newline, the last one's dropped,
-## and each line's trailing whitespace removed (isspace(): space, \t, \n, \v, \f, \r).
-function progress_exec_lines( $raw ) {
-    if ( $raw === '' ) {
-        return [];
-    }
-    $lines = explode( "\n", $raw );
-    if ( end( $lines ) === '' ) {
-        array_pop( $lines );
-    }
-    foreach ( $lines as $i => $line ) {
-        $lines[ $i ] = rtrim( $line, " \t\n\r\x0B\x0C" );
-    }
-    return $lines;
+    return $block;
 }
 
 ## The copy's progress: the bytes and the count of the regular files under $dir so far. Like
