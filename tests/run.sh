@@ -24,7 +24,16 @@ SQL_MOUNTS=()
 if [ -f "$US3_SQL_DIR/us3.sql" ]; then
     base=$(mktemp -d)
     trap 'rm -rf "$base"' EXIT
-    git -C "$US3_SQL_DIR" archive "${US3_SQL_BASE_REF:-$US3_SQL_LATIN1_REF}" | tar -x -C "$base"
+    # A base that can't be had (a shallow or older clone lacks the pinned commit) stops the run before any test:
+    # charset_test.php would otherwise be skipped and the suite still say "all passed".
+    ref=${US3_SQL_BASE_REF:-$US3_SQL_LATIN1_REF}
+    if ! git -C "$US3_SQL_DIR" archive "$ref" > "$base/.base.tar" || ! tar -x -C "$base" -f "$base/.base.tar" || [ ! -f "$base/us3.sql" ]; then
+        echo "FAIL: no us3.sql at $ref in the us3_sql checkout $US3_SQL_DIR, for tests/charset_test.php's latin1 base."
+        echo "      Fetch it there: git -C $US3_SQL_DIR fetch origin $ref (a shallow clone: git -C $US3_SQL_DIR fetch --unshallow),"
+        echo "      or set US3_SQL_BASE_REF to another latin1 us3_sql commit there."
+        exit 1
+    fi
+    rm -f "$base/.base.tar"
     chmod -R a+rX "$base"
     SQL_MOUNTS=(-v "$(cd "$US3_SQL_DIR" && pwd)":/us3_sql:ro -v "$base":/us3_sql_base:ro)
 else
