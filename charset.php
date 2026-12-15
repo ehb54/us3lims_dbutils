@@ -775,11 +775,15 @@ function charset_server_default_text() {
 ## !include files and each !includedir's *.cnf, sorted by name, where the line stands. $text gives a
 ## file's text in place of what is on disk ($text[ path ] === null: the file is not there), so a change
 ## can be judged before it is written. Option names are read as the server does: '_' as '-', a 'loose-'
-## prefix dropped. Pure but for reading the files and directories.
-function mariadb_server_options( array $roots, array $text = [] ) {
+## prefix dropped. The groups are the server's: [mysqld], [server], [mariadb], [mariadbd],
+## [client-server], [galera], and a version's own ([mariadb-10.11]) only for $version, the server's
+## major.minor (every version's when null). Pure but for reading the files and directories.
+function mariadb_server_options( array $roots, array $text = [], $version = null ) {
+    $versioned = $version === null ? '[0-9.]+' : preg_quote( (string) $version, '/' );
+    $groups = '/^(mysqld|server|mariadb|mariadbd|client-server|galera|(?:mysqld|mariadb|mariadbd)-' . $versioned . ')$/';
     $out  = [];
     $seen = [];
-    $read = function ( $file ) use ( &$read, &$out, &$seen, $text ) {
+    $read = function ( $file ) use ( &$read, &$out, &$seen, $text, $groups ) {
         if ( isset( $seen[ $file ] ) ) {
             return;
         }
@@ -811,7 +815,7 @@ function mariadb_server_options( array $roots, array $text = [] ) {
             } elseif ( preg_match( '/^\[\s*([^\]]+?)\s*\]/', $line, $m ) ) {
                 $group = strtolower( $m[ 1 ] );
             } elseif ( $line !== '' && $line[ 0 ] !== '#' && $line[ 0 ] !== ';'
-                       && preg_match( '/^(mysqld|server|mariadb|mariadbd|client-server|galera|(?:mysqld|mariadb|mariadbd)-[0-9.]+)$/', $group )
+                       && preg_match( $groups, $group )
                        && preg_match( '/^([A-Za-z0-9_-]+)\s*(?:=\s*(.*?))?\s*$/', $line, $m ) ) {
                 $option = preg_replace( '/^loose-/', '', str_replace( '_', '-', strtolower( $m[ 1 ] ) ) );
                 $value  = trim( (string) ( $m[ 2 ] ?? '' ), "\"' \t" );
@@ -823,6 +827,11 @@ function mariadb_server_options( array $roots, array $text = [] ) {
         $read( $root );
     }
     return $out;
+}
+
+## The major.minor of a server's VERSION() ("10.11.6-MariaDB-log" -> "10.11"), or null. Pure.
+function mariadb_major_minor( $version ) {
+    return preg_match( '/^(\d+\.\d+)/', (string) $version, $m ) ? $m[ 1 ] : null;
 }
 
 ## The option files a server on this host reads first: /etc/my.cnf (EL) and /etc/mysql/my.cnf (Debian).

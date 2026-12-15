@@ -150,11 +150,16 @@ Options
                         place years ago, with no .git), a checkout of its repository's branch in
                         db_config.php's \$repo_branches, where it stands. A dry run unless --apply: it
                         fetches the branch into a temporary clone and lists the files the branch tracks
-                        that differ from it or are missing. With --apply, it saves those that differ and
-                        config.php to ~us3/lims/etc/uslims_git_info-backup-<time>-pid<pid>/, gives dir the
-                        clone's .git and the branch's files, and hands what root wrote to dir's owner.
-                        Every other file stays as it is, untracked: config.php, and the instance
-                        directories under webinfo, each its own checkout. A failure puts dir back as it was
+                        that differ from it or are missing. It refuses, changing nothing, while a path in
+                        dir stands where the branch needs the other kind (a directory where it has a file,
+                        a file where it has a directory): git would remove it with what is under it. With
+                        --apply, it saves those that differ and config.php to
+                        ~us3/lims/etc/uslims_git_info-backup-<time>-pid<pid>/, gives dir the clone's .git
+                        and the branch's files, and gives what it wrote (.git, the files it replaced or
+                        added, the directories it made) to dir's owner. Every other file stays as it is,
+                        untracked, with its own owner and mode: config.php, and the instance directories
+                        under webinfo, each its own checkout. An instance directory is known from the
+                        database inventory (so not with --no-db). A failure puts dir back as it was
 --apply               : with --checkout-in-place, make the change
 
 __EOD;
@@ -341,9 +346,6 @@ if ( !is_array( $repo_branches ) ) {
 if ( $apply && $checkout_in_place === null ) {
     error_exit( "\nOption --apply goes with --checkout-in-place only\n\n$notes" );
 }
-if ( $checkout_in_place !== null ) {
-    exit( checkout_in_place( $checkout_in_place, $known_repos, $repo_branches, $us3home, $apply ) );
-}
 
 # utility routines
 
@@ -408,16 +410,56 @@ function git_update( $dir, $args ) {
     return implode( "\n", $res ) . "\n";
 }
 
+## The paths in $dir that stand where the branch's $tracked files need something else, as
+## [ path => why ]: a directory (not a link to one) where the branch has a file, or a file or link
+## where the branch has a directory. git reset --hard would remove each, with whatever is under it,
+## so --checkout-in-place refuses while there is one (review 86-1). Reads $dir only.
+function checkout_obstructions( $dir, array $tracked ) {
+    $found = [];
+    foreach ( $tracked as $path ) {
+        $parts = explode( '/', $path );
+        $prefix = '';
+        foreach ( array_slice( $parts, 0, -1 ) as $part ) {
+            $prefix .= ( $prefix === '' ? '' : '/' ) . $part;
+            $here = "$dir/$prefix";
+            if ( isset( $found[ $prefix ] ) ) {
+                break;
+            }
+            if ( is_link( $here ) || ( file_exists( $here ) && !is_dir( $here ) ) ) {
+                $found[ $prefix ] = ( is_link( $here ) ? 'a link' : 'a file' ) . ' where the branch has a directory';
+                break;
+            }
+        }
+        if ( !isset( $found[ $path ] ) && !is_link( "$dir/$path" ) && is_dir( "$dir/$path" ) ) {
+            $found[ $path ] = 'a directory where the branch has a file';
+        }
+    }
+    ksort( $found );
+    return $found;
+}
+
 ## --checkout-in-place (ultrascan-tickets#1449): $dir, an untracked copy of the known checkout it stands in
 ## for, made a checkout of its repository's branch in $repo_branches where it stands. The branch is cloned
 ## into a temporary directory first; its index, read against $dir, tells which tracked files differ from
-## the branch or are missing. With $apply, those that differ, and config.php, are saved; $dir gets the
-## clone's .git and the branch's files (git reset --hard: an untracked file is never touched, so
-## config.php and the instance directories under webinfo stay); what root wrote goes to $dir's owner.
-## A failure takes the .git away again and puts the saved files back. Returns the exit status.
-function checkout_in_place( $dir, array $known_repos, array $repo_branches, $us3home, $apply ) {
+## the branch or are missing. A directory or file standing where the branch needs the other kind refuses
+## it, since git would remove it with what is under it. With $apply, the files that differ, and
+## config.php, are saved; $dir gets the clone's .git and the branch's files (git reset --hard: an
+## untracked file is never touched, so config.php and the instance directories under webinfo stay);
+## only what the conversion wrote (.git, and the files and directories it replaced or added) goes to
+## $dir's owner, so an untracked file keeps its own owner and mode. A failure takes the .git away
+## again, removes what it added and puts the saved files back. An instance directory is known from the
+## database inventory; one the inventory has a problem with is refused. Returns the exit status.
+function checkout_in_place( $dir, array $known_repos, array $repo_branches, $us3home, $apply, $inventory = null, $wwwpath = '' ) {
+    if ( $inventory && inventory_blocks_update( $dir, $inventory, $wwwpath ) ) {
+        echo "ERROR: the instance inventory has a problem with $dir (the [inventory] lines above); resolve it first (nothing was changed)\n";
+        return 1;
+    }
     if ( !isset( $known_repos[ $dir ][ 'git' ][ 'url' ] ) ) {
         echo "ERROR: $dir is not one of the checkouts this tool knows:\n  " . implode( "\n  ", array_keys( $known_repos ) ) . "\n";
+        if ( !$inventory && $wwwpath !== '' && strpos( $dir, rtrim( $wwwpath, '/' ) . '/uslims3/' ) === 0 ) {
+            echo "An instance directory is known from the database inventory, which this run does not have"
+               . " (--no-db, or no ~us3/lims/.us3lims.ini): run it without --no-db\n";
+        }
         return 1;
     }
     if ( !is_dir( $dir ) ) {
@@ -445,31 +487,49 @@ function checkout_in_place( $dir, array $known_repos, array $repo_branches, $us3
         return 1;
     }
     $clean = function () use ( $tmp ) { exec( 'rm -rf ' . escapeshellarg( $tmp ) ); };
+    $quiet = ' 2>&1';
     $git_tmp = 'git --git-dir=' . escapeshellarg( "$tmp/repo/.git" ) . ' --work-tree=' . escapeshellarg( $dir );
     exec( 'git clone -q --no-checkout -b ' . escapeshellarg( $branch ) . ' --single-branch ' . escapeshellarg( $url ) . ' '
-          . escapeshellarg( "$tmp/repo" ) . ' 2>&1', $out, $rc );
+          . escapeshellarg( "$tmp/repo" ) . $quiet, $out, $rc );
+    $tracked = [];
     if ( $rc === 0 ) {
+        $listed = (string) shell_exec( "$git_tmp ls-tree -r -z HEAD 2>/dev/null" );
+        foreach ( explode( "\0", $listed ) as $entry ) {
+            if ( preg_match( '/^\d+ (blob) [0-9a-f]+\t(.+)$/s', $entry, $m ) ) {
+                $tracked[] = $m[ 2 ];
+            }
+        }
         $out = [];
-        exec( "$git_tmp read-tree HEAD 2>&1 && $git_tmp status --porcelain=v1 --untracked-files=no 2>&1", $out, $rc );
+        exec( "$git_tmp read-tree HEAD$quiet && $git_tmp status --porcelain=v1 -z --untracked-files=no$quiet", $out, $rc );
     }
-    if ( $rc !== 0 ) {
+    if ( $rc !== 0 || !$tracked ) {
         $clean();
         echo "ERROR: could not fetch $branch from $url: " . implode( ' ', $out ) . " (nothing was changed)\n";
         return 1;
     }
     $differ = $missing = [];
-    foreach ( $out as $line ) {
-        if ( preg_match( '/^.(M|D|T)\s(.+)$/', $line, $m ) ) {
-            $path = trim( $m[ 2 ], '"' );
+    foreach ( explode( "\0", implode( "\n", $out ) ) as $line ) {
+        if ( preg_match( '/^.([MDT]) (.+)$/s', $line, $m ) ) {
             if ( $m[ 1 ] === 'D' ) {
-                $missing[] = $path;
+                $missing[] = $m[ 2 ];
             } else {
-                $differ[] = $path;
+                $differ[] = $m[ 2 ];
             }
         }
     }
     $commit = trim( (string) shell_exec( "$git_tmp rev-parse --short HEAD 2>/dev/null" ) );
     echo "$dir: to make it a checkout of $url, branch $branch ($commit), in place\n";
+    $blocked = checkout_obstructions( $dir, $tracked );
+    if ( $blocked ) {
+        $clean();
+        echo "ERROR: " . count( $blocked ) . " path(s) stand where the branch needs something else; git would remove each,"
+           . " with whatever is under it:\n";
+        foreach ( $blocked as $path => $why ) {
+            echo "  $path: $why\n";
+        }
+        echo "Move them out of $dir (keeping what you need from them), then run this again (nothing was changed)\n";
+        return 1;
+    }
     echo count( $differ ) . " tracked file(s) differ from the branch" . ( $differ ? ", to be saved and replaced:\n  " . implode( "\n  ", $differ ) : '' ) . "\n";
     echo count( $missing ) . " tracked file(s) missing, to be added" . ( $missing ? ":\n  " . implode( "\n  ", $missing ) : '' ) . "\n";
     echo "every other file stays as it is, untracked" . ( is_file( "$dir/config.php" ) ? " (config.php is also saved)" : '' ) . "\n";
@@ -478,6 +538,15 @@ function checkout_in_place( $dir, array $known_repos, array $repo_branches, $us3
         echo "dry run: nothing was changed; add --apply to do it\n";
         return 0;
     }
+    ## The directories the missing files need that aren't there yet: the conversion makes them, so they are its to hand back or remove.
+    $new_dirs = [];
+    foreach ( $missing as $path ) {
+        for ( $d = dirname( $path ); $d !== '.' && !is_dir( "$dir/$d" ); $d = dirname( $d ) ) {
+            $new_dirs[ $d ] = true;
+        }
+    }
+    $new_dirs = array_keys( $new_dirs );
+    rsort( $new_dirs );
     $backup = "$us3home/lims/etc/uslims_git_info-backup-" . date( 'Ymd-His' ) . '-pid' . getmypid();
     $saved  = array_merge( $differ, is_file( "$dir/config.php" ) ? [ 'config.php' ] : [] );
     $tar    = "$backup/" . basename( $dir ) . '.tgz';
@@ -488,7 +557,7 @@ function checkout_in_place( $dir, array $known_repos, array $repo_branches, $us3
             echo "ERROR: could not make $backup (nothing was changed)\n";
             return 1;
         }
-        exec( 'tar -C ' . escapeshellarg( $dir ) . ' --null -czf ' . escapeshellarg( $tar ) . ' -T ' . escapeshellarg( $list ) . ' 2>&1', $tout, $trc );
+        exec( 'tar -C ' . escapeshellarg( $dir ) . ' --null -czf ' . escapeshellarg( $tar ) . ' -T ' . escapeshellarg( $list ) . $quiet, $tout, $trc );
         if ( $trc !== 0 || !@chmod( $tar, 0600 ) ) {
             $clean();
             echo "ERROR: could not save the files to $tar: " . implode( ' ', $tout ) . " (nothing was changed)\n";
@@ -496,33 +565,46 @@ function checkout_in_place( $dir, array $known_repos, array $repo_branches, $us3
         }
         echo "saved " . count( $saved ) . " file(s) in $tar\n";
     }
-    $undo = function () use ( $dir, $tar, $saved, $missing ) {
+    $undo = function () use ( $dir, $tar, $saved, $missing, $new_dirs ) {
         exec( 'rm -rf ' . escapeshellarg( "$dir/.git" ) );
         foreach ( $missing as $path ) {
             @unlink( "$dir/$path" );
+        }
+        foreach ( $new_dirs as $d ) {
+            @rmdir( "$dir/$d" );
         }
         if ( $saved ) {
             exec( 'tar -C ' . escapeshellarg( $dir ) . ' -xzpf ' . escapeshellarg( $tar ) );
         }
     };
-    exec( 'cp -a ' . escapeshellarg( "$tmp/repo/.git" ) . ' ' . escapeshellarg( "$dir/.git" ) . ' 2>&1', $cout, $crc );
+    exec( 'cp -a ' . escapeshellarg( "$tmp/repo/.git" ) . ' ' . escapeshellarg( "$dir/.git" ) . $quiet, $cout, $crc );
     $clean();
     if ( $crc !== 0 ) {
         $undo();
         echo "ERROR: could not give $dir its .git: " . implode( ' ', $cout ) . "; $dir is as it was\n";
         return 1;
     }
-    exec( git_cmd( $dir, 'reset -q --hard HEAD' ) . ' 2>&1', $rout, $rrc );
-    if ( ( $give_back = give_back_root_files_cmd( $dir ) ) !== '' ) {
-        exec( "$give_back 2>&1" );
+    exec( git_cmd( $dir, 'reset -q --hard HEAD' ) . $quiet, $rout, $rrc );
+    ## What the conversion wrote goes to the directory's owner and group, as git_update() hands back what
+    ## git writes: .git, the files it replaced or added, and the directories it made. Nothing else (review 86-2).
+    $owner = function_exists( 'posix_getpwuid' ) ? posix_getpwuid( (int) @fileowner( $dir ) ) : false;
+    $group = function_exists( 'posix_getgrgid' ) ? posix_getgrgid( (int) @filegroup( $dir ) ) : false;
+    $handed = true;
+    if ( $owner && (int) $owner[ 'uid' ] !== 0 && $group ) {
+        exec( 'chown -R ' . escapeshellarg( $owner[ 'name' ] . ':' . $group[ 'name' ] ) . ' ' . escapeshellarg( "$dir/.git" ) . $quiet, $hout, $hrc );
+        $handed = $hrc === 0;
+        foreach ( array_merge( $differ, $missing, $new_dirs ) as $path ) {
+            $handed = @lchown( "$dir/$path", $owner[ 'name' ] ) && @lchgrp( "$dir/$path", $group[ 'name' ] ) && $handed;
+        }
     }
-    $left = trim( (string) shell_exec( git_cmd( $dir, 'status --porcelain --untracked-files=no' ) . ' 2>&1' ) );
-    if ( $rrc !== 0 || $left !== '' ) {
+    $left = trim( (string) shell_exec( git_cmd( $dir, 'status --porcelain --untracked-files=no' ) . $quiet ) );
+    if ( $rrc !== 0 || $left !== '' || !$handed ) {
         $undo();
-        echo "ERROR: git reset --hard in $dir failed: " . implode( ' ', $rout ) . "$left; $dir is put back as it was\n";
+        echo "ERROR: " . ( $handed ? "git reset --hard in $dir failed: " . implode( ' ', $rout ) . $left : "what the conversion wrote could not be given to $dir's owner" )
+           . "; $dir is put back as it was\n";
         return 1;
     }
-    echo "$dir is a checkout of $url, branch $branch, at $commit; its files are the branch's, and what root wrote is its owner's\n";
+    echo "$dir is a checkout of $url, branch $branch, at $commit; its files are the branch's, and what it wrote is its owner's\n";
     return 0;
 }
 
@@ -624,6 +706,12 @@ if ( !$no_db ) {
             ]
             ];
     }
+}
+
+## --checkout-in-place: after the inventory, so an instance directory is known (review 86-3), and before
+## the branch check below, which needs every known repository in $repo_branches.
+if ( $checkout_in_place !== null ) {
+    exit( checkout_in_place( $checkout_in_place, $known_repos, $repo_branches, $us3home, $apply, $inventory ?? null, $wwwpath ) );
 }
 
 ## replace branches

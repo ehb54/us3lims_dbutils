@@ -199,7 +199,10 @@ function server_default( $link, $apply ) {
     $roots   = mariadb_option_roots();
     $now     = server_default_values( $link );
     $before  = is_file( $file ) ? (string) file_get_contents( $file ) : null;
-    $options = mariadb_server_options( $roots );
+    $meta    = $before === null ? null : @lstat( $file );
+    $res     = mysqli_query( $link, 'SELECT VERSION()' );
+    $version = mariadb_major_minor( $res ? ( mysqli_fetch_row( $res )[ 0 ] ?? '' ) : '' );
+    $options = mariadb_server_options( $roots, [], $version );
     $kept    = charset_server_default_settings( $options );
     echo "server default now: " . ( $now ? "{$now[0]} {$now[1]}" : "unknown (" . mysqli_error( $link ) . ")" ) . "\n";
     foreach ( $options as $o ) {
@@ -215,7 +218,7 @@ function server_default( $link, $apply ) {
         echo "the server's default is already utf8mb4 with {$standard[1]}, and its option files keep it so: nothing to do\n";
         return 0;
     }
-    $problems = charset_server_default_overrides( mariadb_server_options( $roots, [ $file => $want ] ), $file );
+    $problems = charset_server_default_overrides( mariadb_server_options( $roots, [ $file => $want ], $version ), $file );
     if ( $problems ) {
         foreach ( $problems as $p ) {
             echo "ERROR: $p\n";
@@ -252,8 +255,7 @@ function server_default( $link, $apply ) {
             echo "original $file saved as $saved\n";
         }
         if ( !server_default_write( $file, $want ) ) {
-            server_default_put_back( $file, $before );
-            echo "ERROR: could not write $file; put back as it was\n";
+            echo "ERROR: could not write $file; " . server_default_put_back( $file, $before, $meta ) . "\n";
             return 1;
         }
         echo "wrote $file\n";
@@ -262,10 +264,9 @@ function server_default( $link, $apply ) {
     if ( $print_rc === 0 ) {
         $read = charset_print_defaults_values( $printed );
         if ( strtolower( (string) $read[ 'character-set-server' ] ) !== $standard[ 0 ] || strtolower( (string) $read[ 'collation-server' ] ) !== $standard[ 1 ] ) {
-            server_default_put_back( $file, $before );
             echo "ERROR: MariaDB's own reading of its option files (my_print_defaults --mysqld) gives character-set-server = "
                . ( $read[ 'character-set-server' ] ?? '(none)' ) . " and collation-server = " . ( $read[ 'collation-server' ] ?? '(none)' )
-               . "; $file put back as it was, MariaDB not restarted\n";
+               . "; " . server_default_put_back( $file, $before, $meta ) . "; MariaDB not restarted\n";
             return 1;
         }
     } else {
@@ -274,10 +275,10 @@ function server_default( $link, $apply ) {
     $why = server_default_restart( $unit );
     if ( $why !== '' ) {
         echo "ERROR: $why\n";
-        server_default_put_back( $file, $before );
+        $back  = server_default_put_back( $file, $before, $meta );
         $again = server_default_restart( $unit );
-        echo $again === '' ? "$file put back as it was and MariaDB restarted with it\n"
-                           : "$file put back as it was, but MariaDB did not come back either: $again. Check systemctl status $unit\n";
+        echo $back . ( $again === '' ? "; MariaDB restarted with it\n"
+                                     : "; MariaDB did not come back either: $again. Check systemctl status $unit\n" );
         return 1;
     }
     $after = server_default_values( server_default_connect() );
@@ -352,13 +353,25 @@ function server_default_write( $file, $text ) {
     return $ok && file_get_contents( $file ) === $text;
 }
 
-## $file as it was: $before's text, or no file when $before is null.
-function server_default_put_back( $file, $before ) {
+## $file as it was before this run: $before's text with its owner, group and mode ($meta, lstat()), or no
+## file when $before is null. Checked after: what it says is what $file then is (review 86-5).
+function server_default_put_back( $file, $before, $meta ) {
     if ( $before === null ) {
         @unlink( $file );
-    } else {
-        server_default_write( $file, $before );
+        clearstatcache( true, $file );
+        return file_exists( $file ) ? "ERROR: could not take $file away again; remove it" : "$file taken away again, as it was";
     }
+    $tmp = "$file.uslims_charset-" . getmypid() . '.tmp';
+    $ok  = @file_put_contents( $tmp, $before ) === strlen( $before ) && @chmod( $tmp, $meta[ 'mode' ] & 07777 )
+        && @chown( $tmp, $meta[ 'uid' ] ) && @chgrp( $tmp, $meta[ 'gid' ] ) && @rename( $tmp, $file );
+    @unlink( $tmp );
+    clearstatcache( true, $file );
+    $now = @lstat( $file );
+    if ( !$ok || !$now || (string) @file_get_contents( $file ) !== $before || ( $now[ 'mode' ] & 07777 ) !== ( $meta[ 'mode' ] & 07777 )
+         || $now[ 'uid' ] !== $meta[ 'uid' ] || $now[ 'gid' ] !== $meta[ 'gid' ] ) {
+        return "ERROR: could not put $file back as it was (mode " . decoct( $meta[ 'mode' ] & 07777 ) . "); its copy is in the backup directory named above";
+    }
+    return "$file put back as it was (its text, owner and mode " . decoct( $meta[ 'mode' ] & 07777 ) . ")";
 }
 
 ## Restarts MariaDB and waits up to two minutes for db_config.php's login to connect. '' or why not.

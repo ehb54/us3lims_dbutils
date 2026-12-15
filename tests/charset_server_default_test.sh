@@ -93,6 +93,13 @@ want='[["d/a.cnf:4:character-set-server=latin1","d/b.cnf:2:character-set-server=
 [ "$r" = "$want" ] && ok "mariadb_server_options() reads the files in the server's order (!includedir's *.cnf sorted, !include where it stands, a line after the !includedir last), the server's groups only, '_' as '-', no loose-; the overrides name the file and line read after the drop-in, or a drop-in the server doesn't read" \
     || { bad "option file reading"; echo "     got:    $r"; echo "     wanted: $want"; }
 
+# Only the server's own version groups count (review 86-4): [mariadb-10.3] for 10.3, not for 10.11
+r=$(php -r 'require "charset.php"; $f = function ($v) use ($argv) { return array_map(function ($x) use ($argv) { return str_replace($argv[1] . "/cnf/", "", $x["file"]) . ":" . $x["line"]; }, mariadb_server_options([$argv[1] . "/cnf/my.cnf"], [], $v)); };
+    echo json_encode([$f("10.11"), $f("10.3"), mariadb_major_minor("10.11.6-MariaDB-log"), mariadb_major_minor("10.3.39-MariaDB"), mariadb_major_minor("")], JSON_UNESCAPED_SLASHES);' $work)
+want='[["d/b.cnf:2","extra:2","my.cnf:5"],["d/a.cnf:4","d/b.cnf:2","extra:2","my.cnf:5"],"10.11","10.3",null]'
+[ "$r" = "$want" ] && ok "with the server's version, a group of another version ([mariadb-10.3] on 10.11) is not read; mariadb_major_minor() reads VERSION()" \
+    || { bad "version groups"; echo "     got:    $r"; echo "     wanted: $want"; }
+
 # -- a dry run: what it would do, nothing changed
 out=$($T --server-default 2>&1); rc=$?
 [ $rc = 0 ] && echo "$out" | grep -q "server default now: latin1 latin1_swedish_ci" && echo "$out" | grep -q "to write $DROPIN" \
@@ -107,6 +114,19 @@ out=$($T --server-default --apply 2>&1); rc=$?
     && echo "$out" | grep -q "nothing was changed" && [ ! -e $DROPIN ] && [ ! -e $work/systemctl.log ] \
     && ok "a later option file with another default is named, file and line, and nothing is changed" || { bad "a later option file (exit $rc)"; echo "$out" | sed 's/^/     /'; }
 rm /etc/my.cnf.d/zz-site.cnf
+# A later file's group for another MariaDB version is not the server's (86-4); its own version's group is
+VER=$(Q "SELECT VERSION()" | grep -oE '^[0-9]+\.[0-9]+')
+OTHER=10.3; [ "$VER" = 10.3 ] && OTHER=10.11
+printf '[mariadb-%s]\ncharacter-set-server = latin1\n' $OTHER > /etc/my.cnf.d/zz-old.cnf
+out=$($T --server-default 2>&1); rc=$?
+[ $rc = 0 ] && ! echo "$out" | grep -q zz-old.cnf && echo "$out" | grep -q "dry run: nothing was changed" \
+    && ok "a later [mariadb-$OTHER] group, which this $VER server doesn't read, neither refuses nor is listed" || { bad "another version's group (exit $rc)"; echo "$out" | sed 's/^/     /'; }
+my_print_defaults --mysqld | grep -q 'character-set-server=latin1' && bad "(my_print_defaults reads [mariadb-$OTHER] here)" || ok "... as my_print_defaults --mysqld doesn't read it either"
+printf '[mariadb-%s]\ncharacter-set-server = latin1\n' $VER > /etc/my.cnf.d/zz-old.cnf
+out=$($T --server-default --apply 2>&1); rc=$?
+[ $rc = 1 ] && echo "$out" | grep -q "/etc/my.cnf.d/zz-old.cnf line 2 (\[mariadb-$VER\]) sets character-set-server = latin1" && [ ! -e $DROPIN ] \
+    && ok "... while its own version's group [mariadb-$VER] is refused" || { bad "its own version's group (exit $rc)"; echo "$out" | sed 's/^/     /'; }
+rm /etc/my.cnf.d/zz-old.cnf
 printf '[mariadb]\ncollation_server=latin1_bin\n' >> /etc/my.cnf
 out=$($T --server-default --apply 2>&1); rc=$?
 [ $rc = 1 ] && echo "$out" | grep -q "/etc/my.cnf line [0-9]* (\[mariadb\]) sets collation-server = latin1_bin" && [ ! -e $DROPIN ] \
@@ -132,10 +152,25 @@ out=$(cd $work/utils-us3 && runuser -u us3 -- php uslims_charset.php --server-de
 # -- a restart that fails: the file is put back (here: none) and MariaDB restarted with it
 touch $work/restart.fails
 out=$($T --server-default --apply 2>&1); rc=$?
-[ $rc = 1 ] && echo "$out" | grep -q "systemctl restart mariadb failed" && echo "$out" | grep -q "put back as it was and MariaDB restarted with it" \
+[ $rc = 1 ] && echo "$out" | grep -q "systemctl restart mariadb failed" && echo "$out" | grep -q "$DROPIN taken away again, as it was; MariaDB restarted with it" \
     && [ ! -e $DROPIN ] && [ "$(grep -c '^restart mariadb' $work/systemctl.log)" = 2 ] \
     && [ "$(Q 'SELECT @@character_set_server')" = latin1 ] \
     && ok "a failed restart: the file is taken away again and MariaDB restarted with the old default" || { bad "a failed restart (exit $rc)"; echo "$out" | sed 's/^/     /'; cat $work/systemctl.log; }
+rm -f $work/systemctl.log
+
+# -- a failed restart with a drop-in already there, root's and mode 600 (86-5): its text, owner and mode put back, and said so
+printf '[mysqld]\ncharacter-set-server = utf8mb4\ncollation-server = utf8mb4_general_ci\n' > $DROPIN
+chmod 600 $DROPIN
+cp -p $DROPIN $work/dropin.600
+touch $work/restart.fails
+out=$($T --server-default --apply 2>&1); rc=$?
+[ $rc = 1 ] && echo "$out" | grep -q "$DROPIN put back as it was (its text, owner and mode 600); MariaDB restarted with it" \
+    && cmp -s $DROPIN $work/dropin.600 && [ "$(stat -c '%a %U:%G' $DROPIN)" = "600 root:root" ] \
+    && ok "a failed restart puts an existing drop-in back with its text, owner and mode 600, and says so" \
+    || { bad "a failed restart over a mode-600 drop-in (exit $rc): now $(stat -c '%a %U:%G' $DROPIN)"; echo "$out" | sed 's/^/     /'; }
+rm -f $DROPIN $work/systemctl.log
+systemctl restart mariadb
+for i in $(seq 1 60); do Q 'SELECT 1' > /dev/null 2>&1 && break; sleep 1; done
 rm -f $work/systemctl.log
 
 # -- --apply: written, MariaDB restarted, the default checked
