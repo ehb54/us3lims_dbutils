@@ -16,13 +16,15 @@ ENGINE=${ENGINE:-$(command -v docker >/dev/null 2>&1 && echo docker || echo podm
 [ $# -gt 0 ] || set -- el8 el10
 rc=0
 # The character set test (tests/charset_test.php) needs us3_sql with the standard (US3_SQL_DIR, default the
-# stack's checkout) and a latin1 one (US3_SQL_BASE_REF in that checkout, default origin/main).
+# stack's checkout) and a latin1 one (US3_SQL_BASE_REF in that checkout). The default base is us3_sql's last
+# latin1 commit: main just before ehb54/us3_sql#62 made it utf8mb4 (dfa9746, us3_sql 96a3028^1).
 US3_SQL_DIR=${US3_SQL_DIR:-$PWD/../../../../../docker/mariadb/sql}
+US3_SQL_LATIN1_REF=dfa97464722758fa279a17d5a0badf1daf3c4b1a
 SQL_MOUNTS=()
 if [ -f "$US3_SQL_DIR/us3.sql" ]; then
     base=$(mktemp -d)
     trap 'rm -rf "$base"' EXIT
-    git -C "$US3_SQL_DIR" archive "${US3_SQL_BASE_REF:-origin/main}" | tar -x -C "$base"
+    git -C "$US3_SQL_DIR" archive "${US3_SQL_BASE_REF:-$US3_SQL_LATIN1_REF}" | tar -x -C "$base"
     chmod -R a+rX "$base"
     SQL_MOUNTS=(-v "$(cd "$US3_SQL_DIR" && pwd)":/us3_sql:ro -v "$base":/us3_sql_base:ro)
 else
