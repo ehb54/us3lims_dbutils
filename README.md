@@ -102,6 +102,20 @@ the tools ask (the backup tool and stage2 ask y/n). The blocks call `command cp`
    us3.sql, which is what puts each one on the release's schema: tables, columns, enum values
    and stored procedures. It also converts every instance to utf8mb4 ("Character set
    conversion" below).
+
+   To leave an instance out of stage2, such as a development instance carrying a column from a
+   us3_sql branch that is not merged (stage2 refuses its dump as "not in the imported schema",
+   dropping nothing), put `--skip-db <instance>` before `<dbhost>`, once for each one;
+   `--db <instance>` instead processes only the instances it names. Each name has to be a
+   database on the server with its dump in the package. A skipped instance is left exactly as it
+   is: not dropped, rebuilt or imported, and its newus3.metadata row and grants are not touched.
+   It stays on its old schema and character set, with its double-encoded text unrepaired, until
+   a later upgrade converts it. Stage2 names the skipped instances at its start and its end.
+   Step 8's check passes with a skipped instance, since it counts only databases whose default is
+   utf8mb4. Step 9 fails it when the release's us3.sql defines anything it lacks, and loads no
+   stored procedures into it; `--apply` still makes its other step 9 changes there (people_audit
+   to UTC, the dispatch tables) and every other change, then ends with exit 1 without printing
+   its closing steps: do step 10, then run `sudo -u us3 php <gridctl>/cluster_status.php` once.
 8. Convert the shared databases and switch the server's default character set, still with
    nothing serving. The pages choose no character set, so they connect with the server's
    default, which on an existing host is latin1: with that default they would read the
@@ -471,6 +485,7 @@ the new release. Run it the way "Upgrading a host" says, from the same root logi
     - first runs the character set checks on every dbinstance ("Character set conversion" above) and stops, writing nothing, if a unique key would collide; dumps the data as utf8mb4 and puts each dbinstance's repair list and table fingerprints in the package
   - stage2_import_dbinsts.php
     - drops dbinstance databases, creates new from latest us3_sql, imports stage1 exported data, compares record counts
+    - `--skip-db <db>` (repeatable) leaves that dbinstance exactly as it is, and `--db <db>` (repeatable) processes only those; each name must be on the server and in the package, and the two cannot be combined. A db left out is not dropped, recreated, imported, repaired, checked or compared, and its newus3.metadata row and grants are not touched, so one not yet upgraded keeps its old schema and character set (step 7 of "Upgrading a host" says what the rest of the upgrade then reports for it). With either option, a command with no dbhost after it exits non-zero with the usage (without an option, the usage still exits 0)
     - the character set conversion: refuses, before the drop, a package without each dbinstance's repair list or with a text value that would no longer fit its new column once loaded as utf8mb4; creates each database as utf8mb4_unicode_ci and loads us3.sql and the data as utf8mb4; after the data, and before the routines (us3_procedures.sql), repairs the UTF-8 stored in latin1 in the listed columns (only rows outside ASCII that are valid UTF-8, keeping each ON UPDATE timestamp); then compares every table's content with the export's fingerprints and lists the tables that differ next to the record counts (exit 1). Each database was dropped before its load, so the way back from a table that differs is the full backup taken in step 5 of "Upgrading a host" (`uslims_db_binary_backup.php`), restored as step 3 of "Backing out a failed upgrade" says
     - before the drop, checks every dump's tables (empty ones included) and columns against the latest us3_sql schema and stops, dropping nothing, if any is missing (stage3_import_databases.php does the same before creating any dbinstance)
     - before the drop, applies every dbinstance's grants (defined once in instance_grants.php) and stops, dropping nothing, if one fails (stage3_import_databases.php does the same before creating any dbinstance); grants go to localhost and '%' only, never to the server's host name, which MariaDB ignores under skip-name-resolve
