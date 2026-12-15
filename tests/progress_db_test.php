@@ -55,6 +55,22 @@ function between( array $a, $lo, $hi ) {
 function log_to( $file ) {
     return fopen( $file, 'w' );
 }
+## A pipe that passes at most $rate bytes a second: a command whose output goes through it takes at least
+## its bytes / $rate seconds, however fast the machine is, so that samples one second apart see it running.
+function pace( $rate ) {
+    $code = '$rate = (float) $argv[ 1 ]; $start = microtime( true ); $n = 0;'
+          . ' while ( ( $d = fread( STDIN, 65536 ) ) !== false && $d !== "" ) {'
+          . ' fwrite( STDOUT, $d ); $n += strlen( $d );'
+          . ' $ahead = $n / $rate - ( microtime( true ) - $start ); if ( $ahead > 0 ) { usleep( (int) ( $ahead * 1e6 ) ); } }';
+    return "php -r " . escapeshellarg( $code ) . " " . max( 1, (int) $rate );
+}
+## two dumps are the same but for mysqldump's line with the date (compared on disk: a dump is larger than
+## PHP's memory_limit)
+function same_dump( $a, $b ) {
+    $undated = function ( $f ) { return "<( sed '/^-- Dump completed on /d' " . escapeshellarg( $f ) . " )"; };
+    exec( "bash -c " . escapeshellarg( "cmp -s " . $undated( $a ) . " " . $undated( $b ) ), $out, $rc );
+    return $rc === 0;
+}
 
 $root = mysqli_connect( $dbhost, $user, $passwd );
 if ( !$root ) {
@@ -172,13 +188,42 @@ check( "watched, a statement that fails throws the same error as unwatched", $wa
 $r = mysqli_query( $root, "SELECT 1" );
 check( "the connection is usable after a watched statement fails", $r && mysqli_fetch_row( $r )[ 0 ] == 1 );
 
-## 2. A step's line: within one long statement it moves with the rows the server reads.
+## 2. A step's line: within one long statement it moves with the rows the server reads. So that it does
+## however fast the server reads (84-1 in the review of ultrascan-tickets#1445), the statement is held on a
+## row lock a third and two thirds of the way through the 300,000 models, each until a sample has found it
+## waiting there: at least two lines then fall within the statement, at two places in it.
+$scan = mysqli_connect( $dbhost, $user, $passwd );
+## SERIALIZABLE without autocommit: each plain SELECT locks the rows it reads, so it stops at one another
+## transaction holds; its results are the same
+must( $scan, "SET SESSION TRANSACTION ISOLATION LEVEL SERIALIZABLE" );
+must( $scan, "SET SESSION autocommit = 0, innodb_lock_wait_timeout = 120" );
+$holds = [];
+foreach ( [ 100000, 200000 ] as $id ) {
+    $h = mysqli_connect( $dbhost, $user, $passwd );
+    must( $h, "START TRANSACTION" );
+    must( $h, "SELECT modelID FROM pdb_src.model WHERE modelID = $id FOR UPDATE" );
+    $holds[] = $h;
+}
 $log = "$work/sql.log";
 progress_db_sql_begin( "fingerprints", progress_db_record_plan( 'pdb_src', [ 'rawData' ] ), [ 'pdb_other', 'pdb_src' ], log_to( $log ), false, 0.2 );
-charset_write_record( $root, 'pdb_src', $repair, [ 'rawData' ], "$work/record2.json" );
+$released = 0;
+charset_watch( function ( ...$a ) use ( $root, &$holds, &$released ) {
+    progress_db_sql_watch( ...$a );
+    ## a sample (no arguments) that finds the statement waiting lets it go on to the next lock
+    if ( !$a && $holds
+         && mysqli_fetch_row( must( $root, "SELECT COUNT(*) FROM information_schema.INNODB_TRX WHERE trx_state = 'LOCK WAIT'" ) )[ 0 ] > 0 ) {
+        mysqli_rollback( array_shift( $holds ) );
+        ++$released;
+    }
+} );
+charset_write_record( $scan, 'pdb_src', $repair, [ 'rawData' ], "$work/record2.json" );
 progress_db_sql_end();
+mysqli_rollback( $scan );
+foreach ( $holds as $h ) {
+    mysqli_rollback( $h );
+}
+check( "the fingerprint of the models waited at both locks, and a sample found it waiting at each", $released === 2, "released: $released" );
 $text = file_get_contents( $log );
-$model = [];
 preg_match_all( '/^  fingerprints 2\/2 pdb_src +([0-9.]+)%  ETA .*  model \(fingerprint\)$/m', $text, $m );
 $model = array_values( array_unique( array_map( 'floatval', $m[ 1 ] ) ) );
 check( "log: while one statement reads the 300,000 models, the percent moves with the rows read", count( $model ) >= 2 && rising( $model ),
@@ -191,14 +236,27 @@ check( "log: the last line is at 100%, with the time it took, the average rate a
        preg_match( '/(?:^|\n)  fingerprints 2\/2 pdb_src 100\.0%  done in [0-9]+[smhd]\S*  [0-9.]+[kM]? rows\/s  [0-9]+ tables\n$/', $text ) === 1, substr( $text, -300 ) );
 check( "log: no carriage returns", strpos( $text, "\r" ) === false );
 
+## the same step, not held: it may end before the first sample; then its last line is all it shows
+$log = "$work/sql-free.log";
+progress_db_sql_begin( "fingerprints", progress_db_record_plan( 'pdb_src', [ 'rawData' ] ), [ 'pdb_other', 'pdb_src' ], log_to( $log ), false, 0.2 );
+charset_write_record( $root, 'pdb_src', $repair, [ 'rawData' ], "$work/record3.json" );
+progress_db_sql_end();
+$text = file_get_contents( $log );
+$all = pcts( $text, "fingerprints 2/2 pdb_src" );
+check( "log: not held, the step ends with the same last line; any line before it rises and is under 100",
+       preg_match( '/(?:^|\n)  fingerprints 2\/2 pdb_src 100\.0%  done in [0-9]+[smhd]\S*  [0-9.]+[kM]? rows\/s  [0-9]+ tables\n$/', $text ) === 1
+       && rising( $all ) && ( $all === [] || max( $all ) < 100 ), $text );
+check( "held or not, the fingerprints are the same", file_get_contents( "$work/record2.json" ) === file_get_contents( "$work/record3.json" ) );
+
 ## a step over several databases: the line follows the database, and ends with one for all of them
 must( $root, "DROP DATABASE IF EXISTS pdb_two" );
 must( $root, "CREATE DATABASE pdb_two CHARACTER SET latin1" );
 must( $root, "CREATE TABLE pdb_two.t ( id int PRIMARY KEY, name varchar(40) UNIQUE ) ENGINE=InnoDB" );
 must( $root, "INSERT INTO pdb_two.t VALUES ( 1, 'a' ), ( 2, 'b' )" );
 $log = "$work/check.log";
+## a line at every update (an interval of 0), so that each statement's start writes one, however fast
 progress_db_sql_begin( "character set check", array_merge( progress_db_check_plan( 'pdb_two' ), progress_db_check_plan( 'pdb_src' ) ),
-                       [ 'pdb_two', 'pdb_src' ], log_to( $log ), false, 0.2 );
+                       [ 'pdb_two', 'pdb_src' ], log_to( $log ), false, 0 );
 ob_start();
 charset_export_checks( $root, [ 'pdb_two', 'pdb_src' ], [] );
 ob_end_clean();
@@ -209,30 +267,53 @@ check( "log: a step over two databases names the one it is on, with its place", 
 check( "log: it ends with one line for both", preg_match( '/(?:^|\n)  character set check 100\.0%  done in \S+  ([0-9.]+[kM]? rows\/s  )?2 databases\n$/', $text ) === 1,
        substr( $text, -300 ) );
 
-## 3. Commands: mysqldump through its tables, a file read by pigz or zcat, a package growing.
+## 3. Commands: mysqldump through its tables, a file read by pigz or zcat, a package growing. First as
+## fast as they go: a command may end before the first sample, and then its last line is all it shows.
 $log  = "$work/dump.log";
 $dump = "$work/pdb_src.sql";
 $cmd  = "mysqldump --no-defaults -uroot -p" . escapeshellarg( $passwd ) . " --default-character-set=utf8mb4 --no-create-info --complete-insert"
-      . " --ignore-table=pdb_src.rawData pdb_src > $dump";
-$got  = progress_db_run_dump( "export 1/1 pdb_src", $cmd, 'pdb_src', [ 'rawData' ], log_to( $log ), false, 0.2 );
+      . " --ignore-table=pdb_src.rawData pdb_src";
+$got  = progress_db_run_dump( "export 1/1 pdb_src", "$cmd > $dump", 'pdb_src', [ 'rawData' ], log_to( $log ), false, 0.2 );
 check( "the dump's run returns what run_cmd() returns", $got === "\n", json_encode( $got ) );
 $text = file_get_contents( $log );
 $n = count( progress_db_tables( 'pdb_src' ) ) - 1;
-check( "log: the dump's lines name the table it reads, k of the $n it dumps", preg_match( "/^  export 1\\/1 pdb_src +[0-9.]+%  ETA .*  table [0-9]+\\/$n \\S+$/m", $text ) === 1,
-       substr( $text, 0, 2000 ) );
 $p = pcts( $text, "export 1/1 pdb_src" );
-check( "log: the dump's percent rises, with values between 0 and 100", rising( $p ) && between( $p, 0, 100 ) >= 1, implode( ' ', $p ) );
-check( "log: the dump's last line has 100%, the bytes, the rate and all its tables",
-       preg_match( "/(?:^|\\n)  export 1\\/1 pdb_src 100\\.0%  done in \\S+  [0-9.]+\\/[0-9.]+ [kMGT]?B  [0-9.]+ [MG]B\\/s  table $n\\/$n\\n$/", $text ) === 1, substr( $text, -300 ) );
+check( "log: the dump's last line has 100%, the bytes, the rate and all its tables; any line before it rises and is under 100",
+       preg_match( "/(?:^|\\n)  export 1\\/1 pdb_src 100\\.0%  done in \\S+  [0-9.]+\\/[0-9.]+ [kMGT]?B  [0-9.]+ [MG]B\\/s  table $n\\/$n\\n$/", $text ) === 1
+       && rising( $p ) && ( $p === [] || max( $p ) < 100 ), substr( $text, -300 ) );
 
 $log = "$work/gzip.log";
 sh( "cp $dump $work/big.sql" );
 $got = progress_db_run_reading( "compress 1/1 pdb_src", "gzip -6 $work/big.sql", "$work/big.sql", log_to( $log ), false, 0.2 );
 $text = file_get_contents( $log );
 $p = pcts( $text, "compress 1/1 pdb_src" );
-check( "log: compression follows how far the compressor has read the dump", rising( $p ) && between( $p, 0, 100 ) >= 1, implode( ' ', $p ) . "\n$text" );
-check( "log: compression's last line has 100% and the dump's size", preg_match( '/(?:^|\n)  compress 1\/1 pdb_src 100\.0%  done in \S+  ([0-9.]+)\/\1 [kMGT]?B  [0-9.]+ [MG]B\/s\n$/', $text ) === 1, $text );
+check( "log: compression's last line has 100% and the dump's size; any line before it rises and is under 100",
+       preg_match( '/(?:^|\n)  compress 1\/1 pdb_src 100\.0%  done in \S+  ([0-9.]+)\/\1 [kMGT]?B  [0-9.]+ [MG]B\/s\n$/', $text ) === 1
+       && rising( $p ) && ( $p === [] || max( $p ) < 100 ), $text );
 check( "the compression ran: the dump compressed, the original gone", is_file( "$work/big.sql.gz" ) && !file_exists( "$work/big.sql" ) );
+
+## Then paced (84-1): the dump's and the compressed dump's bytes through a pipe that passes a quarter of
+## them a second, so each command takes at least 4 seconds and the samples one second apart fall within it.
+$log   = "$work/dump-paced.log";
+$paced = "$work/paced.sql";
+$got   = progress_db_run_dump( "export 1/1 pdb_src", "$cmd | " . pace( filesize( $dump ) / 4 ) . " > $paced", 'pdb_src', [ 'rawData' ], log_to( $log ), false, 0.2 );
+$text  = file_get_contents( $log );
+check( "paced, the dump is the same, and its run returns what run_cmd() returns", $got === "\n" && same_dump( $paced, $dump ),
+       json_encode( $got ) . " " . filesize( $paced ) . "/" . filesize( $dump ) . " B" );
+check( "log: the dump's lines name the table it reads, k of the $n it dumps", preg_match( "/^  export 1\\/1 pdb_src +[0-9.]+%  ETA .*  table [0-9]+\\/$n \\S+$/m", $text ) === 1,
+       substr( $text, 0, 2000 ) );
+$p = pcts( $text, "export 1/1 pdb_src" );
+check( "log: the dump's percent rises, with values between 0 and 100", rising( $p ) && between( $p, 0, 100 ) >= 1, implode( ' ', $p ) . "\n$text" );
+check( "log: the paced dump's last line has 100%, the bytes, the rate and all its tables",
+       preg_match( "/(?:^|\\n)  export 1\\/1 pdb_src 100\\.0%  done in \\S+  [0-9.]+\\/[0-9.]+ [kMGT]?B  [0-9.]+ [MG]B\\/s  table $n\\/$n\\n$/", $text ) === 1, substr( $text, -300 ) );
+
+$log = "$work/gzip-paced.log";
+$got = progress_db_run_reading( "compress 1/1 pdb_src", "gzip -6 -c $paced | " . pace( filesize( "$work/big.sql.gz" ) / 4 ) . " > $paced.gz", $paced, log_to( $log ), false, 0.2 );
+$text = file_get_contents( $log );
+$p = pcts( $text, "compress 1/1 pdb_src" );
+check( "log: compression follows how far the compressor has read the dump", rising( $p ) && between( $p, 0, 100 ) >= 1, implode( ' ', $p ) . "\n$text" );
+check( "log: the paced compression's last line has 100% and the dump's size", preg_match( '/(?:^|\n)  compress 1\/1 pdb_src 100\.0%  done in \S+  ([0-9.]+)\/\1 [kMGT]?B  [0-9.]+ [MG]B\/s\n$/', $text ) === 1, $text );
+check( "paced, the compressed dump holds the dump", run_cmd( "zcat $paced.gz | cmp - $paced && echo same" ) === "same\n" );
 
 $log = "$work/zcat.log";
 $got = progress_db_run_reading( "import 1/1 pdb_src", "zcat $work/big.sql.gz | wc -c", "$work/big.sql.gz", log_to( $log ), false, 0.2 );

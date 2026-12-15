@@ -3,9 +3,9 @@
 # /us3_sql_base (a latin1 schema from before it). dbupgrade's stage1 and stage2 show the progress of their
 # long phases (progress_db.php). First tests/progress_db_test.php checks its parts against a throwaway server;
 # then both stages run on three latin1 instances, to a log and on a terminal. With the base's dbutils
-# (BASE_REF, default origin/main, from /repo's git) they also run on the same instances, and everything
-# they write -- the output apart from the progress lines, the package's files, the imported databases and
-# the import's record counts -- must be the same.
+# (BASE_REF, from /repo's git; by default the revision before the one that added progress_db.php) they also
+# run on the same instances, and everything they write -- the output apart from the progress lines, the
+# package's files, the imported databases and the import's record counts -- must be the same.
 set -u
 fail=0
 ok()  { echo "ok   $1"; }
@@ -186,9 +186,15 @@ package "$B" "$work/branch-package"
 databases "$work/branch-databases.sql"
 mkdir -p "$work/branch-counts" && cp "$B"/dbupgrade/import-testhost-*/import-testhost-*-record-counts.txt "$work/branch-counts/"
 
-# 2. The base's dbutils on the same instances: everything the stages write is the same.
-BASE_REF=${BASE_REF:-origin/main}
-if git -c safe.directory='*' -C /repo rev-parse -q --verify "$BASE_REF^{commit}" > /dev/null 2>&1; then
+# 2. The base's dbutils on the same instances: everything the stages write is the same. The base is fixed:
+# by default the revision before the one that added progress_db.php, so that it has no progress lines
+# whatever comes after it (84-2 in the review of ultrascan-tickets#1445). Without it in /repo's git (a
+# shallow clone) the comparison can't be made, and the test fails.
+if [ -z "${BASE_REF:-}" ]; then
+    added=$(git -c safe.directory='*' -C /repo log --format=%h --diff-filter=A -- progress_db.php 2>/dev/null | tail -1)
+    BASE_REF=${added:+$added^}
+fi
+if [ -n "$BASE_REF" ] && git -c safe.directory='*' -C /repo rev-parse -q --verify "$BASE_REF^{commit}" > /dev/null 2>&1; then
     mkdir -p "$work/base-src"
     git -c safe.directory='*' -C /repo archive "$BASE_REF" | tar -x -C "$work/base-src"
     A=$U
@@ -226,7 +232,7 @@ if git -c safe.directory='*' -C /repo rev-parse -q --verify "$BASE_REF^{commit}"
     diff -r "$work/base-counts" "$work/branch-counts" > /dev/null && ok "the import's record counts are the base's" \
         || bad "the import's record counts differ from the base's"
 else
-    echo "note: no $BASE_REF in /repo's git; the comparison with the base is skipped"
+    bad "setup: no base to compare with: ${BASE_REF:-the revision before the one that added progress_db.php} is not in /repo's git (a shallow clone?); set BASE_REF to a revision of dbutils without the progress"
 fi
 
 # 3. This branch on a terminal (script gives it a pty): each long phase is one line, redrawn in place.

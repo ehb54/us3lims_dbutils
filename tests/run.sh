@@ -20,7 +20,7 @@ rc=0
 # (US3_SQL_DIR, default the stack's checkout) and a latin1 one (US3_SQL_BASE_REF in that checkout, default
 # origin/main). The stage2 --skip-db test (tests/stage2_skip_db_test.sh) needs the previous release's too
 # (US3_SQL_PREV_REF, default origin/release-2026-Q3). The dbupgrade progress test compares the stages with the
-# base's (BASE_REF in this repo's git, default origin/main).
+# base's (BASE_REF in this repo's git, default the revision before the one that added progress_db.php).
 US3_SQL_DIR=${US3_SQL_DIR:-$PWD/../../../../../docker/mariadb/sql}
 SQL_MOUNTS=()
 if [ -f "$US3_SQL_DIR/us3.sql" ]; then
@@ -62,7 +62,7 @@ for p in "$@"; do
     $ENGINE run --rm --security-opt label=disable --user root -v "$PWD":/repo:ro $img bash /repo/tests/jobs_getrun_test.sh || rc=1
     $ENGINE run --rm --security-opt label=disable --user root -v "$PWD":/repo:ro $img bash /repo/tests/binary_backup_progress_test.sh || rc=1
     $ENGINE run --rm --security-opt label=disable --user root -v "$PWD":/repo:ro "${SQL_MOUNTS[@]}" $img bash /repo/tests/stage2_skip_db_test.sh || rc=1
-    $ENGINE run --rm --security-opt label=disable --user root -e BASE_REF="${BASE_REF:-origin/main}" -v "$PWD":/repo:ro "${SQL_MOUNTS[@]}" $img bash /repo/tests/dbupgrade_progress_test.sh || rc=1
+    $ENGINE run --rm --security-opt label=disable --user root -e BASE_REF="${BASE_REF:-}" -v "$PWD":/repo:ro "${SQL_MOUNTS[@]}" $img bash /repo/tests/dbupgrade_progress_test.sh || rc=1
 done
 [ $rc = 0 ] && echo "all passed" || echo "FAILURES"
 exit $rc
