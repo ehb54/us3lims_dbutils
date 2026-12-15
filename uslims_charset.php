@@ -346,7 +346,8 @@ function server_default_write( $file, $text ) {
         return false;
     }
     $tmp = "$file.uslims_charset-" . getmypid() . '.tmp';
-    $ok  = @file_put_contents( $tmp, $text ) === strlen( $text ) && @chmod( $tmp, 0644 ) && @rename( $tmp, $file );
+    ## 644 whatever root's umask: the server reads its option files as mysql, as it does the rest of /etc/my.cnf.d.
+    $ok  = @file_put_contents( $tmp, $text ) === strlen( $text ) && @chmod( $tmp, 0644 ) && @rename( $tmp, $file ); // NOSONAR a root-owned server option file, world-readable like its neighbours
     @unlink( $tmp );
     return $ok && file_get_contents( $file ) === $text;
 }
