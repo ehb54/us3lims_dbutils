@@ -225,12 +225,13 @@ Runs as root in the same images, with the container's own MariaDB started from t
 - a dry run shows the server's default, the file and its text, and the restart, and changes nothing;
 - an option file read after the drop-in that sets another default (a later `/etc/my.cnf.d` file, a line of `/etc/my.cnf` after its `!includedir`), another client running a statement, and a run as another account than root are refused, changing nothing;
 - a restart that fails: the file is taken away again and MariaDB restarted with the old default; with a drop-in already there (root's, mode 600), its text, owner and mode are put back, and the message says so;
+- a drop-in that is a symbolic link (to a file of root's, mode 600) is refused by the dry run and by `--apply` with a failed restart armed, exit 1, naming what it points to: the link, the file it names (text, owner, mode) and the server are as they were, nothing saved; so is a directory at that path;
 - `--apply` writes the README's file (mode 644, root's), restarts MariaDB once, and the server's default is then utf8mb4 with utf8mb4_unicode_ci, as `my_print_defaults` reads it too; a rerun has nothing to do and restarts nothing; a file with another text is saved outside the option directories (mode 600) and replaced;
 - README.md's step 8 and `uslims_upgrade.php`'s refusal name the tool, with no hand-written drop-in.
 
 ## git_info_checkout_in_place_test.sh (ultrascan-tickets#1449)
 
-Runs as root in the same images. `uslims_git_info.php --checkout-in-place` on a webinfo copied into place from an old release (no `.git`, no `VERSION`), with its `config.php` (root's, mode 600), a root-owned directory with a file in it, a stray file and an instance that is its own checkout under it. root's and us3's git read the repository's GitHub URL as a local fixture origin, so nothing is fetched from the network. The tests check that:
+Runs as root in the same images. `uslims_git_info.php --checkout-in-place` on a webinfo copied into place from an old release (no `.git`, no `VERSION`), with its `config.php` (root's, mode 600), a root-owned directory with a file in it, a stray file and an instance that is its own checkout under it. root's and us3's git read the repository's GitHub URL as a local fixture origin, so nothing is fetched from the network: each rewrite is set from a fixture repository (`git -C`, as the test may run from a linked worktree, whose `.git` file names a directory outside the container) and the test stops, exit 2, when one can't be set. The tests check that:
 
 - a directory (holding an operator's file) where the release has a file, and a file where it has a directory, are named by the dry run and refused by `--apply`, exit 1, with the operator's file kept and nothing changed or saved;
 - once they are moved away, a dry run lists the files that differ from the branch and those missing, and changes nothing;

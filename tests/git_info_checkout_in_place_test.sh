@@ -25,11 +25,13 @@ git clone -q "$work/webinfo.git" "$work/seed" 2>/dev/null
   && echo '<?php // header' > header.php && printf 'config.php\nuslims3_*/\n' > .gitignore && git add . && git commit -qm old \
   && git tag old && echo 4.3.0 > VERSION && echo '<?php // new index' > index.php && echo '<?php // csp' > csp-report.php \
   && mkdir js && echo 'app' > js/app.js && git add . && git commit -qm release && git push -q origin main old ) || { echo "setup failed"; exit 2; }
-git config --global url."$work/webinfo.git".insteadOf https://github.com/ehb54/us3lims_webinfo.git
+# Each fixture rewrite is set from a fixture repository (git -C) and checked (review 86-7): a failed one would send the
+# tool to GitHub, and a test run from a linked worktree has a .git file naming a directory outside the container
+git -C "$work/seed" config --global url."$work/webinfo.git".insteadOf https://github.com/ehb54/us3lims_webinfo.git || { echo "setup failed: root's webinfo rewrite"; exit 2; }
 # us3 reads it so too, and trusts root's fixture origin (newer git refuses a local fetch from another owner's repository)
 U3="runuser -u us3 -- env HOME=/home/us3"
-$U3 git config --global url."$work/webinfo.git".insteadOf https://github.com/ehb54/us3lims_webinfo.git
-$U3 git config --global --add safe.directory "$work/webinfo.git"
+$U3 git config --global url."$work/webinfo.git".insteadOf https://github.com/ehb54/us3lims_webinfo.git || { echo "setup failed: us3's webinfo rewrite"; exit 2; }
+$U3 git config --global --add safe.directory "$work/webinfo.git" || { echo "setup failed: us3's safe.directory"; exit 2; }
 NEW=$(git -C "$work/seed" rev-parse --short HEAD)
 
 # The web root: webinfo's old files copied in (no .git, no VERSION), its config.php, and an instance that is its own checkout
@@ -156,7 +158,7 @@ git clone -q "$work/dbinst.git" "$work/dseed" 2>/dev/null
 ( cd "$work/dseed" && git checkout -q -b main && echo 4.2.0 > VERSION && echo '<?php // old page' > page.php && echo config.php > .gitignore \
   && git add . && git commit -qm old && git tag old && echo 4.3.0 > VERSION && echo '<?php // new page' > page.php \
   && git add . && git commit -qm release && git push -q origin main old ) || { echo "dbinst setup failed"; exit 2; }
-git config --global url."$work/dbinst.git".insteadOf https://github.com/ehb54/us3lims_dbinst.git
+git -C "$work/dseed" config --global url."$work/dbinst.git".insteadOf https://github.com/ehb54/us3lims_dbinst.git || { echo "dbinst setup failed: root's dbinst rewrite"; exit 2; }
 mkdir -p $W/uslims3_P $W/uslims3_Q
 git -C "$work/dseed" archive old | tar -x -C $W/uslims3_P
 printf '<?php\n$dbname = "uslims3_P";\n$dbhost = "127.0.0.1";\n$dbusername = "inventory";\n$dbpasswd = "fixture";\n' > $W/uslims3_P/config.php

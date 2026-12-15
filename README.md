@@ -114,8 +114,9 @@ the tools ask (the backup tool and stage2 ask y/n). The blocks call `command cp`
    `php uslims_charset.php --server-default --apply` writes it, restarts MariaDB, waits for it and
    checks `@@character_set_server` and `@@collation_server`. It refuses, changing nothing, when an
    option file the server reads after that one sets another default (it names the file and line;
-   a group for another MariaDB version, such as `[mariadb-10.3]` on 10.11, doesn't count), or while
-   another client runs a statement; if the restart fails, it puts the file back as it was, with its
+   a group for another MariaDB version, such as `[mariadb-10.3]` on 10.11, doesn't count), while
+   another client runs a statement, or when that path is a symbolic link or anything else but a
+   regular file; if the restart fails, it puts the file back as it was, with its
    owner and mode, and restarts MariaDB again. On a host the us3lims-roles play manages, also set
    `lims_db_charset_standard: true` for it, so the play keeps the same file.
 

@@ -173,6 +173,32 @@ systemctl restart mariadb
 for i in $(seq 1 60); do Q 'SELECT 1' > /dev/null 2>&1 && break; sleep 1; done
 rm -f $work/systemctl.log
 
+# -- a drop-in that is a symbolic link, to a mode-600 file, or a directory (86-6): refused before anything is changed,
+# in the dry run and with --apply (a failed restart armed): the link, the file it names and the server as they were
+mkdir -p /etc/charset-managed
+printf '[mysqld]\ncharacter-set-server = utf8mb4\ncollation-server = utf8mb4_general_ci\n' > /etc/charset-managed/server-charset.cnf
+chmod 600 /etc/charset-managed/server-charset.cnf
+cp -p /etc/charset-managed/server-charset.cnf $work/managed.600
+ln -s /etc/charset-managed/server-charset.cnf $DROPIN
+backups=$(ls -d /home/us3/lims/etc/uslims_charset-backup-* 2>/dev/null | wc -l)
+out=$($T --server-default 2>&1); rc=$?
+[ $rc = 1 ] && echo "$out" | grep -q "ERROR: $DROPIN is a symbolic link (to /etc/charset-managed/server-charset.cnf), not a file" \
+    && echo "$out" | grep -q "Replace it with a regular file, or remove it, then run this again (nothing was changed)" && ! echo "$out" | grep -q "to replace" \
+    && ok "a dry run refuses a drop-in that is a symbolic link, naming what it points to, and exits 1" || { bad "a symbolic link, dry run (exit $rc)"; echo "$out" | sed 's/^/     /'; }
+touch $work/restart.fails
+out=$($T --server-default --apply 2>&1); rc=$?
+[ $rc = 1 ] && echo "$out" | grep -q "ERROR: $DROPIN is a symbolic link" && [ -L $DROPIN ] && [ "$(readlink $DROPIN)" = /etc/charset-managed/server-charset.cnf ] \
+    && cmp -s /etc/charset-managed/server-charset.cnf $work/managed.600 && [ "$(stat -c '%a %U:%G' /etc/charset-managed/server-charset.cnf)" = "600 root:root" ] \
+    && [ ! -e $work/systemctl.log ] && [ "$(ls -d /home/us3/lims/etc/uslims_charset-backup-* 2>/dev/null | wc -l)" = "$backups" ] \
+    && ok "... and --apply refuses it too: the link, the file it names (text, owner, mode 600) and the server as they were, nothing saved" \
+    || { bad "a symbolic link, --apply (exit $rc): now $(stat -c '%F %a' $DROPIN)"; echo "$out" | sed 's/^/     /'; }
+rm -f $DROPIN; rm -rf /etc/charset-managed
+mkdir $DROPIN
+out=$($T --server-default --apply 2>&1); rc=$?
+[ $rc = 1 ] && echo "$out" | grep -q "ERROR: $DROPIN is a directory, not a file" && [ -d $DROPIN ] && [ ! -e $work/systemctl.log ] \
+    && ok "a directory where the drop-in goes is refused too" || { bad "a directory (exit $rc)"; echo "$out" | sed 's/^/     /'; }
+rmdir $DROPIN; rm -f $work/restart.fails
+
 # -- --apply: written, MariaDB restarted, the default checked
 out=$($T --server-default --apply 2>&1); rc=$?
 [ $rc = 0 ] && echo "$out" | grep -q "wrote $DROPIN" && echo "$out" | grep -q "MariaDB restarted; the server's default is now utf8mb4 with utf8mb4_unicode_ci" \

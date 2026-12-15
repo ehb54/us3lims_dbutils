@@ -22,7 +22,8 @@ Options
                                keeps with lims_db_charset_standard: true), after checking that no option file the
                                server reads after it sets another; restarts MariaDB, waits for it and checks
                                @@character_set_server and @@collation_server. With --apply it runs as root, and
-                               refuses while another client runs a statement. If the restart fails, the file is
+                               refuses while another client runs a statement. It refuses a symbolic link or
+                               anything else but a regular file at that path. If the restart fails, the file is
                                put back as it was and MariaDB restarted again. Nothing to do when the server's
                                default is already the standard and its option files keep it so
 --apply                      : with --convert-shared or --server-default, make the changes
@@ -217,6 +218,16 @@ function server_default( $link, $apply ) {
     if ( $now === $standard && $files_standard ) {
         echo "the server's default is already utf8mb4 with {$standard[1]}, and its option files keep it so: nothing to do\n";
         return 0;
+    }
+    ## Only a regular file is written, and put back if MariaDB doesn't restart (review 86-6): a symbolic link would be
+    ## replaced by a file, or written through to the file it names; refused before anything is changed.
+    $kind = file_exists( $file ) || is_link( $file ) ? filetype( $file ) : null;
+    if ( $kind !== null && $kind !== 'file' ) {
+        $what = [ 'link' => 'a symbolic link (to ' . @readlink( $file ) . ')', 'dir' => 'a directory' ][ $kind ] ?? "a $kind";
+        echo "ERROR: $file is $what, not a file. This tool writes that file, and puts it back as it was if MariaDB"
+           . " doesn't restart with it; it does neither to anything else. Replace it with a regular file, or remove it,"
+           . " then run this again (nothing was changed)\n";
+        return 1;
     }
     $problems = charset_server_default_overrides( mariadb_server_options( $roots, [ $file => $want ], $version ), $file );
     if ( $problems ) {
