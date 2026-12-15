@@ -1,8 +1,8 @@
 <?php
 # progress.php, which uslims_db_binary_backup.php uses for its copy and sha256 verify. Run by
 # tests/binary_backup_progress_test.sh as root, with WORK set to an empty scratch directory.
-require "/repo/utility.php";
-require "/repo/progress.php";
+require_once "/repo/utility.php";
+require_once "/repo/progress.php";
 
 $work = getenv( 'WORK' );
 $fail = 0;
@@ -167,7 +167,7 @@ for f in "$@"; do
 done
 SH
 );
-chmod( "$work/slowbin/sha256sum", 0755 );
+chmod( "$work/slowbin/sha256sum", 0700 );   # root runs it, through xargs
 $want = run_cmd( $verify_pipeline( $big ) );
 $path = getenv( 'PATH' );
 putenv( "PATH=$work/slowbin:$path" );

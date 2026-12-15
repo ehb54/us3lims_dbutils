@@ -56,7 +56,7 @@ and edit with appropriate values
 }
             
 require "utility.php";
-require "progress.php";
+require_once __DIR__ . "/progress.php";
 file_perms_must_be( $use_config_file );
 require $use_config_file;
 
