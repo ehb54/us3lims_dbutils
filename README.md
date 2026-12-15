@@ -318,6 +318,7 @@ the new release. Run it the way "Upgrading a host" says, from the same root logi
 ## UltraScan LIMS specific
  - uslims_db_binary_backup.php
    - creates a binary backup of the mysql database in a unique directory
+   - while it copies and verifies, shows the percent done, the rate and an ETA: on a terminal one line updated in place, otherwise (a log or a pipe) a line every 60 seconds
  - uslims_certs.php
    - reports on https cert and scigap expiration dates
  - uslims_db_schemas.php
