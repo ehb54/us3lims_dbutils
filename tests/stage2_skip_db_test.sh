@@ -9,13 +9,19 @@
 #      Steps 0 to 8 need a whole host (gridctl, Slurm, Apache, crontabs), so a copy of the script jumps from the
 #      character set check to step 9's per-instance loop. dispatch_instance_tables needs common's
 #      class/dispatch_schema.php, which the image does not have, so the copy runs no migration for it.
-# Also the options themselves: --db and --skip-db together, a name not on the server, a name with no dump in the
-# package, and no option at all (the preflight refuses the extra column, dropping nothing).
-# Needs /us3_sql (the release's us3_sql) and /us3_sql_prev (the previous release's), which tests/run.sh mounts.
+# Also the options themselves: --db and --skip-db together, an option with no dbhost after it (exit non-zero), a name
+# not on the server, a name with no dump in the package, and no option at all (the preflight refuses the extra
+# column, dropping nothing).
+# Needs /us3_sql (the release's us3_sql) and /us3_sql_prev (the previous release's), which tests/run.sh mounts;
+# skipped without /us3_sql, failed when /us3_sql is there without /us3_sql_prev.
 set -u
-if [ ! -f /us3_sql/us3.sql ] || [ ! -f /us3_sql_prev/us3.sql ]; then
+if [ ! -f /us3_sql/us3.sql ]; then
     echo "note: no us3_sql mounts; tests/stage2_skip_db_test.sh is skipped"
     exit 0
+fi
+if [ ! -f /us3_sql_prev/us3.sql ]; then
+    echo "FAIL /us3_sql is mounted but /us3_sql_prev has no us3.sql: tests/stage2_skip_db_test.sh cannot run"
+    exit 1
 fi
 fail=0
 ok()  { echo "ok   $1"; }
@@ -128,7 +134,7 @@ dbs_before=$(dbs)
 ## The options
 php stage2_import_dbinsts.php --help > "$out/help.out" 2>&1
 has "$out/help.out" "--skip-db              : leave this db exactly as it is" "--help names --skip-db"
-has "$out/help.out" "old schema and character set, with its double-encoded text unrepaired" "--help says what a skipped db keeps"
+has "$out/help.out" "upgraded stays on its old schema and character set, with its double-encoded text" "--help says what a skipped db keeps"
 ls -d import-testhost-* > /dev/null 2>&1 && rm -rf import-testhost-*
 stage2 --db uslims3_a --skip-db uslims3_skip testhost
 rc=$?
@@ -140,6 +146,18 @@ for args in "--skip-db" "--bogus testhost"; do
     [ $rc != 0 ] && grep -q -E "requires an argument|Unknown option" "$out/stage2.out" && grep -q "^usage:" "$out/stage2.out" && ! grep -q "PHP" "$out/stage2.out" \
         && ! ls -d import-testhost-* > /dev/null 2>&1 && ok "stage2 $args: refused with the usage (exit $rc)" || { bad "stage2 $args (exit $rc)"; cat "$out/stage2.out"; }
 done
+# An option with no dbhost after it (or too many arguments) is an error, so a script running stage2 stops there
+for args in "--db uslims3_a" "--skip-db uslims3_skip" "--skip-db uslims3_skip testhost ../db_config.php extra"; do
+    stage2 $args
+    rc=$?
+    [ $rc != 0 ] && grep -q "need dbhost {config_file} after them" "$out/stage2.out" && grep -q "^usage:" "$out/stage2.out" && ! grep -q "PHP" "$out/stage2.out" \
+        && ! ls -d import-testhost-* > /dev/null 2>&1 && [ "$(dbs)" = "$dbs_before" ] \
+        && ok "stage2 $args: refused with the usage, nothing made (exit $rc)" || { bad "stage2 $args (exit $rc)"; cat "$out/stage2.out"; }
+done
+# Without an option, a bare command still prints the usage and exits 0, as it always has
+php stage2_import_dbinsts.php > "$out/stage2.out" 2>&1
+rc=$?
+[ $rc = 0 ] && grep -q "^usage:" "$out/stage2.out" && ok "stage2 with no arguments prints the usage (exit 0, unchanged)" || { bad "stage2 with no arguments (exit $rc)"; cat "$out/stage2.out"; }
 stage2 --skip-db uslims3_nosuch testhost
 rc=$?
 [ $rc != 0 ] && grep -q "not a uslims3_% database on this server: uslims3_nosuch" "$out/stage2.out" \
@@ -179,11 +197,11 @@ S=$out/stage2-skip.out
 for d in uslims3_a uslims3_b; do
     grep -q "Dropping dbinstance: $d" "$S" && grep -q "Creating dbinstance: $d" "$S" && ok "$d is dropped and rebuilt" || bad "$d is dropped and rebuilt"
 done
-grep -E "uslims3_skip" "$S" | grep -v -E "^uslims3_skip$|uslims3_skip: skipped, left as it was|Skipped, left exactly as they were: uslims3_skip" > "$out/skip-lines"
+grep -E "uslims3_skip" "$S" | grep -v -E "^uslims3_skip$|uslims3_skip: skipped, left as it was|Left untouched this run: uslims3_skip" > "$out/skip-lines"
 [ ! -s "$out/skip-lines" ] && ok "uslims3_skip appears only in the skip lines (not dropped, created, granted, checked or verified)" || { bad "uslims3_skip appears elsewhere"; cat "$out/skip-lines"; }
 has "$S" "uslims3_skip: skipped, left as it was; no record counts to verify" "the record counts report it as skipped"
 grep -q "^ERROR" "$S" && bad "an ERROR line in stage2's output" || ok "no ERROR line in stage2's output"
-tail -3 "$S" | grep -q "^Skipped, left exactly as they were: uslims3_skip$" && ok "the end names the skipped instance" || { bad "the end names the skipped instance"; tail -5 "$S"; }
+tail -3 "$S" | grep -q "^Left untouched this run: uslims3_skip$" && ok "the end names the skipped instance" || { bad "the end names the skipped instance"; tail -5 "$S"; }
 snapshot > "$out/skip.after"
 cmp -s "$out/skip.before" "$out/skip.after" \
     && ok "the skipped instance is unchanged: schema, rows, routines, its accounts' grants and its metadata row" || { bad "the skipped instance changed"; diff "$out/skip.before" "$out/skip.after" | head -20; }
@@ -206,8 +224,9 @@ rc=$?
 cp "$out/stage2.out" "$out/stage2-db.out"
 D=$out/stage2-db.out
 [ $rc = 0 ] && grep -q "Creating dbinstance: uslims3_b" "$D" && ! grep -q -E "(Dropping|Creating) dbinstance: uslims3_(a|skip)" "$D" \
-    && grep -q "^Skipped, left exactly as they were: uslims3_a uslims3_skip$" "$D" \
-    && ok "stage2 --db uslims3_b rebuilds only uslims3_b, naming the others as skipped (exit $rc)" || { bad "stage2 --db (exit $rc)"; tail -20 "$D"; }
+    && grep -q "^Left untouched this run: uslims3_a uslims3_skip$" "$D" \
+    && grep -q "^Any of these not yet upgraded is still on its old schema" "$D" \
+    && ok "stage2 --db uslims3_b rebuilds only uslims3_b, naming the others as left untouched this run (exit $rc)" || { bad "stage2 --db (exit $rc)"; tail -20 "$D"; }
 snapshot > "$out/skip.after-db"
 cmp -s "$out/skip.before" "$out/skip.after-db" && ok "... and leaves the skipped instance as it was" || bad "stage2 --db changed the skipped instance"
 

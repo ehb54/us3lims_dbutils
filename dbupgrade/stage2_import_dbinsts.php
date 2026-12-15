@@ -51,10 +51,11 @@ Options
 Without --db or --skip-db, every uslims3_% database on the server is processed.
 Each name must be a database on the server with its dump in the package. A db
 left out by --db or --skip-db is not dropped, recreated, imported, repaired or
-checked, and its newus3.metadata row and grants are left alone: it stays on its
-old schema and character set, with its double-encoded text unrepaired, until a
-later upgrade converts it. uslims_upgrade.php's step 9 fails it if the release's
-us3.sql defines anything it lacks, and then loads no procedures into it.
+checked, and its newus3.metadata row and grants are left alone: one not yet
+upgraded stays on its old schema and character set, with its double-encoded text
+unrepaired, until a later upgrade converts it. uslims_upgrade.php's step 9 fails
+it if the release's us3.sql defines anything it lacks, and then loads no
+procedures into it.
 
 __EOD;
 
@@ -100,6 +101,11 @@ if ( count( $use_dbs ) && count( $skip_dbs ) ) {
 $named_dbs = array_values( array_unique( array_merge( $use_dbs, $skip_dbs ) ) );
 
 if ( count( $u_argv ) < 1 || count( $u_argv ) > 2 ) {
+    ## Without an option this prints the usage and exits 0, as it always has. With --db or --skip-db it is an
+    ## error, so a script running stage2 cannot go on as if the selected instances had been imported.
+    if ( count( $named_dbs ) ) {
+        option_error( "ERROR: --db and --skip-db need dbhost {config_file} after them, got " . count( $u_argv ) . " argument(s)\n\n$notes" );
+    }
     echo $notes;
     exit;
 }
@@ -492,9 +498,9 @@ foreach ( $dbnames_skipped as $db ) {
 }
 if ( count( $dbnames_skipped ) ) {
     echoline( '=' );
-    echo "Skipped, left exactly as they were: " . implode( ' ', $dbnames_skipped ) . "\n"
-       . "Each is still on its old schema and character set, with its double-encoded text unrepaired,\n"
-       . "until a later upgrade converts it.\n";
+    echo "Left untouched this run: " . implode( ' ', $dbnames_skipped ) . "\n"
+       . "Any of these not yet upgraded is still on its old schema and character set, with its\n"
+       . "double-encoded text unrepaired, until a later upgrade converts it.\n";
 }
 if ( !empty( $charset_failures ) ) {
     exit( 1 );

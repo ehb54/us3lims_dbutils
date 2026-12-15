@@ -24,8 +24,16 @@ if [ -f "$US3_SQL_DIR/us3.sql" ]; then
     base=$(mktemp -d)
     prev=$(mktemp -d)
     trap 'rm -rf "$base" "$prev"' EXIT
-    git -C "$US3_SQL_DIR" archive "${US3_SQL_BASE_REF:-origin/main}" | tar -x -C "$base"
-    git -C "$US3_SQL_DIR" archive "${US3_SQL_PREV_REF:-origin/release-2026-Q3}" | tar -x -C "$prev"
+    # extract_sql ref dir: that ref of the us3_sql checkout into dir. A ref that cannot be archived, or one without
+    # us3.sql, stops here: otherwise the tests that need it would see no us3_sql and skip, and the run would pass.
+    extract_sql() {
+        if ! ( set -o pipefail; git -C "$US3_SQL_DIR" archive "$1" | tar -x -C "$2" ) || [ ! -f "$2/us3.sql" ]; then
+            echo "FAIL setup: no us3.sql from '$1' in $US3_SQL_DIR"
+            exit 1
+        fi
+    }
+    extract_sql "${US3_SQL_BASE_REF:-origin/main}" "$base"
+    extract_sql "${US3_SQL_PREV_REF:-origin/release-2026-Q3}" "$prev"
     chmod -R a+rX "$base" "$prev"
     SQL_MOUNTS=(-v "$(cd "$US3_SQL_DIR" && pwd)":/us3_sql:ro -v "$base":/us3_sql_base:ro -v "$prev":/us3_sql_prev:ro)
 else
