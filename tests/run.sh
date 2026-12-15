@@ -4,7 +4,8 @@
 # uslims_git_info.php's checkout ownership, uslims_clusters.php (reports and edits),
 # uslims_upgrade.php's dispatch heartbeat cron line and its --cron-off and --cron-on,
 # uslims_jobs.php's run directory, the character set conversion (charset.php, uslims_charset.php),
-# and uslims_db_binary_backup.php's progress (progress.php), in throwaway containers:
+# uslims_db_binary_backup.php's progress (progress.php), uslims_upgrade.php's step 1 claims and processes and
+# step 4 host keys, uslims_charset.php --server-default and uslims_git_info.php --checkout-in-place, in throwaway containers:
 #   el8:  OL8,  MariaDB 10.3,  PHP 7.4
 #   el10: OL10, MariaDB 10.11, PHP 8.3
 # usage: tests/run.sh [el8|el10]...      (default: both)
@@ -47,6 +48,10 @@ for p in "$@"; do
     $ENGINE run --rm --security-opt label=disable -v "$PWD":/repo:ro $img bash /repo/tests/job_dir_test.sh || rc=1
     $ENGINE run --rm --security-opt label=disable --user root -v "$PWD":/repo:ro $img bash /repo/tests/jobs_getrun_test.sh || rc=1
     $ENGINE run --rm --security-opt label=disable --user root -v "$PWD":/repo:ro $img bash /repo/tests/binary_backup_progress_test.sh || rc=1
+    $ENGINE run --rm --security-opt label=disable --user root -v "$PWD":/repo:ro $img bash /repo/tests/upgrade_preflight_test.sh || rc=1
+    $ENGINE run --rm --security-opt label=disable --user root -v "$PWD":/repo:ro $img bash /repo/tests/upgrade_ssh_keys_test.sh || rc=1
+    $ENGINE run --rm --security-opt label=disable --user root -v "$PWD":/repo:ro $img bash /repo/tests/charset_server_default_test.sh || rc=1
+    $ENGINE run --rm --security-opt label=disable --user root -v "$PWD":/repo:ro $img bash /repo/tests/git_info_checkout_in_place_test.sh || rc=1
 done
 [ $rc = 0 ] && echo "all passed" || echo "FAILURES"
 exit $rc

@@ -217,6 +217,15 @@ done
         if ($n !== 9 || $cluster_details["us3iab-node0"]["env_script_lines"] !== "roles MPI"
             || $global_max_run_time_hours !== 0 || $global_max_queue_time_hours !== 0) { exit(1); }
         echo "All nine legacy national entries retained their site login and work directory.\n";' "$config"
+    # A converted entry says it is no longer a gateway's (ultrascan-tickets#1449): 'airavata' => true becomes false.
+    php -r 'require "before.php"; $old = $cluster_details; require $argv[1]; $left = []; $n = 0;
+        foreach ($old as $name => $entry) {
+            if (($entry["submittype"] ?? "") !== "http" || empty($entry["airavata"]) || $cluster_details[$name]["submittype"] !== "slurm") { continue; }
+            ++$n;
+            if (($cluster_details[$name]["airavata"] ?? null) !== false) { $left[] = $name; }
+        }
+        if ($n !== 9 || $left) { echo "airavata left on: " . implode(", ", $left) . " ($n converted)\n"; exit(1); }
+        echo "All nine converted entries have airavata false.\n";' "$config"
 }
 # The same conversion against a template that carries the community accounts' values instead of
 # placeholders (ultrascan-tickets#1273): an entry keeps its own login, account, workdir and
