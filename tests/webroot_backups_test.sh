@@ -43,7 +43,8 @@ cases=(
     'uslims3_A.config.php.legacy-20250102101010=served' 'config.php.base-overlay-candidate~=served'
     'airavata-client-properties.ini~=served' 'airavata-client-properties.ini.bak=served'
     '#airavata-client-properties.ini#=served' '.airavata-client-properties.ini.swp=served' '.user.ini~=served'
-    'config.php.old.php=executed' 'config.ini.php=executed'
+    'config.php.old.php=executed' 'config.ini.php=executed' 'config.php.bak.phtml=served' 'config.php.bak.phar=served'
+    'CONFIG.PHP.OLD.PHP=served'
     'config.php=-' 'global_config.php=-' 'listen-config.php=-' 'airavata-client-properties.ini=-'
     'config.php.template=-' 'global_config.php.template=-' 'priority_config.php.template=-'
     'config.php.base-overlay-candidate=-' 'index.php~=-' 'queue_setup_1.php~=-' 'jquery.init.js=-'
@@ -55,17 +56,43 @@ r=$(php -r 'require "/repo/webroot_backups.php"; $o = [];
     foreach (array_slice($argv, 1) as $n) { $k = webroot_backup_kind($n); $o[] = "$n=" . ($k === "" ? "-" : $k); }
     echo implode(" ", $o);' "${names[@]}")
 [ "$r" = "${cases[*]}" ] \
-    && ok "webroot_backup_kind(): every backup name of config.php, global_config.php, listen-config.php and .ini is served; .php-ending copies run; live files, templates and other files are not backups" \
+    && ok "webroot_backup_kind(): every backup name of config.php, global_config.php, listen-config.php and .ini is served; with Apache's handler not known only .php-ending copies run (not .phtml, .phar or .PHP); live files, templates and other files are not backups" \
     || { bad "webroot_backup_kind()"; echo "     got:    $r"; echo "     wanted: ${cases[*]}"; }
+# With Apache's PHP handler known: a copy runs only where a handler section takes its name, in that directory
+kind() { php -r 'require "/repo/webroot_backups.php"; $o = [];
+    foreach (array_slice($argv, 3) as $n) { $k = webroot_backup_kind($n, json_decode($argv[1], true), $argv[2]); $o[] = "$n=" . ($k === "" ? "-" : $k); }
+    echo implode(" ", $o);' "$@"; }
+r=$(kind '[["\\.php$",[]]]' /srv/www/htdocs/uslims3 config.php.old.php config.php.bak.phtml config.php.bak.phar config.php~)
+[ "$r" = "config.php.old.php=executed config.php.bak.phtml=served config.php.bak.phar=served config.php~=served" ] \
+    && ok "... a handler for \.php\$ only (the LIMS image): .phtml and .phar copies are served" || bad "kind with \.php\$: $r"
+r=$(kind '[["\\.(php|phar)$",[]]]' /srv/www/htdocs config.php.bak.phar config.php.bak.phtml)
+[ "$r" = "config.php.bak.phar=executed config.php.bak.phtml=served" ] && ok "... RHEL's \.(php|phar)\$: a .phar copy runs, a .phtml one is served" || bad "kind with php|phar: $r"
+r=$(kind '[]' /srv/www/htdocs config.php.old.php)
+[ "$r" = "config.php.old.php=served" ] && ok "... no PHP handler in Apache at all: a .php copy is served" || bad "kind with no handler: $r"
+r=$(kind '[["\\.php$",[["directory","/srv/www/htdocs/uslims3"]]]]' /srv/www/htdocs/common config.php.old.php)
+[ "$r" = "config.php.old.php=served" ] && ok "... a handler in a <Directory> that leaves the copy's directory out does not count" || bad "kind with a directory handler: $r"
 
 # ------------------------------------------------------------------ the Apache rule reader (pure)
 
-deny() { php -r 'require "/repo/webroot_backups.php"; echo apache_denies_backup_names(stream_get_contents(STDIN), $argv[1]) ? "yes" : "no";' "$1"; }
+# The conf on stdin as the only file Apache reads (or as included from main.conf, with $INCLUDE_FROM as its
+# text holding the Include line; @INC@ is the included file), with the modules in $MODULES loaded.
+deny() {
+    cat > "$fixture/t.conf"
+    local dump="Included configuration files:"$'\n'"  (*) $fixture/t.conf"
+    if [ -n "${INCLUDE_FROM:-}" ]; then
+        printf '%s\n' "${INCLUDE_FROM//@INC@/$fixture/t.conf}" > "$fixture/main.conf"
+        local at; at=$(grep -n 'Include' "$fixture/main.conf" | head -1 | cut -d: -f1)
+        dump="Included configuration files:"$'\n'"  (*) $fixture/main.conf"$'\n'"    ($at) $fixture/t.conf"
+    fi
+    php -r 'require "/repo/webroot_backups.php";
+        $facts = apache_backup_facts(apache_files_sections($argv[2]), $argv[3] === "-" ? null : explode(" ", $argv[3]));
+        echo apache_denying_files($facts, $argv[1]) ? "yes" : "no";' "$1" "$dump" "${MODULES:-authz_core_module ssl_module}"
+}
 ours=$(php -r 'require "/repo/webroot_backups.php"; echo webroot_deny_backups_conf("/srv/www/htdocs/");')
 full='"(?i)(^#|#$|~$|\.(bak|orig|save|swp)$)"'
 check_deny() { # $1 wanted, $2 web root, $3 description; the conf text on stdin
     local got; got=$(deny "$2")
-    [ "$got" = "$1" ] && ok "apache_denies_backup_names(): $3" || bad "apache_denies_backup_names(): $3 (got $got)"
+    [ "$got" = "$1" ] && ok "the Apache reader: $3" || bad "the Apache reader: $3 (got $got)"
 }
 echo "$ours" | check_deny yes $W "the conf step 7 installs refuses them under its web root"
 echo "$ours" | check_deny no /var/www/html "... and not under another"
@@ -77,9 +104,39 @@ printf '#<FilesMatch %s>\n#  Require all denied\n#</FilesMatch>\n' "$full" | che
 printf '<Directory "/srv/www/htdocs/uslims3">\n<FilesMatch %s>\nRequire all denied\n</FilesMatch>\n</Directory>\n' "$full" | check_deny no $W "a rule for a directory below the web root only"
 printf '<Directory />\n<FilesMatch %s>\nRequire all denied\n</FilesMatch>\n</Directory>\n' "$full" | check_deny yes $W "a rule for /"
 printf '<DirectoryMatch "^/srv/www">\n<FilesMatch %s>\nRequire all denied\n</FilesMatch>\n</DirectoryMatch>\n' "$full" | check_deny yes $W "a rule in a <DirectoryMatch> that matches the web root"
-printf '<VirtualHost *:443>\n<Directory "/srv/www/htdocs">\n<Files ~ %s>\nOrder allow,deny\nDeny from all\n</Files>\n</Directory>\n</VirtualHost>\n' "$full" | check_deny yes $W "<Files ~> with 2.2's Deny from all, in a <VirtualHost>"
+printf '<Directory "/srv/www/htdocs">\n<Files ~ %s>\nOrder allow,deny\nDeny from all\n</Files>\n</Directory>\n' "$full" | check_deny yes $W "<Files ~> with 2.2's Deny from all"
+printf '<VirtualHost *:443>\n<Directory "/srv/www/htdocs">\n<FilesMatch %s>\nRequire all denied\n</FilesMatch>\n</Directory>\n</VirtualHost>\n' "$full" | check_deny no $W "a rule inside a <VirtualHost> refuses them for that virtual host only: not counted"
+printf '<VirtualHost *:8080>\nDocumentRoot /srv/other\n<FilesMatch %s>\nRequire all denied\n</FilesMatch>\n</VirtualHost>\n' "$full" | check_deny no $W "... nor one in another virtual host with its own document root"
+INCLUDE_FROM=$'<VirtualHost *:443>\n  Include @INC@\n</VirtualHost>' check_deny no $W "... nor the conf step 7 installs, when it is included inside a <VirtualHost>" <<< "$ours"
+INCLUDE_FROM=$'ServerRoot /etc/httpd\nInclude @INC@' check_deny yes $W "... which counts when included outside any" <<< "$ours"
+printf '<IfModule mod_ssl.c>\n<FilesMatch %s>\nRequire all denied\n</FilesMatch>\n</IfModule>\n' "$full" | check_deny yes $W "a rule inside <IfModule> of a loaded module"
+printf '<IfModule mod_ssl.c>\n<FilesMatch %s>\nRequire all denied\n</FilesMatch>\n</IfModule>\n' "$full" | MODULES=authz_core_module check_deny no $W "... not of one that is not loaded"
+printf '<IfModule !nosuch_module>\n<FilesMatch %s>\nRequire all denied\n</FilesMatch>\n</IfModule>\n' "$full" | check_deny yes $W "... <IfModule !module> of one that is not loaded"
+printf '<IfModule mod_ssl.c>\n<FilesMatch %s>\nRequire all denied\n</FilesMatch>\n</IfModule>\n' "$full" | MODULES=- check_deny no $W "... and none when the loaded modules are not known"
+printf '<IfDefine LIMS>\n<FilesMatch %s>\nRequire all denied\n</FilesMatch>\n</IfDefine>\n' "$full" | check_deny no $W "a rule inside <IfDefine>, which depends on how Apache is started"
+printf '<If "%%{HTTP_HOST} == \x27a\x27">\n<FilesMatch %s>\nRequire all denied\n</FilesMatch>\n</If>\n' "$full" | check_deny no $W "... <If>"
+printf '<Location /uslims3>\n<FilesMatch %s>\nRequire all denied\n</FilesMatch>\n</Location>\n' "$full" | check_deny no $W "... <Location>"
+printf '<FilesMatch %s>\nRequire all denied\nRequire ip 10.0.0.0/8\n</FilesMatch>\n' "$full" | check_deny no $W "Require all denied beside a Require that lets some requests in"
+printf '<FilesMatch %s>\n<RequireAny>\nRequire all denied\n</RequireAny>\n</FilesMatch>\n' "$full" | check_deny no $W "a Require inside a nested <RequireAny>"
 printf '<FilesMatch \\\n  %s>\n  Require all denied\n</FilesMatch>\n' "$full" | check_deny yes $W "a <FilesMatch> line continued with a backslash"
 printf '<FilesMatch ".*">\n  Require all denied\n</FilesMatch>\n' | check_deny no $W "a rule that refuses every file is not the backup rule"
+
+# PHP's handler as the reader takes it from a conf on stdin: the kinds of the names after the directory
+php_of() {
+    cat > "$fixture/p.conf"
+    php -r 'require "/repo/webroot_backups.php"; $o = [];
+        $facts = apache_backup_facts(apache_files_sections("  (*) " . $argv[1]), ["proxy_fcgi_module"]);
+        foreach (array_slice($argv, 3) as $n) { $k = webroot_backup_kind($n, $facts["php"], $argv[2]); $o[] = "$n=" . ($k === "" ? "-" : $k); }
+        echo implode(" ", $o);' "$fixture/p.conf" "$@"
+}
+fpm='"proxy:unix:/run/php-fpm/www.sock|fcgi://localhost"'
+r=$(printf '<IfModule !mod_php7.c>\n<FilesMatch \\.(php|phar)$>\nSetHandler %s\n</FilesMatch>\n</IfModule>\n' "$fpm" | php_of $W config.php.old.php config.php.bak.phar config.php.bak.phtml)
+[ "$r" = "config.php.old.php=executed config.php.bak.phar=executed config.php.bak.phtml=served" ] \
+    && ok "PHP's handler, read from RHEL's php.conf: .php and .phar copies run, a .phtml one is served" || bad "PHP's handler from php.conf: $r"
+r=$(printf '<VirtualHost *:443>\n<FilesMatch \\.php$>\nSetHandler application/x-httpd-php\n</FilesMatch>\n</VirtualHost>\n' | php_of $W config.php.old.php)
+[ "$r" = "config.php.old.php=served" ] && ok "... a handler inside a <VirtualHost> is that virtual host's alone: a .php copy is served" || bad "handler in a vhost: $r"
+r=$(printf '<FilesMatch \\.php$>\nSetHandler application/x-httpd-php-source\n</FilesMatch>\n' | php_of $W config.php.old.php)
+[ "$r" = "config.php.old.php=served" ] && ok "... and php-source, which shows the source, runs nothing" || bad "php-source handler: $r"
 
 # ------------------------------------------------------------------ the tool
 
@@ -97,16 +154,26 @@ moves=(
     uslims3/config.php~ common/global_config.php~ common/global_config.php.template~
     common/class/ultrascan-airavata-bridge/airavata-client-properties.ini~
     common/class/ultrascan-airavata-bridge/airavata-client-properties.ini.bak
-    uslims3/uslims3_A/data/deep/listen-config.php.save
+    uslims3/uslims3_A/data/deep/listen-config.php.save uslims3/uslims3_A/config.php.bak.phtml uslims3/uslims3_A/config.php.bak.phar
+    uslims3/uslims3_A/CONFIG.PHP.OLD.PHP linked/config.php.bak linked/deeper/global_config.php~
 )
 stays=(
     uslims3/config.php uslims3/uslims3_A/config.php uslims3/uslims3_B/config.php common/global_config.php
     common/global_config.php.template uslims3/uslims3_A/config.php.template
     common/class/ultrascan-airavata-bridge/airavata-client-properties.ini uslims3/uslims3_A/config.php.old.php
     uslims3/uslims3_A/queue_setup_1.php~ uslims3/uslims3_A/.git/config.php~ uslims3/uslims3_A/config.php.d/x
-    uslims3/uslims3_A/js/jquery.init.js
+    uslims3/uslims3_A/js/jquery.init.js linked/config.php
 )
-rm -rf $W; mkdir -p $W
+# Apache's PHP handler as the LIMS image has it: names ending in .php only, through php-fpm
+cat > /etc/httpd/conf.d/php.conf <<'CONFEOF'
+<FilesMatch \.php$>
+    SetHandler "proxy:unix:/run/php-fpm/www.sock|fcgi://localhost"
+</FilesMatch>
+CONFEOF
+# linked/ is a link to a directory outside the web root, which Apache follows; uslims3/self leads back
+# into the web root, which is scanned once
+rm -rf $W /srv/linked-1448; mkdir -p $W/uslims3 /srv/linked-1448
+ln -s /srv/linked-1448 $W/linked; ln -s .. $W/uslims3/self
 for f in "${moves[@]}" "${stays[@]}"; do mk "$W/$f"; done
 chown apache:apache "$W/uslims3/uslims3_A/config.php~"; chmod 640 "$W/uslims3/uslims3_A/config.php~"
 chown us3:apache "$W/common/global_config.php~"; chmod 600 "$W/common/global_config.php~"
@@ -126,10 +193,11 @@ php $tool --apply --www /nonexistent > output 2>&1 && bad "a missing web root ac
 php $tool --check --www $W > output 2>&1; rc=$?
 [ $rc = 1 ] && ok "--check exits 1 while copies are there" || bad "--check exited $rc"
 missing=0; for f in "${moves[@]}"; do grep -qxF "  $W/$f" output || { missing=1; echo "     not listed: $f"; }; done
-[ $missing = 0 ] && ok "--check lists every backup name: ~, #...#, .swp, .bak, .orig, .save, a date, a number, emacs' .~1~, .legacy-<time>, in a docroot, in common/, an .ini, deep in a data directory, a link" || bad "--check missed copies"
+[ $missing = 0 ] && ok "--check lists every backup name: ~, #...#, .swp, .bak, .orig, .save, a date, a number, emacs' .~1~, .legacy-<time>, in a docroot, in common/, an .ini, deep in a data directory, a link, .phtml, .phar and .PHP copies the handler does not take, in a directory reached through a link" || bad "--check missed copies"
 extra=0; for f in "${stays[@]}"; do grep -qxF "  $W/$f" output && { extra=1; echo "     listed: $f"; }; done
-[ $extra = 0 ] && ok "... and none of the live files, the templates, a .php-ending copy, another file's ~ copy, .git, a directory, an emacs lock link" || bad "--check listed files it must leave"
-[ "$(grep -c "^  $W/" output)" = "${#moves[@]}" ] && ok "... each once (${#moves[@]})" || bad "--check listed $(grep -c "^  $W/" output) lines, wanted ${#moves[@]}"
+[ $extra = 0 ] && ok "... and none of the live files, the templates, a .php-ending copy PHP runs, another file's ~ copy, .git, a directory, an emacs lock link" || bad "--check listed files it must leave"
+[ "$(grep -c "^  $W/" output)" = "${#moves[@]}" ] && ok "... each once (${#moves[@]}), uslims3/self leading back into the web root" || bad "--check listed $(grep -c "^  $W/" output) lines, wanted ${#moves[@]}"
+hasnt "could not scan" "... with nothing left unscanned"
 hasnt "$SECRET" "--check prints no password"
 snap $W > snap.after; cmp -s snap.before snap.after && ok "--check changes nothing" || bad "--check changed the web root"
 [ -z "$(ls $ETC)" ] && ok "... and makes no backup directory" || bad "--check made something in $ETC"
@@ -198,6 +266,34 @@ runuser -u us3 -- php $tool --check --www $W > output 2>&1; rc=$?
 hasnt "  none" "... and the web root is not called clean"
 rm -rf $W/private
 
+# A link to a directory this account cannot read is reported the same way
+mkdir -p /srv/private-1448 && mk /srv/private-1448/config.php~ && chmod 700 /srv/private-1448 && ln -s /srv/private-1448 $W/private
+runuser -u us3 -- php $tool --check --www $W > output 2>&1; rc=$?
+[ $rc = 1 ] && has "could not scan: find: '$W/private" "a linked directory the account cannot read is reported, exit 1" || { bad "unreadable linked directory: exit $rc"; sed 's/^/     got: /' output; }
+rm -rf $W/private /srv/private-1448
+
+# A link that leads to a directory holding the web root is reported, not followed
+ln -s /srv/www $W/up
+php $tool --check --www $W > output 2>&1; rc=$?
+[ $rc = 1 ] && has "could not scan: $W/up leads to /srv/www, which holds the web root; not scanned" "a link to a parent of the web root is reported, not followed, exit 1" || { bad "link to a parent: exit $rc"; sed 's/^/     got: /' output; }
+rm -f $W/up
+
+# Apache's configuration cannot be read: only names ending in .php count as run by PHP
+echo 'BogusDirective x' > /etc/httpd/conf.d/zz-broken.conf
+mk $W/uslims3/config.php.bak.phar; mk $W/uslims3/config.php.old.php
+php $tool --check --www $W > output 2>&1
+has "Apache's configuration could not be read (httpd -t failed: " "Apache's configuration does not load: the tool says so"
+has "  $W/uslims3/config.php.bak.phar" "... and lists a .phar copy"
+hasnt "  $W/uslims3/config.php.old.php" "... but not a .php one"
+rm -f /etc/httpd/conf.d/zz-broken.conf
+# RHEL's php.conf hands .phar names to PHP too: read from Apache, a .phar copy then stays
+cp /etc/httpd/conf.d/php.conf lims-php.conf
+printf '<IfModule !mod_php7.c>\n<FilesMatch \\.(php|phar)$>\n    SetHandler "proxy:unix:/run/php-fpm/www.sock|fcgi://localhost"\n</FilesMatch>\n</IfModule>\n' > /etc/httpd/conf.d/php.conf
+php $tool --check --www $W > output 2>&1
+hasnt "  $W/uslims3/config.php.bak.phar" "RHEL's php.conf (\\.(php|phar)\$): the tool leaves a .phar copy, which PHP runs"
+cp lims-php.conf /etc/httpd/conf.d/php.conf
+rm -f $W/uslims3/config.php.bak.phar $W/uslims3/config.php.old.php
+
 # ------------------------------------------------------------------ uslims_upgrade.php step 7
 
 mkdir -p backups bin
@@ -247,21 +343,32 @@ code() { curl -s -o body -w '%{http_code}' "http://127.0.0.1/$1"; }
 fetched() { # $1 wanted code, $2 url path, $3 description
     local c; c=$(code "$2"); [ "$c" = "$1" ] && ok "$3" || bad "$3 (got $c)"
 }
-rm -rf $W; mk $W/uslims3/config.php; mk $W/uslims3/uslims3_A/config.php
+# common/ is a link to the checkout's real directory, as an operator may make it
+rm -rf $W /srv/common-1448; mkdir -p $W /srv/common-1448; ln -s /srv/common-1448 $W/common
+mk $W/uslims3/config.php; mk $W/uslims3/uslims3_A/config.php
 mk $W/uslims3/uslims3_A/config.php~ apache:apache 640; mk "$W/uslims3/uslims3_A/#config.php#"; mk $W/uslims3/uslims3_A/.config.php.swp
 mk $W/common/global_config.php.bak; mk $W/common/global_config.php.orig; mk $W/common/x.save; mk $W/uslims3/uslims3_A/config.php.20250102
+mk $W/uslims3/uslims3_A/config.php.bak.phtml; mk $W/uslims3/uslims3_A/config.php.old.php
 echo hello > $W/ok.txt; echo '<html></html>' > $W/index.html
-sleep 1
-fetched 200 uslims3/uslims3_A/config.php~ "before step 7, Apache serves config.php~"
+# The rule, confined to another virtual host with its own document root
+mkdir -p /srv/other-1448
+printf 'Listen 8080\n<VirtualHost *:8080>\n  DocumentRoot /srv/other-1448\n  <FilesMatch %s>\n    Require all denied\n  </FilesMatch>\n</VirtualHost>\n' "$full" > /etc/httpd/conf.d/zz-vhost.conf
+httpd -k graceful; sleep 2
+fetched 200 uslims3/uslims3_A/config.php~ "before step 7, with the rule only in another virtual host, Apache serves config.php~"
 grep -qF "$SECRET" body && ok "... as text, password and all" || bad "config.php~ body"
+fetched 200 common/global_config.php.bak "... and global_config.php.bak in common/, through its link"
+fetched 200 uslims3/uslims3_A/config.php.bak.phtml "... and a .phtml copy, which the PHP handler does not take"
+grep -qF "$SECRET" body && ok "... as text" || bad ".phtml body"
 
 run --check
-has "[todo ] install $CONF so that Apache refuses every name under $W that ends in ~, .bak, .orig, .save or .swp, or starts or ends with #" "--check lists the conf as a change"
+has "[todo ] install $CONF so that Apache refuses every name under $W that ends in ~, .bak, .orig, .save or .swp, or starts or ends with # (/etc/httpd/conf.d/zz-vhost.conf refuses them only inside <VirtualHost *:8080>)" "--check lists the conf as a change: the rule in another virtual host does not count, and it says why"
 has "[FAIL ] a backup of a credential file in the web root, which Apache sends as plain text: $W/uslims3/uslims3_A/config.php~" "... and FAILs each backup of a credential file"
-has "[FAIL ] a backup of a credential file in the web root, which Apache sends as plain text: $W/common/global_config.php.bak" "... in common/ too"
+has "[FAIL ] a backup of a credential file in the web root, which Apache sends as plain text: $W/common/global_config.php.bak" "... in common/, reached through its link, too"
+has "[FAIL ] a backup of a credential file in the web root, which Apache sends as plain text: $W/uslims3/uslims3_A/config.php.bak.phtml" "... and the .phtml copy"
+hasnt "$W/uslims3/uslims3_A/config.php.old.php" "... but not a .php copy, which the PHP handler takes"
 has "[note ] move them out of the web root, into a directory only root can read, keeping their paths: php $fixture/uslims_webroot_backups.php --apply --www '$W'" "... naming the tool that moves them"
-[ "$(grep -c 'a backup of a credential file in the web root' output)" = 6 ] && ok "... six of them" || bad "FAIL count $(grep -c 'a backup of a credential file in the web root' output)"
-has "failures=6" "... counted as failures"
+[ "$(grep -c 'a backup of a credential file in the web root' output)" = 7 ] && ok "... seven of them, common/ once though it is scanned as the web root's and as itself" || bad "FAIL count $(grep -c 'a backup of a credential file in the web root' output)"
+has "failures=7" "... counted as failures"
 hasnt "$SECRET" "... printing no password"
 [ ! -e $CONF ] && ok "--check writes no conf" || bad "--check wrote $CONF"
 
@@ -272,15 +379,17 @@ cmp -s want.conf $CONF && ok "... as webroot_deny_backups_conf() writes it" || {
 [ "$(stat -c %U $CONF)" = root ] && [ -z "$(find $CONF -perm /022)" ] && ok "... root's, writable by root only" || bad "conf is $(stat -c '%a %U' $CONF)"
 ! grep -qs lims-deny-backups backups/created.txt && ok "... and not in created.txt: a backout leaves it" || bad "created.txt lists it"
 httpd -t > t.out 2>&1 && grep -q 'Syntax OK' t.out && ok "httpd -t: Syntax OK" || { bad "httpd -t"; cat t.out; }
-has "failures=6" "the backups are still FAILs: step 7 does not move them"
+has "failures=7" "the backups are still FAILs: step 7 does not move them"
 httpd -k graceful; sleep 2
 fetched 403 uslims3/uslims3_A/config.php~ "then Apache refuses config.php~"
 fetched 403 uslims3/uslims3_A/%23config.php%23 "... #config.php#"
 fetched 403 uslims3/uslims3_A/.config.php.swp "... .config.php.swp"
-fetched 403 common/global_config.php.bak "... global_config.php.bak"
+fetched 403 common/global_config.php.bak "... global_config.php.bak, through the link"
 fetched 403 common/global_config.php.orig "... .orig"
 fetched 403 common/x.save "... .save"
 fetched 200 uslims3/uslims3_A/config.php.20250102 "... but not a dated copy, which only the scan finds"
+fetched 200 uslims3/uslims3_A/config.php.bak.phtml "... nor the .phtml copy, which only the scan finds"
+rm -f /etc/httpd/conf.d/zz-vhost.conf
 fetched 200 ok.txt "... and still serves ordinary files"
 fetched 200 index.html "... and the index"
 
@@ -319,6 +428,15 @@ run --apply
 has "[note ] lims-deny-backups.conf not checked: Apache's configuration does not load (see above)" "a broken Apache configuration: a note here, beside the FAILs above"
 [ ! -e $CONF ] && ok "... and nothing installed" || bad "installed into a broken configuration"
 rm -f /etc/httpd/conf.d/zz-broken.conf
+
+printf '<FilesMatch \\.(php|phar)$>\n    SetHandler "proxy:unix:/run/php-fpm/www.sock|fcgi://localhost"\n</FilesMatch>\n' > /etc/httpd/conf.d/php.conf
+mk $W/uslims3/config.php.bak.phar
+run --check
+hasnt "plain text: $W/uslims3/config.php.bak.phar" "step 7 reads PHP's handler from Apache: with RHEL's \\.(php|phar)\$ a .phar copy runs, so no FAIL"
+cp lims-php.conf /etc/httpd/conf.d/php.conf
+run --check
+has "plain text: $W/uslims3/config.php.bak.phar" "... with the LIMS image's \\.php\$ it is served: FAIL"
+rm -f $W/uslims3/config.php.bak.phar
 
 php "$tool" --apply --www $W > /dev/null 2>&1
 run --check

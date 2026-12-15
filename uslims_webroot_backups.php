@@ -22,7 +22,9 @@ config.php~ or #config.php# left by an editor, config.php.bak, global_config.php
 listen-config.php.save, .config.php.swp, airavata-client-properties.ini.20250102, an instance's
 <instance>.config.php.legacy-<time>. The files that hold credentials are config.php,
 global_config.php, listen-config.php and any .ini file. The live files and the shipped .template
-files are never moved.
+files are never moved, nor is a copy Apache's PHP handler runs instead of sending (read from
+Apache's configuration; where that cannot be read, any name ending in .php). The scan follows links
+to directories, as Apache does, and reads common/ too.
 
 --apply moves each copy into a new directory, ~us3/lims/etc/webroot-backups-<time>-pid<pid>,
 which only root can read (mode 700, every directory in it too), at the same path it had under the
@@ -92,9 +94,10 @@ if ( $apply && !is_admin() ) {
     error_exit( "you must be root to run $self --apply" );
 }
 
-## Lists what is under $wwwpath; true when the scan read every directory.
-function list_backups( $wwwpath, &$found ) {
-    $found = webroot_credential_backups( $wwwpath, $errors );
+## Lists what is under $wwwpath (and common/, and the directories links there lead to); true when the
+## scan read every directory.
+function list_backups( $wwwpath, $php, &$found ) {
+    $found = webroot_credential_backups( $wwwpath, $errors, $php, [ "$wwwpath/common" ] );
     foreach ( $found as $path ) {
         echo "  $path\n";
     }
@@ -104,8 +107,25 @@ function list_backups( $wwwpath, &$found ) {
     return !$errors;
 }
 
+## Apache's PHP handler, so that a copy PHP runs instead of sending stays: from Apache's configuration,
+## or, where that cannot be read, any name ending in .php.
+$php = null;
+$why = "no Apache here (httpd, apache2ctl)";
+foreach ( [ 'httpd', 'apache2ctl' ] as $command ) {
+    list( , , $rc ) = capture( "command -v $command" );
+    if ( $rc === 0 ) {
+        list( $facts, $why ) = apache_read_facts( $command );
+        $php = $facts === null ? null : $facts[ 'php' ];
+        $why = "$command -t failed: " . strtok( $why . "\n", "\n" );
+        break;
+    }
+}
+if ( $php === null ) {
+    echo "Apache's configuration could not be read ($why), so only names ending in .php count as run by PHP.\n";
+}
+
 echo "Backup copies of credential files under $wwwpath, which the web server sends as plain text:\n";
-$whole = list_backups( $wwwpath, $found );
+$whole = list_backups( $wwwpath, $php, $found );
 
 if ( !$found ) {
     echo $whole ? "  none\n" : "None found, but the scan could not read everything; run as root.\n";
@@ -164,7 +184,7 @@ echo "\n$moved moved" . ( $failed ? ", $failed NOT" : '' ) . ". They are in $des
    . "To put one back: mv $dest/<path> $wwwpath/<path>\n";
 
 echo "\nChecking again:\n";
-$whole = list_backups( $wwwpath, $left );
+$whole = list_backups( $wwwpath, $php, $left );
 if ( !$left && $whole ) {
     echo "  none is left under $wwwpath\n";
 }

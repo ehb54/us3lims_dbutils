@@ -11,59 +11,146 @@ require_once __DIR__ . "/utility.php";
 
 ## Whether a file name is a backup copy of a file that holds credentials: config.php (global_config.php,
 ## listen-config.php and an instance's <instance>.config.php.legacy-<time> too) or an .ini file. 'served'
-## when the web server sends it as plain text, 'executed' when the name still ends in a PHP extension, so
-## PHP runs it instead, and '' for any other name, the live files and the shipped .template files
-## included. Pure.
+## when the web server sends it as plain text, 'executed' when Apache hands it to PHP instead (see
+## webroot_php_runs(); $php and $dir as there), and '' for any other name, the live files and the shipped
+## .template files included. Pure.
 ##
 ## A backup name is the file's name with anything after it (~, .bak, .orig, .save, .swp, a date, a
 ## number, emacs' .~1~), or an editor's autosave (#config.php#) or swap file (.config.php.swp) of one.
 ## dbinst's tools/check_installation.php has the same rule; keep the two in step.
-function webroot_backup_kind( $name ) {
+function webroot_backup_kind( $name, $php = null, $dir = '' ) {
     $name       = (string) $name;
     $credential = 'config\.php|\.ini(?![a-z0-9])';
 
     if ( preg_match( '/^#(.+)#$/s', $name, $m ) || preg_match( '/^\.(.+)\.sw[a-p]$/is', $name, $m ) ) {
-        return preg_match( "/$credential/i", $m[ 1 ] ) ? 'served' : '';
-    }
-    ## The live file has nothing after its name.
-    if ( !preg_match( "/($credential)(.+)$/is", $name, $m ) ) {
+        if ( !preg_match( "/$credential/i", $m[ 1 ] ) ) {
+            return '';
+        }
+    } elseif ( !preg_match( "/($credential)(.+)$/is", $name, $m ) ) {
+        ## The live file has nothing after its name.
+        return '';
+    } elseif ( strcasecmp( $m[ 2 ], '.template' ) === 0 || strcasecmp( $name, 'config.php.base-overlay-candidate' ) === 0 ) {
         return '';
     }
-    if ( strcasecmp( $m[ 2 ], '.template' ) === 0 || strcasecmp( $name, 'config.php.base-overlay-candidate' ) === 0 ) {
-        return '';
-    }
-    return preg_match( '/\.(php|phar|phtml)$/i', $name ) ? 'executed' : 'served';
+    return webroot_php_runs( $name, $php, $dir ) ? 'executed' : 'served';
 }
 
-## The find command that lists the candidates under $root, NUL-separated: a superset of the names
-## webroot_backup_kind() calls backups. find tells files from directories by the directory entries
-## alone, so a web root with a large data directory is scanned without a stat of every file in it. It
-## follows no link to a directory, and skips .git directories. Pure.
+## Whether Apache hands a file named $name in directory $dir to PHP rather than sending it: one of the
+## PHP handler sections in $php (apache_backup_facts()' 'php') matches the name and applies to $dir.
+## Where Apache's configuration could not be read ($php null), only a name that ends in .php: every PHP
+## handler covers those (RHEL's php.conf \.(php|phar)$, Debian's \.ph(ar|p|tml)$, an FPM pool's \.php$),
+## and Apache's expressions are case-sensitive. Pure.
+function webroot_php_runs( $name, $php, $dir ) {
+    if ( $php === null ) {
+        return (bool) preg_match( '/\.php$/', $name );
+    }
+    foreach ( $php as $handler ) {
+        list( $regex, $dirs ) = $handler;
+        if ( @preg_match( "\x01" . $regex . "\x01", $name ) === 1 && apache_dirs_cover( $dirs, $dir ) ) {
+            return true;
+        }
+    }
+    return false;
+}
+
+## The find command that lists under $root, NUL-separated, each symbolic link as l<path> and each
+## candidate file as f<path>, a superset of the names webroot_backup_kind() calls backups. find tells
+## files from directories by the directory entries alone, so a web root with a large data directory is
+## scanned without a stat of every file in it. It skips .git directories. Pure.
 function webroot_backups_find_command( $root ) {
     return 'find -H ' . escapeshellarg( $root )
-         . ' -type d -name .git -prune -o \( -type f -o -type l \)'
-         . " \\( -iname '*config.php?*' -o -iname '*.ini?*' -o -name '#*#' -o -iname '.*.sw?' \\) -print0";
+         . " -type d -name .git -prune -o -type l -printf 'l%p\\0' -o -type f"
+         . " \\( -iname '*config.php?*' -o -iname '*.ini?*' -o -name '#*#' -o -iname '.*.sw?' \\) -printf 'f%p\\0'";
 }
 
-## The backup copies of credential files under $root that the web server sends as plain text, sorted.
-## $errors gets find's complaints (a directory this account cannot read); empty when the scan was whole.
-function webroot_credential_backups( $root, &$errors = null ) {
-    list( $out, $err, $rc ) = capture( webroot_backups_find_command( $root ) );
-    $errors = [];
-    if ( $rc !== 0 ) {
-        $errors = array_values( array_filter( array_map( 'trim', explode( "\n", $err ) ), 'strlen' ) );
-        if ( !$errors ) {
-            $errors = [ "find exited with status $rc" ];
+## Whether $path is $dir or under it. Pure.
+function webroot_path_within( $path, $dir ) {
+    return $path === $dir || strpos( $path, rtrim( $dir, '/' ) . '/' ) === 0;
+}
+
+## The backup copies of credential files that the web server sends as plain text from $root, sorted, each
+## at the path it is served from. Apache follows a symbolic link to a directory, so the scan does too: the
+## directory it leads to is scanned as part of the web root, unless it holds the web root itself (a link
+## to / or to a parent), which is reported instead. $extra are more directories to scan as served (the
+## common directory), once all that the web root leads to has been. A file reached at more than one path
+## is listed once, at its path under $root where it has one. $php is the PHP handler, as
+## webroot_backup_kind() takes it. $errors gets what kept the scan from being whole: find's complaints (a
+## directory this account cannot read) and links not followed; empty when it was whole.
+function webroot_credential_backups( $root, &$errors = null, $php = null, array $extra = [] ) {
+    $scan = [ 'root' => rtrim( $root, '/' ), 'top' => realpath( $root ), 'php' => $php, 'queue' => [ rtrim( $root, '/' ) ],
+              'scanned' => [], 'found' => [], 'errors' => [] ];
+    $later = [];
+    foreach ( $extra as $dir ) {
+        if ( file_exists( $dir ) ) {
+            $later[] = rtrim( $dir, '/' );
         }
     }
-    $found = [];
-    foreach ( explode( "\0", $out ) as $path ) {
-        if ( $path !== '' && webroot_backup_kind( basename( $path ) ) === 'served' && is_file( $path ) ) {
-            $found[] = $path;
+    while ( $scan[ 'queue' ] || $later ) {
+        $dir = $scan[ 'queue' ] ? array_shift( $scan[ 'queue' ] ) : array_shift( $later );
+        if ( webroot_scan_wanted( $scan, $dir ) ) {
+            webroot_scan_dir( $scan, $dir );
         }
     }
+    $errors = $scan[ 'errors' ];
+    $found  = array_map( function ( $rank ) {
+        return substr( $rank, 1 );
+    }, array_values( $scan[ 'found' ] ) );
     sort( $found );
     return $found;
+}
+
+## Whether webroot_credential_backups() scans $dir: not when it is in a directory already scanned, nor when
+## it holds the web root (an error then), nor past 100 directories (an error too).
+function webroot_scan_wanted( array &$scan, $dir ) {
+    $real = realpath( $dir );
+    if ( $real === false ) {
+        $scan[ 'errors' ][] = "$dir could not be resolved";
+        return false;
+    }
+    foreach ( $scan[ 'scanned' ] as $done ) {
+        if ( webroot_path_within( $real, $done ) ) {
+            return false;
+        }
+    }
+    if ( $scan[ 'top' ] !== false && $real !== $scan[ 'top' ] && webroot_path_within( $scan[ 'top' ], $real ) ) {
+        $scan[ 'errors' ][] = "$dir leads to $real, which holds the web root; not scanned";
+        return false;
+    }
+    if ( count( $scan[ 'scanned' ] ) >= 100 ) {
+        $scan[ 'errors' ][] = "more than 100 linked directories; $dir not scanned";
+        return false;
+    }
+    $scan[ 'scanned' ][] = $real;
+    return true;
+}
+
+## webroot_credential_backups() for one directory: its copies into 'found', keyed by the real directory and
+## the name, its links to directories onto 'queue'.
+function webroot_scan_dir( array &$scan, $dir ) {
+    list( $out, $err, $rc ) = capture( webroot_backups_find_command( $dir ) );
+    if ( $rc !== 0 ) {
+        $lines = array_values( array_filter( array_map( 'trim', explode( "\n", $err ) ), 'strlen' ) );
+        $scan[ 'errors' ] = array_merge( $scan[ 'errors' ], $lines ? $lines : [ "find exited with status $rc" ] );
+    }
+    foreach ( explode( "\0", $out ) as $entry ) {
+        $path = substr( $entry, 1 );
+        if ( $entry === '' ) {
+            continue;
+        }
+        if ( $entry[ 0 ] === 'l' && is_dir( $path ) ) {
+            $scan[ 'queue' ][] = $path;
+            continue;
+        }
+        if ( webroot_backup_kind( basename( $path ), $scan[ 'php' ], dirname( $path ) ) !== 'served' || !is_file( $path ) ) {
+            continue;
+        }
+        ## Named by its path under the web root where it has one, so that every scan names it alike
+        $key  = realpath( dirname( $path ) ) . '/' . basename( $path );
+        $rank = ( webroot_path_within( $path, $scan[ 'root' ] ) ? '0' : '1' ) . $path;
+        if ( !isset( $scan[ 'found' ][ $key ] ) || strcmp( $rank, $scan[ 'found' ][ $key ] ) < 0 ) {
+            $scan[ 'found' ][ $key ] = $rank;
+        }
+    }
 }
 
 ## Where uslims_webroot_backups.php puts the copies it moves: a new directory under ~us3/lims/etc,
@@ -149,6 +236,8 @@ function webroot_deny_backups_conf( $wwwpath ) {
          . "</Directory>\n";
 }
 
+## ------------------------------------------------------------------ Apache's configuration
+
 ## An Apache argument without its quotes. Pure.
 function apache_unquote( $arg ) {
     $arg = trim( (string) $arg );
@@ -176,86 +265,293 @@ function apache_regex_refuses_backups( $regex ) {
     return true;
 }
 
-## Whether the sections around a rule ($stack, outermost first, [ tag, argument ]) let it apply to
-## $web_root: none, or a <Directory> at or above it. <VirtualHost>, <IfModule> and the like are taken to
-## apply. Pure.
-function apache_sections_cover( array $stack, $web_root ) {
+## The files Apache reads, from httpd -t -D DUMP_INCLUDES (or apache2ctl's): [ path, line, children ]
+## each, in its order, where line is the line of the including file that read it and children are the
+## indexes of the files it includes. The first is the main configuration file. Pure.
+function apache_include_tree( $dump ) {
+    $nodes  = [];
+    $parent = [];   ## [ depth, index ] of each file the next ones may be included from
+    foreach ( explode( "\n", (string) $dump ) as $line ) {
+        if ( !preg_match( '#^( *)\((\*|\d+)\) (/.*?)\s*$#', $line, $m ) ) {
+            continue;
+        }
+        $depth = strlen( $m[ 1 ] );
+        while ( $parent && end( $parent )[ 0 ] >= $depth ) {
+            array_pop( $parent );
+        }
+        $index   = count( $nodes );
+        $nodes[] = [ 'path' => $m[ 3 ], 'line' => $m[ 2 ] === '*' ? 0 : (int) $m[ 2 ], 'children' => [] ];
+        if ( $parent ) {
+            $nodes[ end( $parent )[ 1 ] ][ 'children' ][] = $index;
+        } elseif ( $index > 0 ) {
+            $nodes[ 0 ][ 'children' ][] = $index;
+        }
+        $parent[] = [ $depth, $index ];
+    }
+    return $nodes;
+}
+
+## The <FilesMatch> and <Files ~> sections in the files Apache reads, read in its order through the
+## include tree, so that a file included inside a <VirtualHost> is read as part of it. Each: the file,
+## its expression, the directives directly inside it, whether another section is nested in it, and the
+## sections around it, outermost first, each [ tag in lower case, argument, tag as written ]. $unread
+## gets the files that could not be read; what they include is read as inside an unknown section. Pure
+## but for reading the files.
+function apache_files_sections( $includes_dump, &$unread = null ) {
+    $unread   = [];
+    $sections = [];
+    $nodes    = apache_include_tree( $includes_dump );
+    if ( $nodes ) {
+        apache_read_sections( $nodes, 0, [], $sections, $unread );
+    }
+    return $sections;
+}
+
+## apache_files_sections() for file $index of the tree, inside the sections $stack. Pure but for reading
+## the file.
+function apache_read_sections( array $nodes, $index, array $stack, array &$sections, array &$unread ) {
+    $node     = $nodes[ $index ];
+    $contents = @file_get_contents( $node[ 'path' ] );
+    if ( $contents === false ) {
+        $unread[] = $node[ 'path' ];
+        $stack[]  = [ 'unread', $node[ 'path' ], '' ];
+        foreach ( $node[ 'children' ] as $child ) {
+            apache_read_sections( $nodes, $child, $stack, $sections, $unread );
+        }
+        return;
+    }
+    $children = [];
+    foreach ( $node[ 'children' ] as $child ) {
+        $children[ $nodes[ $child ][ 'line' ] ][] = $child;
+    }
+    foreach ( apache_logical_lines( $contents ) as $logical ) {
+        list( $first, $last, $line ) = $logical;
+        apache_read_line( $line, $node[ 'path' ], $stack, $sections );
+        ## What an Include on this line read, inside the sections open here
+        for ( $at = $first; $at <= $last; $at++ ) {
+            foreach ( $children[ $at ] ?? [] as $child ) {
+                apache_read_sections( $nodes, $child, $stack, $sections, $unread );
+            }
+            unset( $children[ $at ] );
+        }
+    }
+    ## An include the file's lines did not place
+    foreach ( $children as $list ) {
+        foreach ( $list as $child ) {
+            apache_read_sections( $nodes, $child, $stack, $sections, $unread );
+        }
+    }
+}
+
+## A configuration file's directives: [ first line, last line, text ] each, a line ending in \ going on in
+## the next (Apache numbers a directive by its last line), without comments and blank lines. Pure.
+function apache_logical_lines( $contents ) {
+    $lines   = preg_split( '/\r?\n/', (string) $contents );
+    $count   = count( $lines );
+    $logical = [];
+    for ( $k = 0; $k < $count; ) {
+        $first = $k + 1;
+        $line  = $lines[ $k++ ];
+        while ( substr( $line, -1 ) === '\\' && $k < $count ) {
+            $line = substr( $line, 0, -1 ) . ' ' . $lines[ $k++ ];
+        }
+        $line = trim( $line );
+        if ( $line !== '' && $line[ 0 ] !== '#' ) {
+            $logical[] = [ $first, $k, $line ];
+        }
+    }
+    return $logical;
+}
+
+## One directive of file $path for apache_read_sections(): a section opened or closed on $stack, a
+## <FilesMatch> or <Files ~> added to $sections, or a directive added to the one it is directly in. Pure.
+function apache_read_line( $line, $path, array &$stack, array &$sections ) {
+    $open = end( $stack );
+    $in   = ( $open !== false && isset( $open[ 3 ] ) ) ? $open[ 3 ] : null;
+    if ( preg_match( '#^</\s*[\w:]+\s*>#', $line ) ) {
+        array_pop( $stack );
+        return;
+    }
+    if ( !preg_match( '#^<\s*([\w:]+)(?:\s+(.*?))?\s*>$#', $line, $m ) ) {
+        if ( $in !== null ) {
+            $sections[ $in ][ 'directives' ][] = $line;
+        }
+        return;
+    }
+    if ( $in !== null ) {
+        $sections[ $in ][ 'nested' ] = true;
+    }
+    $tag   = strtolower( $m[ 1 ] );
+    $arg   = $m[ 2 ] ?? '';
+    $entry = [ $tag, $arg, $m[ 1 ] ];
+    $regex = null;
+    if ( $tag === 'filesmatch' ) {
+        $regex = apache_unquote( $arg );
+    } elseif ( $tag === 'files' && preg_match( '/^~\s*(.+)$/', trim( $arg ), $f ) ) {
+        $regex = apache_unquote( $f[ 1 ] );
+    }
+    if ( $regex !== null ) {
+        $entry[ 3 ]  = count( $sections );
+        $sections[] = [ 'file' => $path, 'regex' => $regex, 'directives' => [], 'nested' => false, 'stack' => $stack ];
+    }
+    $stack[] = $entry;
+}
+
+## The modules httpd -t -D DUMP_MODULES lists as loaded (rewrite_module, ...). Pure.
+function apache_loaded_modules( $dump ) {
+    preg_match_all( '/^\s*(\w+_module)\s+\((?:static|shared)\)/m', (string) $dump, $m );
+    return $m[ 1 ];
+}
+
+## Whether <IfModule $arg> holds: the module, by its name (ssl_module) or its source file's (mod_ssl.c),
+## is loaded, or with ! is not. Pure.
+function apache_ifmodule_holds( $arg, array $modules ) {
+    $name = apache_unquote( $arg );
+    $not  = substr( $name, 0, 1 ) === '!';
+    $name = ltrim( $not ? substr( $name, 1 ) : $name );
+    if ( preg_match( '/^mod_(\w+)\.c$/', $name, $m ) ) {
+        $name = $m[ 1 ] . '_module';
+    } elseif ( preg_match( '/^(prefork|worker|event)\.c$/', $name, $m ) ) {
+        $name = 'mpm_' . $m[ 1 ] . '_module';
+    } elseif ( $name === 'core.c' ) {
+        $name = 'core_module';
+    } elseif ( $name === 'http_core.c' ) {
+        $name = 'http_module';
+    }
+    return in_array( $name, $modules, true ) !== $not;
+}
+
+## Where the sections around a rule ($stack, as apache_files_sections() gives it) let it apply: [ the
+## <Directory> and <DirectoryMatch> sections among them, as [ tag, argument ], which apache_dirs_cover()
+## checks for a given directory; why it does not apply to every request for a file there, '' when it
+## does ]. Besides those, only an <IfModule> that holds leaves a rule in force for every request: a
+## <VirtualHost> confines it to that virtual host, <If>, <Location> and the like to some requests, and
+## <IfDefine> and <IfVersion> depend on how Apache is started. $modules null: <IfModule> is not known.
+## Pure.
+function apache_scope( array $stack, $modules ) {
+    $dirs = [];
     foreach ( $stack as $section ) {
-        list( $tag, $arg ) = $section;
+        list( $tag, $arg, $written ) = $section;
         if ( $tag === 'directory' || $tag === 'directorymatch' ) {
-            $arg = apache_unquote( $arg );
-            if ( $tag === 'directorymatch' || preg_match( '/^~\s*(.+)$/', $arg, $m ) ) {
-                $regex = $tag === 'directorymatch' ? $arg : apache_unquote( $m[ 1 ] );
-                if ( @preg_match( "\x01" . $regex . "\x01", $web_root ) !== 1 ) {
+            $dirs[] = [ $tag, $arg ];
+        } elseif ( $tag === 'unread' ) {
+            return [ $dirs, "included from $arg, which could not be read" ];
+        } elseif ( $tag !== 'ifmodule' || $modules === null || !apache_ifmodule_holds( $arg, $modules ) ) {
+            return [ $dirs, "inside <$written" . ( $arg === '' ? '' : " $arg" ) . ">" ];
+        }
+    }
+    return [ $dirs, '' ];
+}
+
+## Whether <Directory> and <DirectoryMatch> sections ($dirs, as apache_scope() gives them) all apply to
+## the files in directory $dir; with $tree, in every directory under it too. A <Directory> applies at and
+## below its path; a regular expression is tried on the directory's path (and, for $tree, on one below
+## it). Pure.
+function apache_dirs_cover( array $dirs, $dir, $tree = false ) {
+    $dir = rtrim( $dir, '/' );
+    foreach ( $dirs as $section ) {
+        list( $tag, $arg ) = $section;
+        $arg = apache_unquote( $arg );
+        if ( $tag === 'directorymatch' || preg_match( '/^~\s*(.+)$/', $arg, $m ) ) {
+            $regex = $tag === 'directorymatch' ? $arg : apache_unquote( $m[ 1 ] );
+            foreach ( $tree ? [ "$dir/", "$dir/a/b/" ] : [ "$dir/" ] as $path ) {
+                if ( @preg_match( "\x01" . $regex . "\x01", $path ) !== 1 ) {
                     return false;
                 }
-                continue;
             }
-            $dir = rtrim( $arg, '/' );
-            if ( $dir !== '' && $dir !== $web_root && strpos( $web_root . '/', $dir . '/' ) !== 0
-                 && !fnmatch( $dir, $web_root, FNM_PATHNAME ) ) {
+            continue;
+        }
+        $at = rtrim( $arg, '/' );
+        if ( $at === '' ) {
+            continue;
+        }
+        for ( $path = $dir; $path !== $at && !fnmatch( $at, $path, FNM_PATHNAME ); $path = dirname( $path ) ) {
+            if ( $path === '/' || $path === '.' || $path === '' ) {
                 return false;
             }
-        } elseif ( in_array( $tag, [ 'location', 'locationmatch', 'files', 'filesmatch' ], true ) ) {
-            return false;
         }
     }
     return true;
 }
 
-## Whether an Apache configuration file refuses the backup names under $web_root: a <FilesMatch> (or
-## <Files ~>) section whose expression matches them, holding Require all denied (or 2.2's Deny from
-## all), inside no <Directory> that leaves the web root out. dbinst's tools/check_installation.php reads
-## Apache's files the same way, to confirm the rule is in force. Pure.
-function apache_denies_backup_names( $contents, $web_root ) {
-    $text  = preg_replace( '/\\\\\r?\n/', ' ', (string) $contents );
-    $stack = [];
-    $rule  = null;
-    foreach ( preg_split( '/\r?\n/', $text ) as $line ) {
-        $line = trim( $line );
-        if ( $line === '' || $line[ 0 ] === '#' ) {
+## What Apache's configuration does with backup names and with PHP, from the sections
+## apache_files_sections() read and the loaded modules ($modules null when not known):
+##   'deny' [ file, dirs, why ] for each rule that refuses the backup names: Require all denied (or 2.2's
+##          Deny from all) and nothing that lets another request in, directly in a <FilesMatch> (or <Files ~>)
+##          whose expression matches them; dirs and why as apache_scope() gives them
+##   'php'  [ expression, dirs ] for each section that hands the files it matches to PHP (SetHandler
+##          application/x-httpd-php, or an FPM pool's proxy:...fcgi://) in every request there; a handler
+##          set with AddHandler or AddType is not read, so it never makes a copy count as run by PHP
+## Pure.
+function apache_backup_facts( array $sections, $modules ) {
+    $facts = [ 'deny' => [], 'php' => [] ];
+    foreach ( $sections as $section ) {
+        if ( $section[ 'nested' ] ) {
             continue;
         }
-        if ( preg_match( '#^</\s*[\w:]+\s*>#', $line ) ) {
-            $closed = array_pop( $stack );
-            if ( $rule !== null && $closed !== null && in_array( $closed[ 0 ], [ 'files', 'filesmatch' ], true ) ) {
-                if ( $rule[ 'denied' ] && apache_regex_refuses_backups( $rule[ 'regex' ] )
-                     && apache_sections_cover( $stack, $web_root ) ) {
-                    return true;
-                }
-                $rule = null;
+        list( $dirs, $why ) = apache_scope( $section[ 'stack' ], $modules );
+        $denied   = false;
+        $let_in   = false;
+        $handlers = [];
+        foreach ( $section[ 'directives' ] as $line ) {
+            if ( preg_match( '/^(Require\s+all\s+denied|Deny\s+from\s+all)\s*$/i', $line ) ) {
+                $denied = true;
+            } elseif ( preg_match( '/^(Require|Allow|Satisfy)\b/i', $line ) ) {
+                $let_in = true;
+            } elseif ( preg_match( '/^SetHandler\s+(.+)$/i', $line, $m ) ) {
+                $handlers[] = apache_unquote( $m[ 1 ] );
             }
-            continue;
         }
-        if ( preg_match( '#^<\s*([\w:]+)(?:\s+(.*?))?\s*>$#', $line, $m ) ) {
-            $tag     = strtolower( $m[ 1 ] );
-            $arg     = $m[ 2 ] ?? '';
-            $stack[] = [ $tag, $arg ];
-            if ( $tag === 'filesmatch' ) {
-                $rule = [ 'regex' => apache_unquote( $arg ), 'denied' => false ];
-            } elseif ( $tag === 'files' && preg_match( '/^~\s*(.+)$/', trim( $arg ), $f ) ) {
-                $rule = [ 'regex' => apache_unquote( $f[ 1 ] ), 'denied' => false ];
-            }
-            continue;
+        if ( $denied && !$let_in && apache_regex_refuses_backups( $section[ 'regex' ] ) ) {
+            $facts[ 'deny' ][] = [ $section[ 'file' ], $dirs, $why ];
         }
-        if ( $rule !== null && preg_match( '/^(Require\s+all\s+denied|Deny\s+from\s+all)\b/i', $line ) ) {
-            $rule[ 'denied' ] = true;
+        $handler = end( $handlers );
+        if ( $why === '' && $handler !== false
+             && preg_match( '#^(application/x-httpd-php|proxy:.*fcgi://.*)$#i', $handler ) ) {
+            $facts[ 'php' ][] = [ $section[ 'regex' ], $dirs ];
         }
     }
-    return false;
+    return $facts;
 }
 
-## The files in httpd -t -D DUMP_INCLUDES output (or apache2ctl's) that refuse the backup names under
-## $web_root. Pure but for reading the files.
-function apache_files_denying_backups( $dump, $web_root ) {
+## The files with a rule that refuses the backup names everywhere under $web_root, in every request. Pure.
+function apache_denying_files( array $facts, $web_root ) {
     $files = [];
-    foreach ( explode( "\n", (string) $dump ) as $line ) {
-        if ( preg_match( '#^\s*\(\S+\)\s+(/\S+)#', $line, $m )
-             && apache_denies_backup_names( @file_get_contents( $m[ 1 ] ), $web_root ) ) {
-            $files[] = $m[ 1 ];
+    foreach ( $facts[ 'deny' ] as $rule ) {
+        if ( $rule[ 2 ] === '' && apache_dirs_cover( $rule[ 1 ], $web_root, true ) ) {
+            $files[] = $rule[ 0 ];
         }
     }
     return array_values( array_unique( $files ) );
+}
+
+## For each other rule that refuses the backup names, why it does not cover $web_root: "<file> refuses
+## them only inside <VirtualHost *:443>". Pure.
+function apache_deny_limits( array $facts, $web_root ) {
+    $limits = [];
+    foreach ( $facts[ 'deny' ] as $rule ) {
+        list( $file, $dirs, $why ) = $rule;
+        if ( $why !== '' ) {
+            $limits[] = "$file refuses them only $why";
+        } elseif ( !apache_dirs_cover( $dirs, $web_root, true ) ) {
+            $limits[] = "$file refuses them only in directories that leave part of $web_root out";
+        }
+    }
+    return array_values( array_unique( $limits ) );
+}
+
+## Apache's configuration, read with $command (httpd or apache2ctl): [ apache_backup_facts() with
+## 'unread' (files that could not be read) added, or null when it could not be read; why not ].
+function apache_read_facts( $command ) {
+    list( $includes, $err, $rc ) = capture( "$command -t -D DUMP_INCLUDES" );
+    if ( $rc !== 0 ) {
+        return [ null, trim( $err !== '' ? $err : $includes ) ];
+    }
+    list( $modules, $err, $rc ) = capture( "$command -t -D DUMP_MODULES" );
+    $sections = apache_files_sections( $includes, $unread );
+    $facts    = apache_backup_facts( $sections, $rc === 0 ? apache_loaded_modules( $modules ) : null );
+    $facts[ 'unread' ] = $unread;
+    return [ $facts, '' ];
 }
 
 ## The path in a failure of dbinst's installation check (installation_check_failures()' "name: detail")

@@ -4671,12 +4671,14 @@ if ( $apache === null ) {
 ## out. A conf this creates is not in created.txt: a backout can leave it ("Undoing it", item 3).
 $deny_conf = $apache === null ? '' : dirname( $apache[ 'conf' ] ) . '/lims-deny-backups.conf';
 if ( $apache !== null ) {
-    list( $deny_dump_out, , $deny_dump_rc ) = capture( ( $apache[ 'service' ] === 'apache2' ? 'apache2ctl' : 'httpd' )
-                                                       . ' -t -D DUMP_INCLUDES' );
-    $deny_files = $deny_dump_rc === 0 ? apache_files_denying_backups( $deny_dump_out, $wwwpath ) : [];
+    ## Read through Apache's include tree: a rule counts only where it applies to every request for a
+    ## file under the web root, so not one inside a <VirtualHost> (or included into one).
+    list( $apache_facts ) = apache_read_facts( $apache[ 'service' ] === 'apache2' ? 'apache2ctl' : 'httpd' );
+    $deny_files   = $apache_facts === null ? [] : apache_denying_files( $apache_facts, $wwwpath );
+    $deny_limits  = $apache_facts === null ? [] : apache_deny_limits( $apache_facts, $wwwpath );
     $deny_enable  = str_replace( 'lims-csp', 'lims-deny-backups', $apache[ 'enable' ] );
     $deny_disable = str_replace( 'lims-csp', 'lims-deny-backups', $apache[ 'disable' ] );
-    if ( $deny_dump_rc !== 0 ) {
+    if ( $apache_facts === null ) {
         ## The two checks above already FAILed on it.
         report( 'note', "lims-deny-backups.conf not checked: Apache's configuration does not load (see above)", true );
     } elseif ( $deny_files ) {
@@ -4688,7 +4690,7 @@ if ( $apache !== null ) {
         $deny_rewrite = is_file( $deny_conf );
         report( 'todo', ( $deny_rewrite ? "rewrite $deny_conf, which leaves some backup names served," : "install $deny_conf" )
                        . " so that Apache refuses every name under $wwwpath that ends in ~, .bak, .orig, .save or .swp,"
-                       . " or starts or ends with #" );
+                       . " or starts or ends with #" . ( $deny_limits ? " (" . implode( '; ', $deny_limits ) . ")" : '' ) );
         if ( $apply && confirm( "Install $deny_conf and reload {$apache['service']}?" ) ) {
             $deny_before = $deny_rewrite ? file_get_contents( $deny_conf ) : false;
             if ( $deny_rewrite ) {
@@ -4732,8 +4734,12 @@ if ( $apache !== null ) {
 
 ## The copies already there. Each is a FAIL until it has been moved out, by the tool, never by hand: a
 ## credential file's copy belongs in a directory only root can read, at the path it had. Step 10 reports
-## the same copies from dbinst's own check, so it skips these.
-$webroot_backups = webroot_credential_backups( $wwwpath, $webroot_scan_errors );
+## the same copies from dbinst's own check, so it skips these. The scan follows links to directories, as
+## Apache does, and reads common/ as well; a copy counts as run by PHP only where Apache's PHP handler
+## takes its name (any name ending in .php when Apache's configuration could not be read).
+$webroot_backups = webroot_credential_backups( $wwwpath, $webroot_scan_errors,
+                                               isset( $apache_facts ) ? $apache_facts[ 'php' ] : null,
+                                               [ "$wwwpath/common" ] );
 foreach ( $webroot_backups as $path ) {
     report( 'FAIL', "a backup of a credential file in the web root, which Apache sends as plain text: $path" );
 }
