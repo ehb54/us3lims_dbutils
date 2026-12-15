@@ -32,6 +32,7 @@ start() {
     done
     echo "server did not start:"; tail -5 "$dbdir/server.log"; exit 1
 }
+stop() { kill "$SPID"; wait "$SPID" 2>/dev/null; }
 trap 'kill "$SPID" 2>/dev/null || true' EXIT
 sql() { mysql --no-defaults --socket="$SOCK" -uroot -N -B -e "$1"; }
 # as user password db statement: over the socket, as that account. stderr goes to /var/tmp/as.err.
@@ -51,6 +52,11 @@ sql "GRANT ALL ON uslims3_tz.* TO 'us3php'@'localhost' IDENTIFIED BY 'us3php-pw'
      CREATE DATABASE uslims3_tz2;
      CREATE USER 'permadmin'@'127.0.0.1' IDENTIFIED BY 'permadmin-pw';
      GRANT ALL PRIVILEGES ON *.* TO 'permadmin'@'127.0.0.1' WITH GRANT OPTION" || exit 1
+# An account at a host name, made before a restart, so that the server ignores it, as on hosts that
+# older roles set up.
+sql "CREATE USER 'hn'@'db.example.org' IDENTIFIED BY 'hn-pw'" 2>&1 | grep -v -i warning
+stop
+start
 cat > "$fixture/db_config.php" <<'PHP'
 <?php
 $dbhost = '127.0.0.1';
@@ -258,12 +264,62 @@ for other in "--list --all-users" "--gfac-grants" "--user someone" "--system-use
 done
 ( cd "$fixture" && php uslims_permissions.php --help ) | grep -q -- '--time-zone-grants-fix' && ok "--help lists --time-zone-grants-fix" || bad "--help has no --time-zone-grants-fix"
 
-# A routine whose definer has no account fails whatever is granted.
-sql "CREATE DEFINER='ghost'@'localhost' FUNCTION uslims3_tz.ghost_f() RETURNS INT RETURN 1" 2>/dev/null
+# Accounts that can load the procedures through other grants than ALL on the instance's own
+# database (review 87-1): a database pattern, a role granted through another role as the default,
+# and a global grant. For the first two, step 9 loads with that account: it asks for the grant, the
+# remedy it names grants it, and the load then goes ahead.
+# loader_cycle label user password: step 9's check asks, the remedy grants, the check and apply then load.
+loader_cycle() {
+    local label=$1 user=$2 pw=$3
+    sql "DROP FUNCTION IF EXISTS uslims3_tz._dbutils_procedures_checksum"
+    php /var/tmp/step9.php check uslims3_tz "$user" "$pw" > /var/tmp/step9.out 2>&1
+    has /var/tmp/step9.out "[input] tz (uslims3_tz): this release's stored procedures are loaded with this instance's account, $user@localhost," \
+        "$label: step 9 asks for the grant for $user@localhost"
+    perm --time-zone-grants --time-zone-grants-fix; rc=$?
+    [ $rc = 0 ] && has /var/tmp/perm.out "'$user'@'localhost' (uslims3_tz, uslims3_tz2): granted SELECT on mysql.time_zone_name" \
+        "$label: the remedy grants $user@localhost, for both instances" || { bad "$label: the remedy: rc $rc"; cat /var/tmp/perm.out; }
+    php /var/tmp/step9.php check uslims3_tz "$user" "$pw" > /var/tmp/step9.out 2>&1
+    hasnt /var/tmp/step9.out "[input]" "$label: step 9's check then asks for nothing"
+    php /var/tmp/step9.php apply uslims3_tz "$user" "$pw" > /var/tmp/step9.out 2>&1
+    has /var/tmp/step9.out "[done ] tz (uslims3_tz): loaded this release's stored procedures" "$label: step 9's apply loads them"
+    has /var/tmp/step9.out "[ok   ] tz (uslims3_tz): timestamp2UTC() runs" "$label: and finds timestamp2UTC() runs"
+    [ "$(definer uslims3_tz)" = "$user@localhost" ] && ok "$label: $user@localhost defines them" || bad "$label: definer $(definer uslims3_tz)"
+}
+sql "GRANT ALL ON \`uslims3%\`.* TO 'patloader'@'localhost' IDENTIFIED BY 'pat-pw'" || exit 1
+loader_cycle "database pattern" patloader pat-pw
+sql "CREATE ROLE tz_inner_role; GRANT ALL ON uslims3_tz.* TO tz_inner_role; GRANT ALL ON uslims3_tz2.* TO tz_inner_role;
+     CREATE ROLE tz_outer_role; GRANT tz_inner_role TO tz_outer_role;
+     CREATE USER 'roleloader'@'localhost' IDENTIFIED BY 'role-pw'; GRANT tz_outer_role TO 'roleloader'@'localhost';
+     SET DEFAULT ROLE tz_outer_role FOR 'roleloader'@'localhost'" || exit 1
+loader_cycle "role" roleloader role-pw
+sql "GRANT CREATE ROUTINE ON *.* TO 'globloader'@'localhost' IDENTIFIED BY 'glob-pw'" || exit 1
 perm --time-zone-grants; rc=$?
-[ $rc = 1 ] && has /var/tmp/perm.out "ERROR: 'ghost'@'localhost' defines routines in uslims3_tz but has no account on this server" "a definer with no account is reported, exit 1" \
-    || { bad "a definer with no account: rc $rc"; cat /var/tmp/perm.out; }
-sql "DROP FUNCTION uslims3_tz.ghost_f"
+[ $rc = 1 ] && has /var/tmp/perm.out "'globloader'@'localhost' (uslims3_tz, uslims3_tz2): can't read mysql.time_zone_name" \
+    "a global grant: --time-zone-grants names the account for every instance" || { bad "a global grant: rc $rc"; cat /var/tmp/perm.out; }
+hasnt /var/tmp/perm.out "tz_inner_role" "roles themselves are not listed"
+perm --time-zone-grants --time-zone-grants-fix; rc=$?
+[ $rc = 0 ] && has /var/tmp/perm.out "'globloader'@'localhost' (uslims3_tz, uslims3_tz2): granted SELECT on mysql.time_zone_name" \
+    "a global grant: --time-zone-grants-fix grants it" || { bad "a global grant, fixed: rc $rc"; cat /var/tmp/perm.out; }
+
+# A routine whose definer has no account, or is at a host name the server ignores, fails whatever
+# is granted (review 87-2): each is reported, exit 1.
+for d in "ghost localhost" "retired old.example.org" "hn db.example.org"; do
+    set -- $d
+    sql "CREATE DEFINER='$1'@'$2' FUNCTION uslims3_tz.${1}_f() RETURNS INT RETURN 1" 2>/dev/null
+    sql "SELECT uslims3_tz.${1}_f()" > /dev/null 2>/var/tmp/call.err
+    grep -q "ERROR 1449" /var/tmp/call.err && ok "(setup) a routine defined by '$1'@'$2' fails with error 1449" \
+        || { bad "(setup) '$1'@'$2' routine:"; cat /var/tmp/call.err; }
+    perm --time-zone-grants; rc=$?
+    case $1 in
+        hn) why="is at a host name, which the server ignores under skip-name-resolve" ;;
+        *)  why="has no account on this server" ;;
+    esac
+    [ $rc = 1 ] && has /var/tmp/perm.out "ERROR: '$1'@'$2' defines routines in uslims3_tz but $why, so they fail (error 1449)" \
+        "a definer '$1'@'$2' is reported, exit 1" || { bad "a definer '$1'@'$2': rc $rc"; cat /var/tmp/perm.out; }
+    sql "DROP FUNCTION uslims3_tz.${1}_f"
+done
+perm --time-zone-grants; rc=$?
+[ $rc = 0 ] && ok "with those routines gone, --time-zone-grants exits 0" || { bad "after the definers: rc $rc"; cat /var/tmp/perm.out; }
 
 # A db_config.php login that can't grant: the error says it must be MariaDB root or hold GRANT OPTION.
 revoke_tz
@@ -294,8 +350,8 @@ php -r 'require "/repo/time_zone_grants.php";
     if ( definer_account( "u_user@localhost" ) !== [ "u_user", "localhost" ] || definer_account( "a@b@%" ) !== [ "a@b", "%" ]
          || definer_account( "nohost" ) !== null || definer_account( "@x" ) !== null ) { echo "definer_account\n"; $bad++; }
     $a = time_zone_grant_accounts(
-        [ [ "x_user", "localhost", "uslims3\\_x" ], [ "x_user", "%", "uslims3_x" ], [ "us3php", "localhost", "uslims3_x" ],
-          [ "y_user", "localhost", "uslims3_other" ], [ "admin", "localhost", "uslims3\\_%" ] ],
+        [ [ "x_user", "localhost", "uslims3_x" ], [ "x_user", "%", "uslims3_x" ], [ "us3php", "localhost", "uslims3_x" ],
+          [ "y_user", "localhost", "uslims3_other" ] ],
         [ [ "uslims3_x", "x_user@localhost" ], [ "uslims3_x", "us3php@localhost" ], [ "uslims3_y", "root@localhost" ],
           [ "uslims3_other", "z@localhost" ], [ "uslims3_x", "bad" ] ],
         [ "uslims3_x", "uslims3_y" ], [ "us3php", "root" ] );
@@ -306,7 +362,21 @@ php -r 'require "/repo/time_zone_grants.php";
         "'"'"'x_user'"'"'@'"'"'localhost'"'"'" => [ "user" => "x_user", "host" => "localhost", "dbs" => [ "uslims3_x" ], "definer" => true ],
     ];
     if ( $a !== $want ) { echo "accounts: " . json_encode( $a ) . "\n"; $bad++; }
-    exit( $bad ? 1 : 0 );' && ok "time_zone_grant_missing(), definer_account() and time_zone_grant_accounts() cases" || bad "time_zone_grants.php cases"
+    foreach ( [ [ "uslims3%", "uslims3_x", true ], [ "uslims3\\_%", "uslims3_x", true ], [ "uslims3\\_%", "uslims3Ax", false ],
+                [ "uslims3_x", "uslims3Ax", true ], [ "uslims3\\_x", "uslims3Ax", false ], [ "uslims3_x", "uslims3_x", true ],
+                [ "%", "uslims3_y", true ], [ "uslims3_X", "uslims3_x", false ], [ "uslims3_x", "uslims3_xy", false ],
+                [ "a.b", "aXb", false ], [ "uslims3\\%x", "uslims3%x", true ], [ "uslims3\\%x", "uslims3_x", false ] ] as $c ) {
+        if ( db_grant_pattern_matches( $c[0], $c[1] ) !== $c[2] ) { echo "pattern " . json_encode( $c ) . "\n"; $bad++; } }
+    $c = routine_creators(
+        [ [ "g", "localhost" ], [ "grole", "" ] ],
+        [ [ "p", "localhost", "uslims3%" ], [ "e", "%", "uslims3\\_y" ], [ "n", "localhost", "other%" ], [ "inner", "", "uslims3_x" ] ],
+        [ [ "r", "localhost", "outer" ], [ "outer", "", "inner" ], [ "s", "localhost", "grole" ], [ "t", "localhost", "nothing" ] ],
+        [ "uslims3_x", "uslims3_y" ] );
+    $want = [ [ "e", "%", "uslims3_y" ], [ "g", "localhost", "uslims3_x" ], [ "g", "localhost", "uslims3_y" ],
+              [ "p", "localhost", "uslims3_x" ], [ "p", "localhost", "uslims3_y" ], [ "r", "localhost", "uslims3_x" ],
+              [ "s", "localhost", "uslims3_x" ], [ "s", "localhost", "uslims3_y" ] ];
+    if ( $c !== $want ) { echo "creators: " . json_encode( $c ) . "\n"; $bad++; }
+    exit( $bad ? 1 : 0 );' && ok "time_zone_grant_missing(), definer_account(), db_grant_pattern_matches(), routine_creators() and time_zone_grant_accounts() cases" || bad "time_zone_grants.php cases"
 php -r "require '$fixture/upgrade_funcs.php'; echo time_zone_grants_remedy();" > /var/tmp/remedy.out
 has /var/tmp/remedy.out "$remedy" "the remedy names the command"
 grep -rqiE 'GRANT +SELECT +ON +`?mysql`?\.`?time_zone_name' "$fixture/uslims_upgrade.php" "$fixture/migrations" \

@@ -49,13 +49,80 @@ function definer_account( $definer ) {
     return [ substr( $definer, 0, $at ), substr( $definer, $at + 1 ) ];
 }
 
+## Whether the database $db matches $pattern as the server matches a grant's database to it:
+## mysql.db keeps the database as the GRANT wrote it, so '%' and '_' are wildcards there unless
+## escaped with '\'. Case-sensitive, as with lower_case_table_names=0, the Linux default.
+function db_grant_pattern_matches( $pattern, $db ) {
+    $re  = '';
+    $len = strlen( $pattern );
+    for ( $i = 0; $i < $len; $i++ ) {
+        $c = $pattern[ $i ];
+        if ( $c === '\\' && $i + 1 < $len ) {
+            $re .= preg_quote( $pattern[ ++$i ], '/' );
+        } elseif ( $c === '%' ) {
+            $re .= '.*';
+        } elseif ( $c === '_' ) {
+            $re .= '.';
+        } else {
+            $re .= preg_quote( $c, '/' );
+        }
+    }
+    return (bool) preg_match( '/^' . $re . '$/s', (string) $db );
+}
+
+## The LIMS databases $tenants each account can create routines in, which loading
+## us3_procedures.sql needs, through any of its grants: $global ([ user, host ] rows of mysql.user
+## with Create_routine_priv: every database), $db_grants ([ user, host, db ] rows of mysql.db with
+## Create_routine_priv, the database a pattern, as a grant on `uslims3%`.* leaves it), and the
+## roles granted to it ($role_grants: [ user, host, role ] rows of mysql.roles_mapping), through
+## roles granted to roles too. A role is a grantee with an empty host, and is not listed itself.
+## A role that is not the account's default counts as well: granting it the read is harmless.
+## [ [ user, host, db ], ... ], sorted.
+function routine_creators( array $global, array $db_grants, array $role_grants, array $tenants ) {
+    $can = [];
+    foreach ( $global as list( $user, $host ) ) {
+        foreach ( $tenants as $db ) {
+            $can[ "$user\0$host" ][ $db ] = true;
+        }
+    }
+    foreach ( $db_grants as list( $user, $host, $pattern ) ) {
+        foreach ( $tenants as $db ) {
+            if ( db_grant_pattern_matches( $pattern, $db ) ) {
+                $can[ "$user\0$host" ][ $db ] = true;
+            }
+        }
+    }
+    do {
+        $changed = false;
+        foreach ( $role_grants as list( $user, $host, $role ) ) {
+            foreach ( array_keys( $can[ "$role\0" ] ?? [] ) as $db ) {
+                if ( !isset( $can[ "$user\0$host" ][ $db ] ) ) {
+                    $can[ "$user\0$host" ][ $db ] = true;
+                    $changed = true;
+                }
+            }
+        }
+    } while ( $changed );
+    $out = [];
+    foreach ( $can as $grantee => $dbs ) {
+        list( $user, $host ) = explode( "\0", $grantee, 2 );
+        if ( $host === '' ) {
+            continue;
+        }
+        foreach ( array_keys( $dbs ) as $db ) {
+            $out[] = [ $user, $host, $db ];
+        }
+    }
+    sort( $out );
+    return $out;
+}
+
 ## The accounts whose routines in the LIMS databases $tenants read mysql.time_zone_name, now or
 ## once they load them: each account that defines routines in one ($definers: [ db, definer ]
-## rows of information_schema.ROUTINES), and each account with a database-level grant that lets
-## it create routines in one ($creators: [ user, host, db ] rows of mysql.db with
-## Create_routine_priv), as instance_grants.php's GRANT ALL gives the instance's own account.
-## $system_users are left out as creators (us3php has ALL on each instance's database but loads
-## no procedures), not as definers. A database name in mysql.db may escape '_' and '%'.
+## rows of information_schema.ROUTINES), and each account that can create routines in one
+## ($creators: routine_creators()' [ user, host, db ] rows), as instance_grants.php's GRANT ALL
+## lets the instance's own account, which step 9 loads them with. $system_users are left out as
+## creators (us3php has ALL on each instance's database but loads no procedures), not as definers.
 ## [ "'user'@'host'" => [ 'user' => , 'host' => , 'dbs' => [ db, ... ], 'definer' => bool ] ],
 ## sorted by account.
 function time_zone_grant_accounts( array $creators, array $definers, array $tenants, array $system_users ) {
@@ -70,7 +137,6 @@ function time_zone_grant_accounts( array $creators, array $definers, array $tena
         $accounts[ $key ][ 'definer' ] = $accounts[ $key ][ 'definer' ] || $definer;
     };
     foreach ( $creators as list( $user, $host, $db ) ) {
-        $db = str_replace( [ '\\_', '\\%' ], [ '_', '%' ], $db );
         if ( isset( $tenants[ $db ] ) && !in_array( $user, $system_users, true ) ) {
             $add( $user, $host, $db, false );
         }

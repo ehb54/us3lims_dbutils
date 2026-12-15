@@ -84,9 +84,10 @@ Runs as root in the same images, with `US3_SQL_DIR` mounted (skipped without it)
 Once:
 
 - `--time-zone-grants-fix` without `--time-zone-grants` is refused, and `--time-zone-grants` with `--list`, `--gfac-grants`, `--user` or `--system-users`; `--help` lists the options;
-- a routine whose definer has no account is reported, exit 1;
+- accounts that can load the procedures through other grants than ALL on the instance's own database: through a database pattern (`uslims3%`.*), and through a role granted by another role that is the account's default. For each, step 9 asks for the grant for that account, the remedy grants it for both instances, and step 9 then loads the procedures with it and finds `timestamp2UTC()` runs. An account with a global CREATE ROUTINE grant is named and granted for every instance; roles themselves are not listed;
+- routines defined by an account that doesn't exist (at localhost, and at a host name) or by an account at a host name, which the server ignores, fail with error 1449; `--time-zone-grants` reports each, exit 1, and exits 0 once they are gone;
 - a `db_config.php` login that can't grant gets an error naming that login and saying it must be MariaDB root or hold GRANT OPTION;
-- `time_zone_grant_missing()`, `definer_account()` and `time_zone_grant_accounts()` give the expected answers; the remedy names the command, and no hand-typed time zone SQL is in `uslims_upgrade.php` or `migrations/`;
+- `time_zone_grant_missing()`, `definer_account()`, `db_grant_pattern_matches()`, `routine_creators()` and `time_zone_grant_accounts()` give the expected answers; the remedy names the command, and no hand-typed time zone SQL is in `uslims_upgrade.php` or `migrations/`;
 - a server without LIMS databases is reported, exit 0.
 
 ## git_info_owner_test.sh (ultrascan-tickets#1407)
