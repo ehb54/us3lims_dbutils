@@ -329,7 +329,7 @@ check( "the rows read grow as a table is read", ( function () use ( $root ) {
 } )() );
 
 foreach ( [ 'pdb_src', 'pdb_dst', 'pdb_two' ] as $db ) {
-    mysqli_query( $root, "DROP DATABASE IF EXISTS $db" );
+    mysqli_query( $root, "DROP DATABASE IF EXISTS $db" ); // NOSONAR the test's own fixed names
 }
 echo $fail ? "progress_db: FAILURES\n" : "progress_db: all passed\n";
 exit( $fail ? 1 : 0 );

@@ -44,12 +44,12 @@ function progress_db_tables( $db ) {
         return [];
     }
     $sizes = [];
-    $res   = mysqli_query( $link, "SELECT TABLE_NAME, TABLE_ROWS, DATA_LENGTH FROM information_schema.TABLES WHERE TABLE_SCHEMA = '$db'" );
+    $res   = schema_query( $link, "SELECT TABLE_NAME, TABLE_ROWS, DATA_LENGTH FROM information_schema.TABLES WHERE TABLE_SCHEMA = ?", $db );
     foreach ( $res ? mysqli_fetch_all( $res ) : [] as $r ) {
         $sizes[ $r[ 0 ] ] = [ 'rows' => (int) $r[ 1 ], 'bytes' => (int) $r[ 2 ] ];
     }
     $out = [];
-    $res = mysqli_query( $link, "SHOW TABLES FROM `$db`" );
+    $res = mysqli_query( $link, "SHOW TABLES FROM `$db`" ); // NOSONAR $db matched the identifier pattern above; a name can't be bound
     foreach ( $res ? mysqli_fetch_all( $res ) : [] as $r ) {
         $out[ $r[ 0 ] ] = isset( $sizes[ $r[ 0 ] ] ) ? $sizes[ $r[ 0 ] ] : [ 'rows' => 0, 'bytes' => 0 ];
     }
@@ -395,9 +395,8 @@ function progress_db_run_dump( $label, $cmd, $db, array $ignored, $out = null, $
 ## The table mysqldump is reading from $db now (its SELECT in the process list), or null.
 function progress_db_dump_table( $db ) {
     $link = progress_db_link();
-    $res  = $link ? mysqli_query( $link, "SELECT INFO FROM information_schema.PROCESSLIST WHERE DB = '"
-                                         . mysqli_real_escape_string( $link, $db ) . "'"
-                                         . " AND INFO LIKE 'SELECT /*!40001 SQL_NO_CACHE */ %'" ) : false;
+    $res  = $link ? schema_query( $link, "SELECT INFO FROM information_schema.PROCESSLIST WHERE DB = ?"
+                                         . " AND INFO LIKE 'SELECT /*!40001 SQL_NO_CACHE */ %'", $db ) : false;
     foreach ( $res ? mysqli_fetch_all( $res ) : [] as $r ) {
         if ( preg_match( '/ FROM `((?:[^`]|``)+)`/', $r[ 0 ], $m ) ) {
             return str_replace( '``', '`', $m[ 1 ] );
