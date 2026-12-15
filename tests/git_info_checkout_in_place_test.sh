@@ -48,7 +48,7 @@ INST_HEAD=$(git -c safe.directory='*' -C $W/uslims3_X rev-parse HEAD)
 # Obstructions (86-1): a directory, with an operator's file, where the release has csp-report.php, and a file where it has js/
 mkdir $W/csp-report.php && echo operator > $W/csp-report.php/note.txt
 echo not-a-dir > $W/js
-snapshot() { find $W -not -path '*/.git/*' -not -path '*/.git' | sort | while read -r f; do printf '%s %s ' "$f" "$(stat -c '%U:%G:%a' "$f")"; [ -f "$f" ] && md5sum < "$f" || echo; done; }
+snapshot() { find $W -not -path '*/.git/*' -not -path '*/.git' | sort | while read -r f; do printf '%s %s ' "$f" "$(stat -c '%U:%G:%a' "$f")"; [ -f "$f" ] && sha256sum < "$f" || echo; done; }
 snapshot > $work/before.snap
 
 # The tools, with a db_config.php naming webinfo's branch
@@ -118,7 +118,7 @@ out=$($G --checkout-in-place $W --apply 2>&1); rc=$?
 # Refusals, each changing nothing
 rm -rf $W/.git $W/js $W/csp-report.php
 git -C "$work/seed" archive old | tar -x -C $W
-find $W -type f -not -path '*/.git/*' | sort | xargs md5sum > $work/before2.md5
+find $W -type f -not -path '*/.git/*' | sort | xargs sha256sum > $work/before2.sha256
 cat > db_config.php <<'PHP'
 <?php
 $repo_branches = [ "https://github.com/ehb54/us3lims_webinfo.git" => "no-such-branch" ];
@@ -126,7 +126,7 @@ PHP
 chmod 600 db_config.php
 out=$($G --checkout-in-place $W --apply 2>&1); rc=$?
 [ $rc = 1 ] && echo "$out" | grep -q "could not fetch no-such-branch" && [ ! -e $W/.git ] \
-    && find $W -type f -not -path '*/.git/*' | sort | xargs md5sum | cmp -s - $work/before2.md5 \
+    && find $W -type f -not -path '*/.git/*' | sort | xargs sha256sum | cmp -s - $work/before2.sha256 \
     && ok "a branch that can't be fetched: refused, nothing changed" || { bad "a missing branch (exit $rc)"; echo "$out" | sed 's/^/     /'; }
 printf '<?php\n$repo_branches = [ "https://github.com/ehb54/us3lims_webinfo.git" => "SET-THIS" ];\n' > db_config.php
 out=$($G --checkout-in-place $W --apply 2>&1); rc=$?
