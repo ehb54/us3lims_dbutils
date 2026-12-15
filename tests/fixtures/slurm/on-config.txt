@@ -1,0 +1,18 @@
+Configuration data as of 2026-12-10T15:20:00
+DefMemPerCPU            = 988
+MaxMemPerNode           = UNLIMITED
+ProctrackType           = proctrack/cgroup
+SelectType              = select/cons_tres
+SelectTypeParameters    = CR_CORE_MEMORY
+SLURM_VERSION           = 26.05.5
+TaskPlugin              = task/cgroup
+TaskPluginParam         = (null type)
+
+Cgroup Support Configuration:
+AllowedSwapSpace        = 0.0%
+CgroupPlugin            = autodetect
+ConstrainCores          = no
+ConstrainRAMSpace       = yes
+ConstrainSwapSpace      = yes
+
+Slurmctld(primary) at limshost is UP

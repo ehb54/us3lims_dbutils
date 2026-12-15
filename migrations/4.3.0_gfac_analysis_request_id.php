@@ -16,7 +16,7 @@ if ( !function_exists( 'gfac_analysis_report_rows_without_request' ) ) {
             report( 'note', "$db.analysis: " . count( $ids ) . " row(s) have no request, so no monitor acts on them:"
                           . " id " . implode( ', ', array_slice( $ids, 0, 20 ) )
                           . ( count( $ids ) > 20 ? ' and ' . ( count( $ids ) - 20 ) . ' more' : '' )
-                          . ". php uslims_jobs.php --close-job <id> as us3 lists any open result that could be its job, for you to choose." );
+                          . ". php uslims_jobs.php --close-job <id> as us3 lists any open result that could be its job, for you to choose.", true );
         }
     }
 }
@@ -46,7 +46,8 @@ return [
         ## Checked in --check too, so --check reports what --apply would fail on.
         if ( !gfac_runtime_table_alter_privileged( mysqli_grant_rows( $gdb ) ) ) {
             ## An input, not a FAIL: --apply then changes nothing, since this release can't track a job without the column.
-            report_input( "the gfac account cannot alter $db.analysis; as an account with ALTER on gfac run: $alter", false );
+            ## A tool, not hand-typed SQL (ultrascan-tickets#1406); with ALTER, --apply adds the column.
+            report_input( "the gfac account cannot alter $db.analysis; " . gfac_grants_remedy(), false );
             return;
         }
         report( 'todo', "add $db.analysis.HPCAnalysisRequestID" );

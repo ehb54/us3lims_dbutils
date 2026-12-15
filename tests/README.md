@@ -26,6 +26,24 @@ The container starts two servers with `skip-name-resolve`, as config-lims-databa
   - with a password policy that rejects every password, each grant is reported as error 1819;
   - neither report holds any part of a password.
 
+## charset_test.php
+
+The move to utf8mb4 (`charset.php`, `uslims_charset.php`, dbupgrade stage1 and stage2, dbmigrate stage2 and stage3). The source is a latin1 instance built from `US3_SQL_BASE_DIR`, holding text as each client writes it: UTF-8 sent over a latin1 connection (a name, four-byte text, a 600-byte value), real latin1, text copied into a utf8mb4 audit column, and two names equal under utf8mb4_unicode_ci. The tests check that:
+
+- the report lists each database's default, engines, character sets and collations;
+- the check finds the columns holding UTF-8 (the long value too), leaves real latin1 out of the repair, shows samples of the rows converted as latin1 (in a repaired column too), reports the copied audit text, and finds the colliding names; `--check` exits 1 on them, and `--keep-text` keeps a column;
+- the export stops on the collision before anything is written;
+- after a utf8mb4 dump and a load into an instance built from `US3_SQL_DIR`, the repair restores the UTF-8 text (signed GMP e-signature records too), leaves real latin1 and the audit text as they were, keeps the ON UPDATE timestamps, adds no audit row, and the content matches the export's fingerprints; the routines then load;
+- the import preflight refuses a TEXT value that would no longer fit once loaded as utf8mb4, and passes values that fit;
+- the fingerprint digest is an exact integer, the same for an InnoDB table and a MyISAM copy filled in reverse order;
+- the collision check finds values equal only as loaded (before the repair) and values equal in a prefix key;
+- a changed row and a missing row are reported per table; a package without the repair list is refused, the refusal saying to export it with this release's dbutils;
+- the stages run the checks before writing anything and the repair after the utf8mb4 load and before the routines;
+- `--convert-shared` leaves every table converted before a failed ALTER repaired;
+- `--convert-shared` is a dry run by default, stops on a collision before any change, converts the text columns keeping type, default, comment and ON UPDATE timestamps, leaves a JSON column as utf8mb4_bin, repairs the UTF-8, and changes nothing on a second run.
+
+It needs `US3_SQL_DIR` (us3_sql with the standard) and `US3_SQL_BASE_DIR` (us3_sql before it), which tests/run.sh mounts.
+
 ## upgrade_log_test.sh
 
 Runs as root in the same images. It builds a stack of 4.3.0 checkouts whose gridctl has no bootstrap, so `uslims_upgrade.php` passes step 0's version check and then stops. The tests check that:
@@ -34,6 +52,162 @@ Runs as root in the same images. It builds a stack of 4.3.0 checkouts whose grid
 - `--check` creates no backup directory;
 - `--apply` keeps `report-<time>-pid<pid>.log` (mode 600, owned by the sudo user) in its backup directory, named after that directory, with the command, the OS, PHP and MariaDB versions, step 0's lines, the error that stopped it, and how the run ended;
 - an `--apply` that its check pass refuses creates nothing.
+- with the server's default latin1, an instance or a shared database with utf8mb4 as its default makes `--check` and `--apply` refuse before step 0, naming step 8 of "Upgrading a host", and `--apply` creates nothing; with the default utf8mb4, a converted instance next to a shared database that is not converted is refused too, and once both are converted the check goes on to step 0.
+
+## gfac_grants_test.sh (ultrascan-tickets#1406)
+
+Runs as root in the same images, against a server with `skip-name-resolve` and no PAM. The gfac accounts at localhost, 127.0.0.1 and ::1 have only SELECT, INSERT, UPDATE and DELETE on gfac, as on a host the roles built before 4.3.0, and one more is at a host name. The tests check that:
+
+- `uslims_permissions.php --gfac-grants` names what each account lacks, skips the one at a host name, exits 1, changes nothing, and doesn't stop at the PAM check;
+- `--gfac-grants-fix` is refused without `--gfac-grants`, and `--gfac-grants` with another action;
+- `--gfac-grants --gfac-grants-fix` grants CREATE, ALTER and INDEX on gfac to the three accounts, keeps their grants and passwords, and leaves the one at a host name alone;
+- the gfac account can then create, alter and index a table in gfac, and `uslims_upgrade.php`'s own CREATE and ALTER probes (copied from it) see the privileges;
+- a second run finds them and grants nothing;
+- `--gfac-grants` with `--system-users` is refused, and a `db_config.php` login that can't grant gets an error naming that login and saying it must be MariaDB root or hold GRANT OPTION on gfac;
+- `gfac_grants_missing()` and `gfac_grants_host_matchable()` give the expected answers, and the remedy `uslims_upgrade.php` prints names the command, with no hand-typed gfac SQL left in it or in `migrations/`;
+- a server without a gfac account is reported, exit 1.
+
+The `--quiet` checks are in `upgrade_log_test.sh`: `--check --quiet` prints no `[ok]` line; `step()` and `report()` print no `[ok]` or informational `[note]` line but still print a note that asks for action, give a one-line label only to a step with anything else, and count the notes left out; `services_stop_hint()` and `services_start_hint()` name `systemctl stop|start us3-listen` (`restart` when the unit still reads active), and for a host without the unit say to install it (stopping with `services.php` as us3 only until then); `us3_listen_unit_user_outcome()` fails a missing or unreadable unit; the old `services.php` advice is gone; and `uslims_domain_info.php` leaves the restart to root's `systemctl restart us3-listen`; with a stale checkout it prints step 0's header once, before the FAIL; `--apply --quiet` prints no `[ok]` line while its report file keeps them, the step headers and the error; and the check pass `--apply` runs drops `--quiet`.
+
+## git_info_owner_test.sh (ultrascan-tickets#1407)
+
+Runs as root in the same images. It takes `git_cmd()`, `git_update()`, `give_back_root_files_cmd()`, `own_checkout_cmd()` and `checkout_real_path()` from `uslims_git_info.php` (and `run_cmd()`/`error_exit()` from `utility.php`). It runs them on a checkout that us3 owns, cloned from an origin with two branches; the second changes a file and adds a directory, as a release does. root's global git config trusts no checkout. The tests check that:
+
+- `git_cmd()` runs git as root with `-c safe.directory` for that checkout only; a status works, leaves `.git/index` alone, and adds nothing to root's global config;
+- an update through `git_update()` (a branch change that adds a directory, then a pull) leaves nothing root-owned, `.git` included, with the checkout's owner and group, and us3 can then change the branch itself;
+- an update that fails stops with git's error, and still hands back the root-owned files an earlier version left;
+- `give_back_root_files_cmd()` leaves a checkout inside the checkout to its own turn, and a checkout that root owns alone;
+- a root-owned symlink in the checkout that points outside it is handed back itself (`chown -h`), and its target stays root's, also after the `chown -R` the updates do;
+- a checkout reached through a symlink (`/opt/ultrascan3` -> `/home/<someone>/ultrascan3`) behaves like a real one: it's trusted by its real path, so a status as root works on git 2.43; an update leaves nothing root-owned; and the hand-back and `own_checkout_cmd()` (the `chown -R` the updates do) change the checkout, not only the link;
+- no git call in a checkout in `uslims_git_info.php` goes around `git_cmd()`.
+
+## clusters_test.sh (ultrascan-tickets#1411, #1418)
+
+Runs as root in the same images. It runs `uslims_clusters.php --compare` and `--slurm-memory` on a fixture document root (a `global_config.php`, its template, common's `VERSION` and a stand-in for `jobsubmit::site_directive_error()`), with no `db_config.php`. A stand-in `scontrol` prints `fixtures/slurm/{off,on}-*.txt`. These were cut from a Slurm 26.05.5 host before and after us3lims-roles' `upgrade-lims-slurm` turned its memory limits on (`RealMemory` 15809, `DefMemPerCPU` 988). The tests check that:
+
+- `--compare` shows a value that differs, keys and entries only one side has, and not what is the same;
+- with common at 4.3.0-dev, an active entry gets a problem line for no `env_script_lines`, a remote entry for no `status_script`, a `mempercore` that `sbatch_directives` override, and what `site_directive_error()` refuses; an inactive entry gets none;
+- with common at 4.2.0, the entries are still compared, with no problem lines, and a note says why;
+- `--slurm-memory` with the limits off names what is missing, says a job with no memory request has no limit, and says Slurm refuses one that asks for memory;
+- with the limits on, a job with no request is held to `DefMemPerCPU` times its tasks, a `mempercore` past `RealMemory` is refused, and a `--mem=4G` directive is read as 4096 MB;
+- with stand-in `slurmd -C`, `mariadbd --verbose --help` and `ps`, the recommendation is memory minus MariaDB's buffers and 1 GB minus the headroom: `RealMemory` 15921 MB, `DefMemPerCPU` 995 MB. `recommended_slurm_memory()` also covers a large host, no MariaDB, a MariaDB holding more than its buffers, and a host too small for any;
+- with no `scontrol`, it says so and still lists the local entries;
+- `--compare` alone prints no instance listing, while `--compare --list` goes on to it;
+- `--compare` lists by name the settings that differ, and those only one side sets, and says how to see their values. `--compare --cluster` compares only the entries named (repeatable, or `a,b`), each value in full, the template's for a key this host lacks, with the command that copies keys; it names an entry only the template has, with the command that adds it, and one neither has. Each command it names carries the same `--wwwpath`; `--compare --setting` shows the settings named, both values in full or "(not set)"; `--cluster` without `--compare` is refused;
+- `slurm_mem_mb()`, `slurm_records()`, `slurm_config_values()` and `mariadb_help_values()` read Slurm's sizes, `-o` records, `show config` lines and MariaDB's settings.
+
+## clusters_edit_test.sh (ultrascan-tickets#1411, #1418)
+
+Runs as root in the same images. It runs `uslims_clusters.php --add`, `--edit`, `--activate`, `--deactivate` and `--set-from-template` on a fixture document root: a `global_config.php` with a `$subport` reference and a later line that sets one entry, and a `uslims3_newlims` list with double-quoted keys; for lists of entries, a second `global_config.php` written with trailing commas and its own template. The tests check that:
+
+- a dry run shows the change as a diff, changes nothing and makes no backup directory;
+- `--add --from` copies the source entry's own text (`$subport` included), placed right after it. `--set` changes a key in place, or adds it on a line of its own, lined up with the others;
+- `--apply` writes a file that parses, and the new entry reads as the source with the `--set` keys. Every other entry reads as before. Owner and mode are kept. The original goes into a backup directory (mode 700, copies 600), with a log of the command and the change;
+- an existing name, a missing source, a name with a space, `--add` with no source, `--set` without `--add`, `--apply` alone and an edit with a report are refused;
+- `--set` reads a JSON array, a JSON string with a line break and plain text, and writes PHP literals. `--from-template` copies the template's entry;
+- after `--add` or `--activate --apply` leaves the entry active, a stand-in `cluster_status.php` runs as us3, from gridctl's directory, with us3's HOME. `--deactivate` and an entry added inactive don't run it. A missing one is said so, and a failing one gets the command to run by hand, while the edit still succeeds;
+- `--edit name --set key=value` changes a key of an existing entry where it stands and adds a new one on a line of its own, lined up; nothing else changes. A key already at that value is said so, and an active entry's edit runs `cluster_status.php`. `--edit` with no `--set`, of a missing entry, or with `--in-lists` is refused, as is one a later line would undo;
+- `--activate` and `--deactivate` change `active` only, and with `--in-lists` do the same in the instance list. An entry already in that state is left alone;
+- `--add --in-lists` copies the source's list entry in the list's own quotes, backs the list up too, and warns that the roles may replace the `uslims3_newlims` list;
+- an edit that a later line would undo is refused, with that line named, and nothing is changed;
+- a `global_config.php` with a setting made from `__DIR__` (`$site_data_dir = __DIR__ . "/data"`) takes an `--edit`, dry run and `--apply`, also through a symlinked document root and a relative one (`--wwwpath ../www`): the result is checked in the file's own directory, compared resolved, so the setting reads as in the file, and no check file is left there;
+- run as an account that can't write the file's directory, it is refused at that check; one that may write the directory but not the file is refused at the write; either way before anything is written;
+- `--edit name --set-from-template a,b` shows the template entry's values as a diff, changing a key where it stands and adding one the entry lacks; `--apply` writes them, nothing else changes, and the log says they came from the template. A key already the template's is said so. `--from-template entry` takes the keys from another template entry, and a value with the template's `TODO` is noted;
+- `--set-from-template` is refused, changing nothing, for an entry the template lacks (it says to name one with `--from-template`), a key the template entry lacks, a key also given by `--set`, with `--activate`, with `--from`, and an empty name in the list; `--edit --from-template` with `--set` alone is refused too;
+- `--set-from-template name,name` without `--edit` changes a setting's last top-level assignment where it stands (one in `uslims_upgrade.php`'s block included, leaving an earlier one alone) and adds one the file lacks before `$cluster_details`; dry run and `--apply`, with owner, mode and backup as for an entry. A setting already the template's is said so, an array setting is copied, a `TODO` value is noted, and no `cluster_status.php` runs. `$cluster_details`, a setting the template lacks, and settings with `--set` or `--compare` are refused;
+- `--edit a,b,c --set-from-template status_script`, on entries written with trailing commas (`'k' => v,` lines; one in `var_export()`'s `array (` form with a comment after its last key, one whose last key has no comma), is one change: one diff, one backup directory holding one copy of `global_config.php`, one log line, and `cluster_status.php` run once, for the active ones. Each new line ends with a comma as its entry's lines do (a last key without one gets one), none starts with one, and a comment stays on its line. A rerun says each entry already has the value. `--edit` repeated is one list, and `--edit a,b --set` sets the key in each;
+- a list is all or nothing: an unknown entry, an entry the template lacks, a key the template lacks for one entry, or an entry a later line holds (named) is refused, and global_config.php is left as it was, the other entries included, with no backup directory and no `cluster_status.php` run. An empty name in the list, `--add a,b` and `--edit` with `--activate` are refused;
+- `--deactivate a,b` and `--activate a,b` change both in one change (an entry already in that state is said so); activating runs `cluster_status.php` once. `--activate a,b --in-lists` makes one change per list, the site's one-line list getting both on its line, all three files in one backup directory;
+- when a file doesn't read back as intended (here, a list that reads otherwise once written, the last of three files), the run fails, saying so, and `global_config.php` and both lists are put back as they were, with owner and mode, and no `cluster_status.php` run;
+- a new key or entry follows its array's comma style: trailing (with or without a comma after the last key, a comment after it, lined up, `array ( )`), leading (gridctl's, a comment after the last key, one key), inline (with a trailing comma, one key), and an entry added after another in either multi-line style; the most common style wins;
+- the commands that `uslims_upgrade.php`'s `[input]` for a missing `env_script_lines` prints (the template's copy and the `--set` one), and the one `--compare` prints, name the selected document root with `--wwwpath`, quoted for the shell (its name has a space and a quote in it). Run as printed, by a copy of the tool whose default root is a second fixture root, they set `env_script_lines` in the selected root's `global_config.php` (the template's value, and the `--set` placeholder as one word) and leave the default root's as it was; the same command without `--wwwpath` edits the default root;
+- `php_value_text()`, `cluster_set_option()`, `php_string_value()` and `php_key_like()` give the expected results. So do `name_list_option()` (`a,b` lists), `php_top_level_assignments()` (only top-level `$name = ...;`), `setting_set_text()` (in place, before `$cluster_details`, before `?>` or at the end) and `template_placeholder()`.
+
+## clusters_slurm_test.sh (ultrascan-tickets#1411)
+
+Runs as root in the same images. It runs `uslims_clusters.php --slurm-memory-on` and `--slurm-memory-off` against stand-ins for `systemctl`, `scontrol`, `slurmd`, `sbatch`, `squeue`, `ps` and `mariadbd`. The stand-ins read the fixture's own `slurm.conf` and `cgroup.conf`, in a temporary directory named by `SLURM_CONF`, so Slurm "reads" what the tool wrote. The probe job reports a limit from those files; `PROBE=bad` makes it report a wrong one. No system file is touched. The tests check that:
+
+- a dry run shows each change as a diff, with the recommendation's values, and writes and restarts nothing;
+- `--apply` with given values writes them, each in its place (a commented `#TaskPlugin=` line taken over, `cgroup.conf` made with mode 644 when missing). It restarts `slurmctld`, then `slurmd`, backs up and logs (the probe included), and the same again changes nothing;
+- `--slurm-memory-off` drops `_Memory`, comments out `DefMemPerCPU` and sets `ConstrainRAMSpace=no`, keeping `RealMemory`; on again takes the commented line back;
+- a probe with the wrong limit stops with an error, puts `slurm.conf` back, removes the `cgroup.conf` it made, and restarts Slurm with them;
+- queued jobs, an `squeue` that fails (exit 1, a message on stderr, nothing on stdout: the queue is unknown, so neither file is written, nothing restarts and no backup directory is made, on or off), a `RealMemory` above the host's memory, a run as us3, several nodes, an unsupported `SelectTypeParameters`, `--real-memory` with off, and another mode are refused before anything changes;
+- `slurm_conf_edited()` replaces, takes a commented line, comments out the rest, inserts after a named line, appends and sets `RealMemory` as us3lims-roles' `slurm_conf_tool.py` does; `slurm_conf_nodes()` and `slurm_probe_problem()` give the expected results.
+
+Run against a copy whose probe check always passes, the bad-probe checks fail.
+
+## upgrade_heartbeat_cron_test.sh (ultrascan-tickets#1415)
+
+Runs as root in the same images, since step 6 writes `/etc/crontab`. It runs `uslims_upgrade.php` step 6 alone, as `upgrade_cluster_settings_test.sh` runs step 3, with gridctl in a fixture directory and a stand-in `crontab` for us3's. The tests check that:
+
+- `crontab_with_heartbeat()` appends the line, marked `#lims-upgrade#`, after the text and ends in one newline; `cron_places_running()` counts a commented-out line that runs the script, and not one that only names it;
+- `lims_cron_line_program()` (`utility.php`) finds the program a line runs through `cd dir;`, `cronic`, `nice -n`, `timeout`, `env`, `flock`, `sudo -u`, `su - us3 -c "..."`, `runuser`, `sh -c`, assignments and php options, for the roles' and gridctl's line formats, `@reboot`, and a script run directly; `exec`, `command`; `test -f`, `ls`, `grep`, php in a mode that doesn't run the script (`-l`, `--syntax-check`) and `bash -n` run nothing, nor does prose in a comment; a commented-out line counts only when asked;
+- an inventory line in `/etc/cron.d` that runs `test -f` on the script doesn't count: `--apply` adds exactly one marked line, leaves the inventory line alone, and a rerun adds no second one; nor does a lint job (`php -l` on the script), next to which `--apply` adds exactly one marked line;
+- with no `dispatch_heartbeat_check.php` in gridctl (before 4.3.0), step 6 says nothing about it and leaves `/etc/crontab` alone;
+- `--check` lists the addition as a pending change, naming the line, and writes nothing;
+- `--apply` adds it at the end of `/etc/crontab` as one change, keeps every other line, and backs up the original; the roles' printed restore (`sed ... s/^#lims-upgrade#//`) turns it into the line the roles' own cron task writes;
+- a rerun finds it and adds no second line;
+- a line in `/etc/cron.d`, even commented out, or gridctl's `crontab_us3.txt` line in us3's crontab, counts, and `/etc/crontab` is left alone;
+- with us3's crontab unreadable, nothing is added, with a note;
+- with no `/etc/crontab`, one is created holding the line and listed in `created.txt`.
+
+## upgrade_cron_modes_test.sh (ultrascan-tickets#1416)
+
+Runs as root in the same images, since the modes write `/etc/crontab`, `/etc/cron.d` and us3's crontab (through a stand-in `crontab`). It runs `uslims_upgrade.php --cron-off` and `--cron-on` whole, on crontabs laid out as the roles leave them, plus a line off on purpose, an unrelated line, a symlink in `/etc/cron.d` and a leftover `gridctl.php` line in us3's crontab. The tests check that:
+
+- `crontab_lims_off()` marks only lines that run a LIMS program, not an inventory job's `test -f` on one, and a second call changes nothing; `crontab_lims_on()` unmarks all but a retired gridctl line, and lists a LIMS line commented out without the mark;
+- a dry run lists each line it would change, reads a symlinked `/etc/cron.d` file once, runs no other step, and changes and creates nothing;
+- while live, a monitor started through `exec /usr/bin/php .../jobmonitor.php` blocks step 1's idle check, and the inventory and lint (`php -l`) lines don't;
+- `--cron-off --apply` marks exactly the live LIMS lines in all three places, the `exec`'d monitor among them, leaves the inventory and lint lines running, keeps the link a link, and keeps the run's report; step 1's idle check then sees no live LIMS line; `/etc/crontab` and a distinct `/etc/cron.d/crontab` are backed up as `crontab` and `cron.d_crontab`, each byte for byte, so both restore as the README's table says, and us3's crontab as `us3.crontab`; a second run changes nothing;
+- `--cron-on` lists the retired controller it leaves off and the line off on purpose it leaves alone; with `--apply` the crontabs are as they were before `--cron-off`, the inventory and lint lines, the `exec`'d monitor and `/etc/cron.d/crontab` included, except that the retired controller stays off and step 6's heartbeat line is on; a second run changes nothing;
+- `--cron-off` with `--cron-on`, or either with `--status`, is refused; with us3's crontab unreadable the run fails, saying so, and still turns off the lines elsewhere.
+
+
+## job_dir_test.sh (ultrascan-tickets#1422)
+
+Runs in the same images. `uslims_jobs.php --getrundir`, `--getrun` and `--copyrun` take a request's run directory from the last `cd` line of its job script (`HPCAnalysisResult.jobfile`), through `utility.php`'s `job_dir_from_script()`. A remote job runs in `<workdir>/ultrascan/<submitting host>/<database>-<request>`. The tests check that it takes the last `cd` line when the cluster's env_script_lines change directory first, and that it takes none from a script without one, from no script, from a `cd` with characters submission refuses, or from a CRLF line. A relative workdir is kept as it is.
+It also checks `test_copy_host()`, the name `--copyrun` files a test copy under: `listen-config.php`'s `$host_name`, lowercased, and none while it is unset, still the template's placeholder, or not a host name.
+
+## jobs_getrun_test.sh (ultrascan-tickets#1422)
+
+Runs as root in the same images, and runs `uslims_jobs.php` as us3 against a throwaway MariaDB, with `'localhost' => true` cluster entries and a stand-in `rsync` that copies between local paths:
+
+- `--getrundir` names the directory a job's script changed into, and the layout before #1422 for a request whose script names none, exiting 0 for both;
+- with an account that can read the request but not its result, `--getrundir` and `--copyrun` exit non-zero, saying the job's script could not be read: they name no directory and fetch nothing;
+- two LIMS hosts each copying their own request 42 of `uslims3_Demo` into one shared work area get `<workdir>/test/<host>/uslims3_Demo/42` each, holding their own job's files;
+- `--copyrun` exits non-zero while `$host_name` is still the template's placeholder.
+
+## binary_backup_progress_test.sh (ultrascan-tickets#1442)
+
+Runs as root in the same images. First `tests/progress_test.php` checks `progress.php`'s parts:
+
+- `run_cmd_progress()` returns what `run_cmd()` returns, byte for byte: the verify's sha256 pipeline over file names that end in whitespace or hold a backslash, a newline or a byte that isn't UTF-8, and output with blank lines, without a last newline (also after a line of blanks or one that ends in blanks), with a line's blanks and its newline in two reads, or on stderr; a command that fails stops with `run_cmd()`'s message and exit status; with `$debug` set, the command is echoed first;
+- the sha256 plan's running byte totals follow `LC_ALL=C sort -z`'s order, and it places only the files of at least 0.01% of the total (with 20,001 files, two); the copy's measure counts regular files and not symlinks, as `find -type f` does, and sees a file grow between two looks;
+- to a log, a line every interval with the percent rising, an ETA, the bytes, the rate and the files, then a last line at 100% with the time it took, and no carriage return;
+- on a terminal, one line rewritten in place with `\r`, drawn at once, never wider than the terminal (`COLUMNS` 80 and 40), ended by one newline; when the terminal narrows from 80 to 40 columns while it runs, the next draw, blanks over the line before included, fits the 40;
+- with a stand-in `sha256sum` that reads a file slowly, the measure moves inside the file it has open (`/proc/<pid>/fdinfo`), and the pass still returns the real lines;
+- the percent never rounds up to 100, the ETA counts a later pass's bytes, and the durations, sizes, rates and clock read as they should.
+
+Then it backs up a throwaway MariaDB's datadir (the system tables and an InnoDB table of 40 MB), with a stand-in for `service mariadb stop|start`:
+
+- to a log: the same `cp -rp` line as before, then a last line for the copy and one for each verify pass, each at 100% with all the datadir's files; no carriage return; the backup verifies;
+- the backup has the same types, modes, owners, mtimes and sizes as a plain `cp -rp` copy of the stopped datadir, and as the datadir; the datadir checks against its `SHA256SUMS.txt`, which is the verify pipeline's output as before;
+- on a terminal (through `script`): each phase's line is redrawn in place up to 100%, none wider than 79 columns; the backup verifies and the server is restarted;
+- `--no-checksum`: the copy's line, no sha256 progress, and the backup verifies;
+- with 250,000 more (empty) files in one directory, and one more whose name ends in a space (so one sha256sum line has a space before its newline), under PHP's default `memory_limit` of 128M: the backup verifies, writes its three manifests and reaches the restart prompt, and `SHA256SUMS.txt` lists that name without its trailing space, as before.
+
+## stage2_skip_db_test.sh (ultrascan-tickets#1446)
+
+Runs as root in the same images, end to end on one server set up as a host on the previous release (latin1 by default). The instances and shared databases come from the previous release's us3_sql (`US3_SQL_PREV_REF`, which tests/run.sh mounts with the release's, stopping before any test if either ref cannot be archived or has no us3.sql); one instance also has a column that the release's us3.sql does not define, with data in it, and a routine of its own. The tests check that:
+
+- stage1 exports every instance;
+- stage2 refuses `--db` with `--skip-db`, an option without its argument, an unknown option, and an option with no dbhost after it (or too many arguments), printing the usage, exiting non-zero and making nothing (with no arguments at all it still prints the usage and exits 0); a name not on the server, before the package is extracted; and a name with no dump in the package, dropping nothing;
+- without an option, the preflight refuses the extra column and drops nothing, and nothing is said about skipping;
+- `--skip-db` leaves that instance byte for byte as it was (its dump with routines, its accounts' grants, its metadata row), latin1 with its UTF-8 text unrepaired, names it at the start, in the record counts and at the end, and nowhere else; the other instances are rebuilt as utf8mb4 with their text repaired and the release's tables;
+- `--db` rebuilds only the instance it names and reports the others as left untouched this run (the closing note on the old schema is only for those not yet upgraded);
+- after `uslims_charset.php --convert-shared --apply` and the server's default switched to utf8mb4 (step 8 of "Upgrading a host"), `uslims_upgrade.php`'s character set check passes, and its step 9 fails the skipped instance only: `--check` and `--apply` exit 1 with `failures=1 instance_failures=1`, `--apply` is not refused, prints no closing steps, converts the skipped instance's people_audit to UTC and loads no routines into it.
+
+The run of `uslims_upgrade.php` is a copy that jumps from the character set check to step 9's per-instance loop, since steps 0 to 8 need a whole host, and runs no `dispatch_instance_tables` (it needs common's `class/dispatch_schema.php`).
 
 ## extract_test.sh (uslims_extract.php)
 
