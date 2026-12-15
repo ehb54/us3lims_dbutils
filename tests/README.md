@@ -16,10 +16,11 @@ It exits non-zero if a test fails. The first run builds the images, `us3lims-dbu
 
 | Mounted at | What | Default | Used by |
 |---|---|---|---|
-| `/us3_sql` | the checkout itself, as it is: the standard (utf8mb4) | `US3_SQL_DIR` | `charset_test.php` |
+| `/us3_sql` | the checkout itself, as it is: the standard (utf8mb4) | `US3_SQL_DIR` | `charset_test.php`, `stage2_skip_db_test.sh` |
 | `/us3_sql_base` | `US3_SQL_BASE_REF` from that checkout (`git archive`): a latin1 instance | `dfa9746`, us3_sql's last latin1 commit (main just before ehb54/us3_sql#62 made it utf8mb4) | `charset_test.php` |
+| `/us3_sql_prev` | `US3_SQL_PREV_REF` from that checkout (`git archive`): the previous release's | `origin/release-2026-Q3` | `stage2_skip_db_test.sh` |
 
-`US3_SQL_BASE_REF` overrides the base, for example `US3_SQL_BASE_REF=origin/release-2026-Q3 tests/run.sh`. It must be a latin1 us3_sql: the test needs one as its "before" state. When the checkout lacks the base's commit (a shallow or older clone), `tests/run.sh` stops before any test, exit 1, naming the commit to fetch, rather than skipping `charset_test.php`. The other tests use no us3_sql.
+`US3_SQL_BASE_REF` overrides the base, for example `US3_SQL_BASE_REF=origin/release-2026-Q3 tests/run.sh`. It must be a latin1 us3_sql: the test needs one as its "before" state. When the checkout lacks the base's commit (a shallow or older clone), `tests/run.sh` stops before any test, exit 1, naming the commit to fetch, rather than skipping `charset_test.php`; so it does for a previous release's ref it can't archive. The other tests use no us3_sql.
 
 ## grants_test.php (ultrascan-tickets#1290)
 
@@ -206,3 +207,16 @@ Then it backs up a throwaway MariaDB's datadir (the system tables and an InnoDB 
 - on a terminal (through `script`): each phase's line is redrawn in place up to 100%, none wider than 79 columns; the backup verifies and the server is restarted;
 - `--no-checksum`: the copy's line, no sha256 progress, and the backup verifies;
 - with 250,000 more (empty) files in one directory, and one more whose name ends in a space (so one sha256sum line has a space before its newline), under PHP's default `memory_limit` of 128M: the backup verifies, writes its three manifests and reaches the restart prompt, and `SHA256SUMS.txt` lists that name without its trailing space, as before.
+
+## stage2_skip_db_test.sh (ultrascan-tickets#1446)
+
+Runs as root in the same images, end to end on one server set up as a host on the previous release (latin1 by default). The instances and shared databases come from the previous release's us3_sql (`US3_SQL_PREV_REF`, which tests/run.sh mounts with the release's, stopping before any test if either ref cannot be archived or has no us3.sql); one instance also has a column that the release's us3.sql does not define, with data in it, and a routine of its own. The tests check that:
+
+- stage1 exports every instance;
+- stage2 refuses `--db` with `--skip-db`, an option without its argument, an unknown option, and an option with no dbhost after it (or too many arguments), printing the usage, exiting non-zero and making nothing (with no arguments at all it still prints the usage and exits 0); a name not on the server, before the package is extracted; and a name with no dump in the package, dropping nothing;
+- without an option, the preflight refuses the extra column and drops nothing, and nothing is said about skipping;
+- `--skip-db` leaves that instance byte for byte as it was (its dump with routines, its accounts' grants, its metadata row), latin1 with its UTF-8 text unrepaired, names it at the start, in the record counts and at the end, and nowhere else; the other instances are rebuilt as utf8mb4 with their text repaired and the release's tables;
+- `--db` rebuilds only the instance it names and reports the others as left untouched this run (the closing note on the old schema is only for those not yet upgraded);
+- after `uslims_charset.php --convert-shared --apply` and the server's default switched to utf8mb4 (step 8 of "Upgrading a host"), `uslims_upgrade.php`'s character set check passes, and its step 9 fails the skipped instance only: `--check` and `--apply` exit 1 with `failures=1 instance_failures=1`, `--apply` is not refused, prints no closing steps, converts the skipped instance's people_audit to UTC and loads no routines into it.
+
+The run of `uslims_upgrade.php` is a copy that jumps from the character set check to step 9's per-instance loop, since steps 0 to 8 need a whole host, and runs no `dispatch_instance_tables` (it needs common's `class/dispatch_schema.php`).
