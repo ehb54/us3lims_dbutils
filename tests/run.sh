@@ -4,7 +4,7 @@
 # uslims_git_info.php's checkout ownership, uslims_clusters.php (reports and edits),
 # uslims_upgrade.php's dispatch heartbeat cron line and its --cron-off and --cron-on,
 # uslims_jobs.php's run directory, the character set conversion (charset.php, uslims_charset.php),
-# and uslims_db_binary_backup.php's progress (progress.php), in throwaway containers:
+# uslims_db_binary_backup.php's progress (progress.php), and dbupgrade stage2's --skip-db end to end, in throwaway containers:
 #   el8:  OL8,  MariaDB 10.3,  PHP 7.4
 #   el10: OL10, MariaDB 10.11, PHP 8.3
 # usage: tests/run.sh [el8|el10]...      (default: both)
@@ -16,17 +16,20 @@ ENGINE=${ENGINE:-$(command -v docker >/dev/null 2>&1 && echo docker || echo podm
 [ $# -gt 0 ] || set -- el8 el10
 rc=0
 # The character set test (tests/charset_test.php) needs us3_sql with the standard (US3_SQL_DIR, default the
-# stack's checkout) and a latin1 one (US3_SQL_BASE_REF in that checkout, default origin/main).
+# stack's checkout) and a latin1 one (US3_SQL_BASE_REF in that checkout, default origin/main). The stage2 --skip-db
+# test (tests/stage2_skip_db_test.sh) needs the previous release's too (US3_SQL_PREV_REF, default origin/release-2026-Q3).
 US3_SQL_DIR=${US3_SQL_DIR:-$PWD/../../../../../docker/mariadb/sql}
 SQL_MOUNTS=()
 if [ -f "$US3_SQL_DIR/us3.sql" ]; then
     base=$(mktemp -d)
-    trap 'rm -rf "$base"' EXIT
+    prev=$(mktemp -d)
+    trap 'rm -rf "$base" "$prev"' EXIT
     git -C "$US3_SQL_DIR" archive "${US3_SQL_BASE_REF:-origin/main}" | tar -x -C "$base"
-    chmod -R a+rX "$base"
-    SQL_MOUNTS=(-v "$(cd "$US3_SQL_DIR" && pwd)":/us3_sql:ro -v "$base":/us3_sql_base:ro)
+    git -C "$US3_SQL_DIR" archive "${US3_SQL_PREV_REF:-origin/release-2026-Q3}" | tar -x -C "$prev"
+    chmod -R a+rX "$base" "$prev"
+    SQL_MOUNTS=(-v "$(cd "$US3_SQL_DIR" && pwd)":/us3_sql:ro -v "$base":/us3_sql_base:ro -v "$prev":/us3_sql_prev:ro)
 else
-    echo "note: no us3_sql at $US3_SQL_DIR; tests/charset_test.php is skipped"
+    echo "note: no us3_sql at $US3_SQL_DIR; tests/charset_test.php and tests/stage2_skip_db_test.sh are skipped"
 fi
 for p in "$@"; do
     [ -f tests/containers/$p/Containerfile ] || { echo "unknown platform '$p' (el8, el10)"; exit 2; }
@@ -47,6 +50,7 @@ for p in "$@"; do
     $ENGINE run --rm --security-opt label=disable -v "$PWD":/repo:ro $img bash /repo/tests/job_dir_test.sh || rc=1
     $ENGINE run --rm --security-opt label=disable --user root -v "$PWD":/repo:ro $img bash /repo/tests/jobs_getrun_test.sh || rc=1
     $ENGINE run --rm --security-opt label=disable --user root -v "$PWD":/repo:ro $img bash /repo/tests/binary_backup_progress_test.sh || rc=1
+    $ENGINE run --rm --security-opt label=disable --user root -v "$PWD":/repo:ro "${SQL_MOUNTS[@]}" $img bash /repo/tests/stage2_skip_db_test.sh || rc=1
 done
 [ $rc = 0 ] && echo "all passed" || echo "FAILURES"
 exit $rc

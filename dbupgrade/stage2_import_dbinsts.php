@@ -32,7 +32,7 @@ $cwd = getcwd();
 
 
 $notes = <<<__EOD
-usage: $self dbhost {config_file}
+usage: $self {options} dbhost {config_file}
 
 1. extracts tarfile into unique directory
 2. drops databases
@@ -42,18 +42,73 @@ usage: $self dbhost {config_file}
 if config_file specified, it will be used instead of ../db config
 my.cnf must exist in the current directory
 
+Options
+
+--help                 : print this information and exit
+--db                   : process only this db (can be specified multiple times)
+--skip-db              : leave this db exactly as it is (can be specified multiple times)
+
+Without --db or --skip-db, every uslims3_% database on the server is processed.
+Each name must be a database on the server with its dump in the package. A db
+left out by --db or --skip-db is not dropped, recreated, imported, repaired or
+checked, and its newus3.metadata row and grants are left alone: it stays on its
+old schema and character set, with its double-encoded text unrepaired, until a
+later upgrade converts it. uslims_upgrade.php's step 9 fails it if the release's
+us3.sql defines anything it lacks, and then loads no procedures into it.
+
 __EOD;
 
-if ( count( $argv ) < 2 || count( $argv ) > 3 ) {
+$u_argv = $argv;
+array_shift( $u_argv ); # first element is program name
+
+$use_dbs  = [];
+$skip_dbs = [];
+
+## utility.php (error_exit()) is loaded only after the config file check below, so these errors are written here.
+function option_error( $msg ) {
+    fwrite( STDERR, $msg );
+    exit(-1);
+}
+
+while( count( $u_argv ) && substr( $u_argv[ 0 ], 0, 1 ) == "-" ) {
+    switch( $arg = $u_argv[ 0 ] ) {
+        case "--help": {
+            echo $notes;
+            exit;
+        }
+        case "--db":
+        case "--skip-db": {
+            array_shift( $u_argv );
+            if ( !count( $u_argv ) ) {
+                option_error( "ERROR: option '$arg' requires an argument\n$notes" );
+            }
+            if ( $arg == "--db" ) {
+                $use_dbs[] = array_shift( $u_argv );
+            } else {
+                $skip_dbs[] = array_shift( $u_argv );
+            }
+            break;
+        }
+      default:
+        option_error( "\nUnknown option '$u_argv[0]'\n\n$notes" );
+    }
+}
+
+if ( count( $use_dbs ) && count( $skip_dbs ) ) {
+    option_error( "ERROR: --db and --skip-db cannot be combined\n" );
+}
+$named_dbs = array_values( array_unique( array_merge( $use_dbs, $skip_dbs ) ) );
+
+if ( count( $u_argv ) < 1 || count( $u_argv ) > 2 ) {
     echo $notes;
     exit;
 }
 
-$use_dbhost = $argv[ 1 ];
+$use_dbhost = $u_argv[ 0 ];
 
 $config_file = "../db_config.php";
-if ( count( $argv ) == 3 ) {
-    $use_config_file = $argv[ 2 ];
+if ( count( $u_argv ) == 2 ) {
+    $use_config_file = $u_argv[ 1 ];
 } else {
     $use_config_file = $config_file;
 }
@@ -130,6 +185,14 @@ if ( !$db_handle ) {
     exit(-1);
 }
 
+## Before the package is extracted: a name given to --db or --skip-db must be on this server.
+if ( count( $named_dbs ) ) {
+    $not_found = array_diff( $named_dbs, existing_dbs() );
+    if ( count( $not_found ) ) {
+        error_exit( "ERROR: not a uslims3_% database on this server: " . implode( ' ', $not_found ) . "\nNothing was changed. Terminating" );
+    }
+}
+
 $cmd = "tar xf ../$pkgname";
 echo "starting: extracting $pkgname in $workdir\n";
 run_cmd( $cmd );
@@ -137,12 +200,41 @@ echo "finished: extracting $pkgname in $workdir\n";
 
 $dbnames_used = array_fill_keys( existing_dbs(), 1 );
 
+## --db or --skip-db: each name must have its dump in the package too. The dbs left out are never touched below.
+$dbnames_skipped = [];
+if ( count( $named_dbs ) ) {
+    $not_packaged = [];
+    foreach ( $named_dbs as $db ) {
+        if ( !file_exists( "export-$use_dbhost-$db.sql.$compressext" ) ) {
+            $not_packaged[] = $db;
+        }
+    }
+    if ( count( $not_packaged ) ) {
+        error_exit( "ERROR: no dump in $pkgname for: " . implode( ' ', $not_packaged ) . "\nNothing was changed. Terminating" );
+    }
+    $selected = count( $use_dbs )
+        ? array_intersect_key( $dbnames_used, array_flip( $use_dbs ) )
+        : array_diff_key( $dbnames_used, array_flip( $skip_dbs ) );
+    $dbnames_skipped = array_keys( array_diff_key( $dbnames_used, $selected ) );
+    $dbnames_used    = $selected;
+    if ( !count( $dbnames_used ) ) {
+        error_exit( "ERROR: every database is skipped, so there is nothing to do\nNothing was changed. Terminating" );
+    }
+}
+
 echoline( '=' );
 echo "found " . count( $dbnames_used ) . " unique dbname records as follows\n";
 echoline();
 echo implode( "\n", array_keys( $dbnames_used ) );
 echo "\n";
 echoline( '=' );
+if ( count( $dbnames_skipped ) ) {
+    echo "skipping " . count( $dbnames_skipped ) . ", left exactly as they are (not dropped, rebuilt, imported or checked):\n";
+    echoline();
+    echo implode( "\n", $dbnames_skipped );
+    echo "\n";
+    echoline( '=' );
+}
 
 # first check if any expected outputs exist!
 $errors = "";
@@ -378,6 +470,10 @@ foreach ( $dbnames_used as $db => $val ) {
         echo run_cmd( $cmd, false );
     }
 }
+foreach ( $dbnames_skipped as $db ) {
+    echoline();
+    echo "$db: skipped, left as it was; no record counts to verify\n";
+}
 
 echoline();
 echo "Verifying table contents\n";
@@ -390,6 +486,15 @@ foreach ( $dbnames_used as $db => $val ) {
         echo "ERROR: $db: " . count( $charset_failures[ $db ] ) . " table(s) differ from the export:\n  "
            . implode( "\n  ", $charset_failures[ $db ] ) . "\n";
     }
+}
+foreach ( $dbnames_skipped as $db ) {
+    echo "$db: skipped, left as it was\n";
+}
+if ( count( $dbnames_skipped ) ) {
+    echoline( '=' );
+    echo "Skipped, left exactly as they were: " . implode( ' ', $dbnames_skipped ) . "\n"
+       . "Each is still on its old schema and character set, with its double-encoded text unrepaired,\n"
+       . "until a later upgrade converts it.\n";
 }
 if ( !empty( $charset_failures ) ) {
     exit( 1 );

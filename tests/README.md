@@ -195,3 +195,16 @@ Then it backs up a throwaway MariaDB's datadir (the system tables and an InnoDB 
 - on a terminal (through `script`): each phase's line is redrawn in place up to 100%, none wider than 79 columns; the backup verifies and the server is restarted;
 - `--no-checksum`: the copy's line, no sha256 progress, and the backup verifies;
 - with 250,000 more (empty) files in one directory, and one more whose name ends in a space (so one sha256sum line has a space before its newline), under PHP's default `memory_limit` of 128M: the backup verifies, writes its three manifests and reaches the restart prompt, and `SHA256SUMS.txt` lists that name without its trailing space, as before.
+
+## stage2_skip_db_test.sh (ultrascan-tickets#1446)
+
+Runs as root in the same images, end to end on one server set up as a host on the previous release (latin1 by default). The instances and shared databases come from the previous release's us3_sql (`US3_SQL_PREV_REF`, which tests/run.sh mounts with the release's); one instance also has a column that the release's us3.sql does not define, with data in it, and a routine of its own. The tests check that:
+
+- stage1 exports every instance;
+- stage2 refuses `--db` with `--skip-db`, an option without its argument and an unknown option, printing the usage and making nothing; a name not on the server, before the package is extracted; and a name with no dump in the package, dropping nothing;
+- without an option, the preflight refuses the extra column and drops nothing, and nothing is said about skipping;
+- `--skip-db` leaves that instance byte for byte as it was (its dump with routines, its accounts' grants, its metadata row), latin1 with its UTF-8 text unrepaired, names it at the start, in the record counts and at the end, and nowhere else; the other instances are rebuilt as utf8mb4 with their text repaired and the release's tables;
+- `--db` rebuilds only the instance it names and reports the others as skipped;
+- after `uslims_charset.php --convert-shared --apply` and the server's default switched to utf8mb4 (step 8 of "Upgrading a host"), `uslims_upgrade.php`'s character set check passes, and its step 9 fails the skipped instance only: `--check` and `--apply` exit 1 with `failures=1 instance_failures=1`, `--apply` is not refused, prints no closing steps, converts the skipped instance's people_audit to UTC and loads no routines into it.
+
+The run of `uslims_upgrade.php` is a copy that jumps from the character set check to step 9's per-instance loop, since steps 0 to 8 need a whole host, and runs no `dispatch_instance_tables` (it needs common's `class/dispatch_schema.php`).
