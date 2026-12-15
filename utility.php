@@ -1534,6 +1534,45 @@ function load_instance_procedures( array $cfg, $sql_dir, $checksum, $client_opti
     return [ $rc === 0, trim( $err . ' ' . $out ) ];
 }
 
+## us3_sql's timestamp2UTC() reads mysql.time_zone_name, with its definer's privileges, to see
+## whether the server's time zone tables are loaded (ultrascan-tickets#1447). These two read only.
+
+## Whether the account $conn logged in as can read mysql.time_zone_name: true; false when the
+## server refuses it (error 1142); otherwise the server's error. $who: that account, as
+## CURRENT_USER() gives it, which is who defines the routines it loads.
+function account_reads_time_zone_names( $conn, &$who = null ) {
+    $res = mysqli_query( $conn, "SELECT CURRENT_USER()" );
+    $row = $res ? mysqli_fetch_row( $res ) : null;
+    $who = $row ? (string) $row[ 0 ] : '';
+    if ( @mysqli_query( $conn, "SELECT COUNT(*) FROM mysql.time_zone_name" ) ) {
+        return true;
+    }
+    return mysqli_errno( $conn ) == 1142 ? false : mysqli_error( $conn );
+}
+
+## Calls $db's timestamp2UTC() through $conn: '' when it runs, or when $db has none; otherwise the
+## server's error, its number in $errno, and in $definer the function's definer (user@host) when
+## $conn can see it.
+function instance_timestamp2utc_error( $conn, $db, &$errno = null, &$definer = null ) {
+    sql_identifier_or_die( $db );
+    $errno   = 0;
+    $definer = '';
+    if ( @mysqli_query( $conn, "SELECT `$db`.timestamp2UTC( NOW() )" ) ) { // NOSONAR $db is validated above
+        return '';
+    }
+    $errno = mysqli_errno( $conn );
+    $error = mysqli_error( $conn );
+    if ( $errno == 1305 ) {
+        $errno = 0;
+        return '';
+    }
+    $res = schema_query( $conn, "SELECT DEFINER FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = ?"
+                         . " AND ROUTINE_TYPE = 'FUNCTION' AND ROUTINE_NAME = 'timestamp2UTC'", $db );
+    $row = $res ? mysqli_fetch_row( $res ) : null;
+    $definer = $row ? (string) $row[ 0 ] : '';
+    return $error;
+}
+
 ## Active LIMS scripts, plus retired controller names to detect leftover cron entries during an upgrade.
 function lims_cron_script_regex() {
     return '#(gridctl(_pro|_dev)?\.php|cluster_status\.php|update_notice\.php|listen\.php'
