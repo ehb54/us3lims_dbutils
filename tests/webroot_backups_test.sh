@@ -1,0 +1,367 @@
+#!/bin/bash
+# Run by tests/run.sh inside a test container, as root: the tool moves files other accounts own into
+# ~us3/lims/etc, and step 7 writes /etc/httpd/conf.d and the test starts httpd to fetch files from it.
+# Backup copies of credential files in the web root (ultrascan-tickets#1448): webroot_backups.php's name
+# rule and Apache rule reader, uslims_webroot_backups.php, and uslims_upgrade.php steps 7 and 10, each
+# step run alone, as upgrade_heartbeat_cron_test.sh runs step 6.
+set -u
+repo=/repo
+tool=$repo/uslims_webroot_backups.php
+fixture=$(mktemp -d)
+trap 'httpd -k stop > /dev/null 2>&1; rm -rf "$fixture"' EXIT
+cd "$fixture"
+
+fail=0
+ok()    { echo "ok   $1"; }
+bad()   { echo "FAIL $1"; fail=1; }
+has()   { grep -qF -- "$1" output && ok "$2" || { bad "$2"; echo "     wanted: $1"; sed 's/^/     got: /' output; }; }
+hasnt() { grep -qF -- "$1" output && { bad "$2"; sed 's/^/     got: /' output; } || ok "$2"; }
+# Every file under $1 with its type, owner, mode, time and contents: a snapshot to compare.
+snap()  { find "$1" -printf '%P %y %u:%g %m %T@ %l\n' | sort; find "$1" -type f -exec sha256sum {} + | sort; }
+# The same for the named paths under $W, one line each.
+state() { local f; for f; do
+    if [ -L "$W/$f" ]; then echo "$f link $(readlink "$W/$f")"
+    else echo "$f $(stat -c '%F %U:%G %a %Y %s' "$W/$f") $(sha256sum < "$W/$f")"; fi
+done; }
+TAB=$'\t'
+
+# A value that stands for a password: no output may show it.
+SECRET='Pa55-w0rd-1448-never-printed'
+W=/srv/www/htdocs
+ETC=/home/us3/lims/etc
+id us3 > /dev/null 2>&1 || useradd -m -d /home/us3 us3
+mkdir -p $ETC && chown -R us3:us3 /home/us3/lims
+
+# ------------------------------------------------------------------ the name rule (pure)
+
+cases=(
+    'config.php~=served' '#config.php#=served' '.config.php.swp=served' '.config.php.swo=served'
+    'config.php.bak=served' 'config.php.orig=served' 'config.php.save=served' 'config.php.swp=served'
+    'config.php.20250102=served' 'config.php-2025-01-02=served' 'config.php.1=served' 'config.php.~1~=served'
+    'config.php-save=served' 'config.phps=served' 'CONFIG.PHP.BAK=served' 'global_config.php~=served'
+    'global_config.php.bak=served' 'global_config.php.template~=served' 'listen-config.php.save=served'
+    'uslims3_A.config.php.legacy-20250102101010=served' 'config.php.base-overlay-candidate~=served'
+    'airavata-client-properties.ini~=served' 'airavata-client-properties.ini.bak=served'
+    '#airavata-client-properties.ini#=served' '.airavata-client-properties.ini.swp=served' '.user.ini~=served'
+    'config.php.old.php=executed' 'config.ini.php=executed'
+    'config.php=-' 'global_config.php=-' 'listen-config.php=-' 'airavata-client-properties.ini=-'
+    'config.php.template=-' 'global_config.php.template=-' 'priority_config.php.template=-'
+    'config.php.base-overlay-candidate=-' 'index.php~=-' 'queue_setup_1.php~=-' 'jquery.init.js=-'
+    '#notes#=-' '.index.php.swp=-' '.#config.php=-'
+)
+names=()
+for c in "${cases[@]}"; do names+=("${c%=*}"); done
+r=$(php -r 'require "/repo/webroot_backups.php"; $o = [];
+    foreach (array_slice($argv, 1) as $n) { $k = webroot_backup_kind($n); $o[] = "$n=" . ($k === "" ? "-" : $k); }
+    echo implode(" ", $o);' "${names[@]}")
+[ "$r" = "${cases[*]}" ] \
+    && ok "webroot_backup_kind(): every backup name of config.php, global_config.php, listen-config.php and .ini is served; .php-ending copies run; live files, templates and other files are not backups" \
+    || { bad "webroot_backup_kind()"; echo "     got:    $r"; echo "     wanted: ${cases[*]}"; }
+
+# ------------------------------------------------------------------ the Apache rule reader (pure)
+
+deny() { php -r 'require "/repo/webroot_backups.php"; echo apache_denies_backup_names(stream_get_contents(STDIN), $argv[1]) ? "yes" : "no";' "$1"; }
+ours=$(php -r 'require "/repo/webroot_backups.php"; echo webroot_deny_backups_conf("/srv/www/htdocs/");')
+full='"(?i)(^#|#$|~$|\.(bak|orig|save|swp)$)"'
+check_deny() { # $1 wanted, $2 web root, $3 description; the conf text on stdin
+    local got; got=$(deny "$2")
+    [ "$got" = "$1" ] && ok "apache_denies_backup_names(): $3" || bad "apache_denies_backup_names(): $3 (got $got)"
+}
+echo "$ours" | check_deny yes $W "the conf step 7 installs refuses them under its web root"
+echo "$ours" | check_deny no /var/www/html "... and not under another"
+echo "$ours" | grep -q '<Directory "/srv/www/htdocs">' && ok "webroot_deny_backups_conf() drops a trailing slash from the web root" || bad "webroot_deny_backups_conf() web root"
+printf '<FilesMatch %s>\n  Require all denied\n</FilesMatch>\n' "$full" | check_deny yes $W "a rule outside any <Directory>"
+printf '<FilesMatch "(^#|#$|~$)">\n  Require all denied\n</FilesMatch>\n' | check_deny no $W "a rule for ~ and # only leaves .bak and the rest served"
+printf '<FilesMatch %s>\n  Require all granted\n</FilesMatch>\n' "$full" | check_deny no $W "Require all granted"
+printf '#<FilesMatch %s>\n#  Require all denied\n#</FilesMatch>\n' "$full" | check_deny no $W "a commented-out rule"
+printf '<Directory "/srv/www/htdocs/uslims3">\n<FilesMatch %s>\nRequire all denied\n</FilesMatch>\n</Directory>\n' "$full" | check_deny no $W "a rule for a directory below the web root only"
+printf '<Directory />\n<FilesMatch %s>\nRequire all denied\n</FilesMatch>\n</Directory>\n' "$full" | check_deny yes $W "a rule for /"
+printf '<DirectoryMatch "^/srv/www">\n<FilesMatch %s>\nRequire all denied\n</FilesMatch>\n</DirectoryMatch>\n' "$full" | check_deny yes $W "a rule in a <DirectoryMatch> that matches the web root"
+printf '<VirtualHost *:443>\n<Directory "/srv/www/htdocs">\n<Files ~ %s>\nOrder allow,deny\nDeny from all\n</Files>\n</Directory>\n</VirtualHost>\n' "$full" | check_deny yes $W "<Files ~> with 2.2's Deny from all, in a <VirtualHost>"
+printf '<FilesMatch \\\n  %s>\n  Require all denied\n</FilesMatch>\n' "$full" | check_deny yes $W "a <FilesMatch> line continued with a backslash"
+printf '<FilesMatch ".*">\n  Require all denied\n</FilesMatch>\n' | check_deny no $W "a rule that refuses every file is not the backup rule"
+
+# ------------------------------------------------------------------ the tool
+
+# A copy of a config file, holding the stand-in password, with an owner, a mode and a time.
+mk() { # path [owner [mode]]
+    mkdir -p "$(dirname "$1")"
+    printf '<?php\n$dbpasswd = "%s";\n' "$SECRET" > "$1"
+    chown "${2:-root:root}" "$1"; chmod "${3:-644}" "$1"; touch -d '2026-12-01 10:00:00' "$1"
+}
+moves=(
+    uslims3/uslims3_A/config.php~ 'uslims3/uslims3_A/#config.php#' uslims3/uslims3_A/.config.php.swp
+    uslims3/uslims3_A/config.php.bak uslims3/uslims3_A/config.php.orig uslims3/uslims3_A/config.php.save
+    uslims3/uslims3_A/config.php.20250102 uslims3/uslims3_A/config.php.1 'uslims3/uslims3_A/config.php.~1~'
+    uslims3/uslims3_A/uslims3_A.config.php.legacy-20250102101010 'uslims3/uslims3_A/config.php old copy'
+    uslims3/config.php~ common/global_config.php~ common/global_config.php.template~
+    common/class/ultrascan-airavata-bridge/airavata-client-properties.ini~
+    common/class/ultrascan-airavata-bridge/airavata-client-properties.ini.bak
+    uslims3/uslims3_A/data/deep/listen-config.php.save
+)
+stays=(
+    uslims3/config.php uslims3/uslims3_A/config.php uslims3/uslims3_B/config.php common/global_config.php
+    common/global_config.php.template uslims3/uslims3_A/config.php.template
+    common/class/ultrascan-airavata-bridge/airavata-client-properties.ini uslims3/uslims3_A/config.php.old.php
+    uslims3/uslims3_A/queue_setup_1.php~ uslims3/uslims3_A/.git/config.php~ uslims3/uslims3_A/config.php.d/x
+    uslims3/uslims3_A/js/jquery.init.js
+)
+rm -rf $W; mkdir -p $W
+for f in "${moves[@]}" "${stays[@]}"; do mk "$W/$f"; done
+chown apache:apache "$W/uslims3/uslims3_A/config.php~"; chmod 640 "$W/uslims3/uslims3_A/config.php~"
+chown us3:apache "$W/common/global_config.php~"; chmod 600 "$W/common/global_config.php~"
+ln -s ../uslims3_A/config.php "$W/uslims3/uslims3_B/link.config.php.bak"; moves+=(uslims3/uslims3_B/link.config.php.bak)
+ln -s user@host.1234 "$W/uslims3/uslims3_A/.#config.php"; stays+=('uslims3/uslims3_A/.#config.php')
+mkdir -p orig && (cd $W && cp -a --parents "${moves[@]}" "$fixture/orig/")
+snap $W > snap.before
+state "${stays[@]}" > stays.before
+
+# No option, two modes, a bad option
+php $tool > output 2>&1; rc=$?
+[ $rc = 1 ] && has "usage: $tool" "no option: the help, exit 1" || bad "no option exited $rc"
+php $tool --check --apply > output 2>&1 && bad "--check --apply accepted" || has "cannot be combined" "--check with --apply is refused"
+php $tool --apply --www /nonexistent > output 2>&1 && bad "a missing web root accepted" || has "no web root at /nonexistent" "a missing web root is refused"
+
+# --check
+php $tool --check --www $W > output 2>&1; rc=$?
+[ $rc = 1 ] && ok "--check exits 1 while copies are there" || bad "--check exited $rc"
+missing=0; for f in "${moves[@]}"; do grep -qxF "  $W/$f" output || { missing=1; echo "     not listed: $f"; }; done
+[ $missing = 0 ] && ok "--check lists every backup name: ~, #...#, .swp, .bak, .orig, .save, a date, a number, emacs' .~1~, .legacy-<time>, in a docroot, in common/, an .ini, deep in a data directory, a link" || bad "--check missed copies"
+extra=0; for f in "${stays[@]}"; do grep -qxF "  $W/$f" output && { extra=1; echo "     listed: $f"; }; done
+[ $extra = 0 ] && ok "... and none of the live files, the templates, a .php-ending copy, another file's ~ copy, .git, a directory, an emacs lock link" || bad "--check listed files it must leave"
+[ "$(grep -c "^  $W/" output)" = "${#moves[@]}" ] && ok "... each once (${#moves[@]})" || bad "--check listed $(grep -c "^  $W/" output) lines, wanted ${#moves[@]}"
+hasnt "$SECRET" "--check prints no password"
+snap $W > snap.after; cmp -s snap.before snap.after && ok "--check changes nothing" || bad "--check changed the web root"
+[ -z "$(ls $ETC)" ] && ok "... and makes no backup directory" || bad "--check made something in $ETC"
+
+# --apply, refused without root
+runuser -u us3 -- php $tool --apply --www $W > output 2>&1 && bad "--apply as us3 accepted" || has "you must be root" "--apply needs root"
+snap $W > snap.after; cmp -s snap.before snap.after && ok "... and changes nothing" || bad "--apply as us3 changed the web root"
+
+# --apply
+php $tool --apply --www $W > output 2>&1; rc=$?
+[ $rc = 0 ] && ok "--apply exits 0 once every copy is moved" || { bad "--apply exited $rc"; sed 's/^/     got: /' output; }
+hasnt "$SECRET" "--apply prints no password"
+dirs=( $ETC/webroot-backups-* ); dest=${dirs[0]}
+[ ${#dirs[@]} = 1 ] && [ -d "$dest" ] && ok "one new directory: $(basename "$dest")" || bad "backup directories: ${dirs[*]}"
+[ "$(stat -c '%a %U:%G' "$dest")" = "700 root:root" ] && ok "... mode 700, root's" || bad "backup directory is $(stat -c '%a %U:%G' "$dest")"
+[ -z "$(find "$dest" -mindepth 1 -type d ! -perm 700)" ] && ok "... every directory in it 700" || bad "directories not 700: $(find "$dest" -mindepth 1 -type d ! -perm 700)"
+gone=0; same=0
+for f in "${moves[@]}"; do
+    { [ -e "$W/$f" ] || [ -L "$W/$f" ]; } && { gone=1; echo "     still there: $f"; }
+    a=$(stat -c '%F %U:%G %a %Y' "orig/$f"); b=$(stat -c '%F %U:%G %a %Y' "$dest/$f" 2>/dev/null)
+    if [ -L "orig/$f" ]; then
+        [ "$(readlink "orig/$f")" = "$(readlink "$dest/$f" 2>/dev/null)" ] && [ "${a% *}" = "${b% *}" ] || { same=1; echo "     link: $f: $a / $b"; }
+    else
+        [ "$a" = "$b" ] && cmp -s "orig/$f" "$dest/$f" || { same=1; echo "     differs: $f: $a / $b"; }
+    fi
+    grep -qF "moved: $W/$f" output || { same=1; echo "     not reported: $f"; }
+done
+[ $gone = 0 ] && ok "every copy left the web root" || bad "copies left in the web root"
+[ $same = 0 ] && ok "... each at its path under the new directory, with its contents, owner, group, mode and time, a link as the link" || bad "moved copies differ"
+state "${stays[@]}" > stays.after
+cmp -s stays.before stays.after && [ "$(wc -l < stays.after)" = "${#stays[@]}" ] && ok "the live config.php files, global_config.php, the .ini, the templates and the other files are untouched" || { bad "files that stay changed"; diff stays.before stays.after; }
+[ "$(stat -c %a "$dest/moved.txt")" = 600 ] && ok "moved.txt is 600" || bad "moved.txt is $(stat -c %a "$dest/moved.txt")"
+listed=0; for f in "${moves[@]}"; do grep -qF "$W/$f$TAB" "$dest/moved.txt" || { listed=1; echo "     not in moved.txt: $f"; }; done
+[ $listed = 0 ] && grep -qF "$W/uslims3/uslims3_A/config.php~${TAB}0640${TAB}apache:apache$TAB" "$dest/moved.txt" && ok "... listing each with its mode and owner" || bad "moved.txt"
+! grep -qF "$SECRET" "$dest/moved.txt" && ok "... and no password" || bad "moved.txt holds the password"
+has "none is left under $W" "--apply scans again and finds none left"
+has "To put one back: mv $dest/<path> $W/<path>" "... and says how to put one back"
+
+php $tool --apply --www $W > output 2>&1; rc=$?
+[ $rc = 0 ] && has "  none" "a second --apply finds none and exits 0" || bad "second --apply exited $rc"
+dirs=( $ETC/webroot-backups-* ); [ ${#dirs[@]} = 1 ] && ok "... and makes no second directory" || bad "second --apply made ${dirs[*]}"
+php $tool --check --www $W > output 2>&1 && ok "--check exits 0 on a clean web root" || bad "--check on a clean web root exited non-zero"
+
+# Another file system: rename() copies, then removes the original
+W2=/dev/shm/htdocs-1448   # the container's own /dev/shm, a tmpfs of its own
+mk "$W2/uslims3/config.php.bak" apache:apache 640; mk "$W2/uslims3/config.php"
+cp -a "$W2/uslims3/config.php.bak" orig/x-fs.bak
+if [ "$(stat -c %d $W2)" != "$(stat -c %d $ETC)" ]; then
+    php $tool --apply --www $W2 > output 2>&1; rc=$?
+    d=$(ls -d $ETC/webroot-backups-* | grep -v "^$dest\$")
+    [ $rc = 0 ] && [ ! -e "$W2/uslims3/config.php.bak" ] && [ -f "$W2/uslims3/config.php" ] \
+        && [ "$(stat -c '%U:%G %a %Y' orig/x-fs.bak)" = "$(stat -c '%U:%G %a %Y' "$d/uslims3/config.php.bak")" ] \
+        && cmp -s orig/x-fs.bak "$d/uslims3/config.php.bak" \
+        && ok "a copy on another file system moves with its contents, owner, mode and time" \
+        || { bad "move across file systems (exit $rc)"; sed 's/^/     got: /' output; ls -l "$d/uslims3" 2>&1; }
+    rm -rf "$d"
+else
+    echo "skip a move across file systems: /dev/shm is on the same device here"
+fi
+rm -rf "$W2"
+
+# A directory the account cannot read: the scan says so and does not call the web root clean
+mkdir -p $W/private && mk $W/private/config.php~ && chmod 700 $W/private
+runuser -u us3 -- php $tool --check --www $W > output 2>&1; rc=$?
+[ $rc = 1 ] && has "could not scan" "an unreadable directory is reported, exit 1" || { bad "unreadable directory: exit $rc"; sed 's/^/     got: /' output; }
+hasnt "  none" "... and the web root is not called clean"
+rm -rf $W/private
+
+# ------------------------------------------------------------------ uslims_upgrade.php step 7
+
+mkdir -p backups bin
+cp "$repo"/{utility,migrations,webroot_backups}.php .
+cp -r "$repo/util" .
+awk '
+    /^step\( "7\. Apache/ { print "fixture_step:" }
+    /^## -+ 8\. verify/ { print "echo \"STEP 7 FINISHED pending=$pending changes=$changes failures=$failures\\n\"; return;" }
+    { print }
+    /^require_once __DIR__ .*migrations.php/ { print "require __DIR__ . \"/setup.php\"; goto fixture_step;" }
+' "$repo/uslims_upgrade.php" > step7.php
+cat > setup.php <<'PHP'
+<?php
+require_once __DIR__ . '/webroot_backups.php';
+$wwwpath = '/srv/www/htdocs';
+$util_backup_dir = __DIR__ . '/backups';
+$apply = in_array('--apply', $argv, true);
+$skip_deny_backups = in_array('--skip-deny-backups', $argv, true);
+$assume_yes = true;
+$quiet = false;
+$failures = $pending = $needs_input = $changes = $declined = 0;
+PHP
+# apachectl, failing configtest while lims-deny-backups.conf is there when $fixture/reject exists
+cat > bin/apachectl <<SH
+#!/bin/sh
+[ "\$1" = configtest ] && [ -f $fixture/reject ] && [ -f /etc/httpd/conf.d/lims-deny-backups.conf ] && { echo "Syntax error on line 5 (test)" >&2; exit 1; }
+exec /usr/sbin/apachectl "\$@"
+SH
+chmod +x bin/apachectl
+export PATH="$fixture/bin:$PATH"
+CONF=/etc/httpd/conf.d/lims-deny-backups.conf
+run() {
+    rm -rf backups; mkdir backups
+    php step7.php "$@" > output 2>&1
+    grep -q 'STEP 7 FINISHED' output && ! grep -Eq 'PHP (Warning|Fatal|Notice|Deprecated)' output || { echo "     step 7 did not finish:"; sed 's/^/     /' output; }
+}
+# Serve the web root, so what Apache sends can be fetched
+cat > /etc/httpd/conf.d/zz-test-docroot.conf <<CONFEOF
+ServerName localhost
+DocumentRoot "$W"
+<Directory "$W">
+  Require all granted
+</Directory>
+CONFEOF
+httpd -k start
+code() { curl -s -o body -w '%{http_code}' "http://127.0.0.1/$1"; }
+fetched() { # $1 wanted code, $2 url path, $3 description
+    local c; c=$(code "$2"); [ "$c" = "$1" ] && ok "$3" || bad "$3 (got $c)"
+}
+rm -rf $W; mk $W/uslims3/config.php; mk $W/uslims3/uslims3_A/config.php
+mk $W/uslims3/uslims3_A/config.php~ apache:apache 640; mk "$W/uslims3/uslims3_A/#config.php#"; mk $W/uslims3/uslims3_A/.config.php.swp
+mk $W/common/global_config.php.bak; mk $W/common/global_config.php.orig; mk $W/common/x.save; mk $W/uslims3/uslims3_A/config.php.20250102
+echo hello > $W/ok.txt; echo '<html></html>' > $W/index.html
+sleep 1
+fetched 200 uslims3/uslims3_A/config.php~ "before step 7, Apache serves config.php~"
+grep -qF "$SECRET" body && ok "... as text, password and all" || bad "config.php~ body"
+
+run --check
+has "[todo ] install $CONF so that Apache refuses every name under $W that ends in ~, .bak, .orig, .save or .swp, or starts or ends with #" "--check lists the conf as a change"
+has "[FAIL ] a backup of a credential file in the web root, which Apache sends as plain text: $W/uslims3/uslims3_A/config.php~" "... and FAILs each backup of a credential file"
+has "[FAIL ] a backup of a credential file in the web root, which Apache sends as plain text: $W/common/global_config.php.bak" "... in common/ too"
+has "[note ] move them out of the web root, into a directory only root can read, keeping their paths: php $fixture/uslims_webroot_backups.php --apply --www '$W'" "... naming the tool that moves them"
+[ "$(grep -c 'a backup of a credential file in the web root' output)" = 6 ] && ok "... six of them" || bad "FAIL count $(grep -c 'a backup of a credential file in the web root' output)"
+has "failures=6" "... counted as failures"
+hasnt "$SECRET" "... printing no password"
+[ ! -e $CONF ] && ok "--check writes no conf" || bad "--check wrote $CONF"
+
+run --apply
+has "[ok   ] $CONF installed; httpd is not running, so it takes effect when it starts" "--apply installs it (systemd does not run httpd here)"
+php -r 'require "/repo/webroot_backups.php"; echo webroot_deny_backups_conf("/srv/www/htdocs");' > want.conf
+cmp -s want.conf $CONF && ok "... as webroot_deny_backups_conf() writes it" || { bad "conf contents"; diff want.conf $CONF; }
+[ "$(stat -c %a $CONF)" = 644 ] && ok "... mode 644" || bad "conf mode $(stat -c %a $CONF)"
+! grep -qs lims-deny-backups backups/created.txt && ok "... and not in created.txt: a backout leaves it" || bad "created.txt lists it"
+httpd -t > t.out 2>&1 && grep -q 'Syntax OK' t.out && ok "httpd -t: Syntax OK" || { bad "httpd -t"; cat t.out; }
+has "failures=6" "the backups are still FAILs: step 7 does not move them"
+httpd -k graceful; sleep 2
+fetched 403 uslims3/uslims3_A/config.php~ "then Apache refuses config.php~"
+fetched 403 uslims3/uslims3_A/%23config.php%23 "... #config.php#"
+fetched 403 uslims3/uslims3_A/.config.php.swp "... .config.php.swp"
+fetched 403 common/global_config.php.bak "... global_config.php.bak"
+fetched 403 common/global_config.php.orig "... .orig"
+fetched 403 common/x.save "... .save"
+fetched 200 uslims3/uslims3_A/config.php.20250102 "... but not a dated copy, which only the scan finds"
+fetched 200 ok.txt "... and still serves ordinary files"
+fetched 200 index.html "... and the index"
+
+run --apply
+has "[ok   ] Apache already refuses backup file names under $W ($CONF)" "a rerun finds it"
+has "changes=0" "... and changes nothing"
+
+printf '<FilesMatch "(^#|#$|~$)">\n  Require all denied\n</FilesMatch>\n' > $CONF; cp $CONF minimal.conf
+run --apply
+has "[todo ] rewrite $CONF, which leaves some backup names served, so that Apache refuses" "a conf by that name that misses .bak and the rest is rewritten"
+cmp -s want.conf $CONF && cmp -s minimal.conf backups/lims-deny-backups.conf && ok "... backing the old one up first" || bad "rewrite"
+
+rm -f $CONF
+printf '<FilesMatch %s>\n  Require all denied\n</FilesMatch>\n' "$full" > /etc/httpd/conf.d/zz-site.conf
+run --apply
+has "[ok   ] Apache already refuses backup file names under $W (/etc/httpd/conf.d/zz-site.conf)" "another file Apache loads with the rule is enough"
+[ ! -e $CONF ] && ok "... and none is installed" || bad "installed $CONF next to zz-site.conf"
+rm -f /etc/httpd/conf.d/zz-site.conf
+
+run --apply --skip-deny-backups
+has "[note ] --skip-deny-backups: $CONF not installed" "--skip-deny-backups leaves it out, with a note"
+[ ! -e $CONF ] && has "changes=0" "... and installs nothing" || bad "--skip-deny-backups installed it"
+
+touch reject
+run --apply
+has "[FAIL ] Apache rejected lims-deny-backups.conf, so it was removed: Syntax error on line 5 (test)" "a conf Apache rejects is taken out, with Apache's reason"
+[ ! -e $CONF ] && ok "... and is gone" || bad "rejected conf still there"
+cp minimal.conf $CONF
+run --apply
+has "[FAIL ] Apache rejected lims-deny-backups.conf, so it was put back as it was" "a rewrite Apache rejects puts the old one back"
+cmp -s minimal.conf $CONF && ok "... byte for byte" || bad "the old conf was not put back"
+rm -f reject $CONF
+
+echo 'BogusDirective here' > /etc/httpd/conf.d/zz-broken.conf
+run --apply
+has "[note ] lims-deny-backups.conf not checked: Apache's configuration does not load (see above)" "a broken Apache configuration: a note here, beside the FAILs above"
+[ ! -e $CONF ] && ok "... and nothing installed" || bad "installed into a broken configuration"
+rm -f /etc/httpd/conf.d/zz-broken.conf
+
+php "$tool" --apply --www $W > /dev/null 2>&1
+run --check
+has "[ok   ] no backup of a credential file in $W" "once the tool has moved them, step 7 finds none"
+hasnt "[FAIL" "... and fails nothing"
+
+# ------------------------------------------------------------------ uslims_upgrade.php step 10
+
+mkdir -p inst/tools
+awk '
+    /^step\( "10\. Installation/ { print "fixture_step:" }
+    /^echoline\( \047=\047 \);$/ && !done { print "echo \"STEP 10 FINISHED failures=$failures\\n\"; return;"; done = 1 }
+    { print }
+    /^require_once __DIR__ .*migrations.php/ { print "require __DIR__ . \"/setup10.php\"; goto fixture_step;" }
+' "$repo/uslims_upgrade.php" > step10.php
+cat > setup10.php <<'PHP'
+<?php
+require_once __DIR__ . '/webroot_backups.php';
+$wwwpath = '/srv/www/htdocs';
+$inventory = [ 'dirs' => [ __DIR__ . '/inst' ] ];
+$webroot_backups = [ '/srv/www/htdocs/uslims3/uslims3_A/config.php~' ];
+$apply = false; $quiet = false;
+$failures = $pending = $needs_input = $changes = $declined = 0;
+PHP
+# A stand-in for dbinst's checker: its FAIL lines in its own format
+checker() { # lines: name|detail
+    { echo '<?php'; for l in "$@"; do printf 'printf("  [%%-4s] %%-46s %%s\\n", "FAIL", %s, %s);\n' \
+        "$(php -r 'echo var_export(explode("|", $argv[1])[0], true);' "$l")" "$(php -r 'echo var_export(explode("|", $argv[1])[1], true);' "$l")"; done; } > inst/tools/check_installation.php
+}
+checker "no credential backups in the web root|$W/uslims3/uslims3_A/config.php~" \
+        "no credential backups in the web root|/elsewhere/uslims3_Z/config.php.bak" \
+        "base org_name is configured|still the shipped placeholder: CHANGE-ME"
+php step10.php > output 2>&1
+has "[note ] installation check: base org_name is configured: still the shipped placeholder: CHANGE-ME" "step 10: the checker's other failures stay notes"
+has "[FAIL ] installation check: no credential backups in the web root: /elsewhere/uslims3_Z/config.php.bak" "... a backup step 7 did not list is a FAIL"
+hasnt "installation check: no credential backups in the web root: $W/uslims3/uslims3_A/config.php~" "... and one step 7 listed is not reported twice"
+has "STEP 10 FINISHED failures=1" "... one failure"
+checker "no credential backups in the web root|$W/uslims3/uslims3_A/config.php~"
+php step10.php > output 2>&1
+has "[ok   ] dbinst's installation check reports no failure but the 1 backup(s) step 7 listed" "... only listed ones: ok, saying so"
+has "STEP 10 FINISHED failures=0" "... no failure"
+r=$(php -r 'require "/repo/webroot_backups.php"; var_export([installation_check_backup_path("no credential backups in the web root: /a b/config.php~"), installation_check_backup_path("web root located: /srv")]);' | tr -d ' \n')
+[ "$r" = "array(0=>'/ab/config.php~',1=>NULL,)" ] && ok "installation_check_backup_path() takes the path from that failure only" || bad "installation_check_backup_path(): $r"
+
+[ $fail = 0 ] && echo "webroot_backups_test: all passed" || echo "webroot_backups_test: FAILURES"
+exit $fail
