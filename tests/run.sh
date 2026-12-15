@@ -3,7 +3,8 @@
 # (instance_grants.php), uslims_upgrade.php's --apply log, uslims_permissions.php --gfac-grants,
 # uslims_git_info.php's checkout ownership, uslims_clusters.php (reports and edits),
 # uslims_upgrade.php's dispatch heartbeat cron line and its --cron-off and --cron-on,
-# uslims_jobs.php's run directory, and the character set conversion (charset.php, uslims_charset.php),
+# uslims_jobs.php's run directory, the instance inventory (utility.php's lims_instance_inventory() and the
+# tools that use it), and the character set conversion (charset.php, uslims_charset.php),
 # in throwaway containers:
 #   el8:  OL8,  MariaDB 10.3,  PHP 7.4
 #   el10: OL10, MariaDB 10.11, PHP 8.3
@@ -46,6 +47,7 @@ for p in "$@"; do
     $ENGINE run --rm --security-opt label=disable --user root -v "$PWD":/repo:ro $img bash /repo/tests/upgrade_cron_modes_test.sh || rc=1
     $ENGINE run --rm --security-opt label=disable -v "$PWD":/repo:ro $img bash /repo/tests/job_dir_test.sh || rc=1
     $ENGINE run --rm --security-opt label=disable --user root -v "$PWD":/repo:ro $img bash /repo/tests/jobs_getrun_test.sh || rc=1
+    $ENGINE run --rm --security-opt label=disable --user root -v "$PWD":/repo:ro $img bash /repo/tests/inventory_test.sh || rc=1
 done
 [ $rc = 0 ] && echo "all passed" || echo "FAILURES"
 exit $rc

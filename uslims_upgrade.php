@@ -2305,9 +2305,6 @@ function upgrade_stack_checkouts( $gridctl_dir, $dbutils_dir, $wwwpath, $us3_hom
     return $stack;
 }
 $inventory = lims_instance_inventory( $wwwpath, $us3_home, __DIR__ . '/db_config.php' );
-foreach ( $inventory[ 'notes' ] as $note ) {
-    report( 'note', $note );
-}
 foreach ( $inventory[ 'errors' ] as $error ) {
     report( 'FAIL', $error );
 }

@@ -176,3 +176,14 @@ Runs as root in the same images, and runs `uslims_jobs.php` as us3 against a thr
 - with an account that can read the request but not its result, `--getrundir` and `--copyrun` exit non-zero, saying the job's script could not be read: they name no directory and fetch nothing;
 - two LIMS hosts each copying their own request 42 of `uslims3_Demo` into one shared work area get `<workdir>/test/<host>/uslims3_Demo/42` each, holding their own job's files;
 - `--copyrun` exits non-zero while `$host_name` is still the template's placeholder.
+
+## inventory_test.sh (ultrascan-tickets#1443)
+
+Runs as root in the same images, against a throwaway MariaDB. The instance inventory (`utility.php`'s `lims_instance_inventory()`) takes the tenants from the database list alone: each `uslims3_*` database is served from `uslims3/<dbname>`. The host has two tenants, one with a plain `config.php` and one whose `config.php` loads the shared base and its overlay, webinfo's and newinst's own configs, and leftover directories no database points to: a retired instance's checkout, a `.bak` copy of the overlay instance's docroot, a copy of the plain one's, a config that can't be read, a `VERSION`-only and a loader-only remnant, and a config naming a server that doesn't answer. The tests check that:
+
+- the tenants are exactly the databases, each at `uslims3/<dbname>`, with no error and no note; the overlay instance resolves through its base to its overlay, and webinfo's and newinst's newus3 configs are still the host configs;
+- none of the leftovers is named by the inventory, `uslims_upgrade.php --check` (which reaches step 0 with both tenants), `migrate_people_audit_utc.php`, `uslims_git_info.php` (which lists both tenants' checkouts and newinst's), `uslims_domain_info.php`, `uslims_clusters.php --list` or dbmigrate's `stage2_export_databases.php`;
+- a tenant database with no `uslims3/<dbname>`, a config naming another database, an overlay docroot whose `config.php` loads another instance's overlay, and a config naming another server each stop `uslims_upgrade.php --check` before step 0, naming the database and the path, and the refusal names no leftover;
+- no tool scans `uslims3/` for instances, and each tool the ticket names calls `lims_instance_inventory()`.
+
+`stage2_export_databases.php` reads its metadata with SimpleXML, so the images install `php-xml`.
