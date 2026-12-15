@@ -92,14 +92,16 @@ function progress_line_end() {
 }
 
 ## For ob_start() while a progress line may be open on a terminal (dbupgrade's stages): the script's
-## own output takes the open line's place, and the display's next update draws it again below.
+## own output takes the open line's place, and the display's next update draws it again below. The
+## blanks over the line fit the terminal's width now, as progress_show()'s do, so a terminal that has
+## narrowed since the line was drawn doesn't wrap them.
 function progress_ob_wipe( $text ) {
     $open = progress_open_line();
     if ( !$open || $text === '' ) {
         return $text;
     }
     $GLOBALS[ 'progress_open_line' ] = null;
-    return "\r" . str_repeat( ' ', $open[ 1 ] ) . "\r" . $text;
+    return "\r" . str_repeat( ' ', max( 0, min( $open[ 1 ], progress_tty_width() - 1 ) ) ) . "\r" . $text;
 }
 
 ## The line left open on a terminal, [ stream, its width ], or null.

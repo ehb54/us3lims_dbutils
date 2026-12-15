@@ -94,18 +94,29 @@ install() { # $1 source tree, $2 destination
     chmod 600 "$2/db_config.php" "$2/my.cnf" "$2/dbupgrade/my.cnf"
 }
 
-# runs stage $1 of the dbutils at $2 to $3 (a log), or on a terminal when $4 is "tty"; its exit status in $3.rc
+# Each stage runs under PHP's default memory_limit, 128M, and writes its peak memory (PHP's own, as
+# memory_get_peak_usage( true ) gives it) to $3.peak.
+cat > "$work/peak.php" <<'PHP'
+<?php
+register_shutdown_function( function () {
+    file_put_contents( getenv( 'PEAK_FILE' ), memory_get_peak_usage( true ) );
+} );
+PHP
+PHP_OPTS="-d memory_limit=128M -d auto_prepend_file=$work/peak.php"
+# runs stage $1 of the dbutils at $2 to $3 (a log), or on a terminal when $4 is "tty"; its exit status in $3.rc;
+# STAGE_OPTS: the stage's options
 stage() {
     local cmd=stage1_export_dbinsts.php answers=''
     [ "$1" = 2 ] && { cmd=stage2_import_dbinsts.php; answers='y\ny\ny\ny\n'; }
     sleep 1   # the work directories are named to the second
     if [ "${4:-}" = tty ]; then
-        ( cd "$2/dbupgrade" && printf "$answers" | COLUMNS=100 script -qec "php $cmd testhost" /dev/null ) > "$3" 2>&1
+        ( cd "$2/dbupgrade" && printf "$answers" | PEAK_FILE="$3.peak" COLUMNS=100 script -qec "php $PHP_OPTS $cmd ${STAGE_OPTS:-} testhost" /dev/null ) > "$3" 2>&1
     else
-        ( cd "$2/dbupgrade" && printf "$answers" | php $cmd testhost ) > "$3" 2>&1
+        ( cd "$2/dbupgrade" && printf "$answers" | PEAK_FILE="$3.peak" php $PHP_OPTS $cmd ${STAGE_OPTS:-} testhost ) > "$3" 2>&1
     fi
     echo $? > "$3.rc"
 }
+mib() { awk -v b="$(cat "$1" 2>/dev/null || echo 0)" 'BEGIN { printf "%.1f", b / 1048576 }'; }
 
 PROGRESS='^  (character set check|record counts|export|fingerprints|compress|package|extract|reading the dumps|import|content check)( [0-9]+/[0-9]+ [^ ]+)? +[0-9.]+%  '
 # the output as it reads on a terminal, without the progress lines and with the work directories' times
@@ -194,6 +205,14 @@ if git -c safe.directory='*' -C /repo rev-parse -q --verify "$BASE_REF^{commit}"
             && ok "stage$s's output without its progress lines is the base's, line for line" \
             || { bad "stage$s's output differs from the base's:"; short 40 < "$work/out$s.diff"; }
     done
+    # the progress doesn't need more memory: each stage's peak is the base's, give or take 2 MiB (PHP
+    # takes memory in 2 MiB pieces)
+    for s in 1 2; do
+        b=$(cat "$work/b$s.log.peak" 2>/dev/null || echo 0); n=$(cat "$work/s$s.log.peak" 2>/dev/null || echo 0)
+        [ "$b" -gt 0 ] && [ "$n" -gt 0 ] && [ "$n" -le $(( b + 2097152 )) ] \
+            && ok "stage$s's peak memory is the base's or within 2 MiB of it: $(mib "$work/s$s.log.peak") MiB, the base's $(mib "$work/b$s.log.peak") MiB" \
+            || bad "stage$s's peak memory: $(mib "$work/s$s.log.peak") MiB, the base's $(mib "$work/b$s.log.peak") MiB"
+    done
     package "$A" "$work/base-package"
     cmp -s "$work/base-package.list" "$work/branch-package.list" && ok "the package lists the base's files, in its order" \
         || { bad "the package's files differ from the base's:"; diff "$work/base-package.list" "$work/branch-package.list"; }
@@ -254,5 +273,18 @@ for s in 1 2; do
 done
 has "$work/s2.tty" "uslims3_gamma: every table's content matches the export" "terminal: the imported content matches the export's fingerprints"
 
+# 4. stage2 with --skip-db (#1446) on the same package: the place (i/n) and the totals count only the
+#    dbinstances it processes.
+STAGE_OPTS="--skip-db uslims3_beta" stage 2 "$T" "$work/skip.log"
+[ "$(cat "$work/skip.log.rc")" = 0 ] && ok "--skip-db: stage2 exits 0" || { bad "--skip-db: stage2 exited $(cat "$work/skip.log.rc")"; tail -30 "$work/skip.log"; }
+done_line "$work/skip.log" "import 1/2 uslims3_alpha" "[0-9.]+/[0-9.]+ [kMGT]?B  [0-9.]+ [MG]B/s" "--skip-db: the first instance imported is 1 of 2"
+done_line "$work/skip.log" "import 2/2 uslims3_gamma" "[0-9.]+/[0-9.]+ [kMGT]?B  [0-9.]+ [MG]B/s" "--skip-db: the second is 2 of 2"
+done_line "$work/skip.log" "reading the dumps" "[0-9.]+/[0-9.]+ [kMGT]?B  [0-9.]+ [MG]B/s  2 databases" "--skip-db: the dumps read are the 2 processed"
+done_line "$work/skip.log" "record counts" "[0-9.]+[kM]? rows/s  2 databases" "--skip-db: the record counts are of the 2 processed"
+grep -qaE "^  [a-z ]+ [0-9]/[0-9] uslims3_beta " "$work/skip.log" && bad "--skip-db: a progress line names the skipped dbinstance" \
+    || ok "--skip-db: no progress line names the skipped dbinstance"
+has "$work/skip.log" "^uslims3_beta: skipped, left as it was$" "--skip-db: the skipped dbinstance is left as it was"
+
+for s in s1.log s2.log s1.tty s2.tty; do echo "peak memory, $s: $(mib "$work/$s.peak") MiB"; done
 [ $fail = 0 ] && echo "dbupgrade progress: all passed" || echo "dbupgrade progress: FAILURES"
 exit $fail

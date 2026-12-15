@@ -291,8 +291,9 @@ check( "log: the reading's last line is at 100% of the dumps' bytes, for both da
 ## 6. On a terminal: the script's own lines, and an error, each start a line of their own.
 file_put_contents( "$work/tty.php", '<?php
 require "/repo/utility.php"; require "/repo/progress_db.php";
-$p = progress_db_new( "step", 100, "bytes" );
+$p = progress_db_new( getenv( "LABEL" ) ?: "step", 100, "bytes" );
 progress_update( $p, 10, 0 );
+if ( getenv( "NARROW" ) ) { putenv( "COLUMNS=" . getenv( "NARROW" ) ); }
 echo "a line of the script\n";
 progress_update( $p, 50, 0, microtime( true ) + 2 );
 if ( getenv( "FAIL" ) ) { error_exit( "the error" ); }
@@ -311,6 +312,14 @@ $shown = array_map( function ( $l ) { $l = rtrim( $l, "\r" ); $i = strrpos( $l, 
 check( "terminal: an error's message starts on a line of its own, after the progress line",
        count( $shown ) === 4 && preg_match( '/^  step  50\.0%  ETA /', $shown[ 1 ] ) === 1 && $shown[ 2 ] === "the error" && $shown[ 3 ] === "Terminating due to errors.",
        json_encode( $out2 ) );
+## the terminal narrows from 80 to 40 columns while the line is open (as in ultrascan-tickets#1442's review,
+## 81-2): the blanks that take its place, before the script's line, fit the 40
+$label = str_repeat( "x", 50 );
+exec( "cd $work && LABEL=$label NARROW=40 COLUMNS=80 script -qec 'php tty.php' /dev/null", $out4 );
+$first = $out4[ 0 ] ?? '';
+$blanks = preg_match( '/^\r  x{50} .*\r( *)\ra line of the script\r?$/', $first, $m ) ? strlen( $m[ 1 ] ) : -1;
+check( "terminal: narrowed from 80 to 40 columns, the line drawn before was wider than 39, the blanks over it aren't",
+       $blanks >= 0 && $blanks <= 39 && strlen( explode( "\r", $first )[ 1 ] ?? '' ) > 39, "blanks: $blanks; " . json_encode( $out4 ) );
 exec( "cd $work && php tty.php 2>&1", $out3 );
 check( "not a terminal: no output buffering, the lines as the script writes them",
        $out3[ 0 ] === "a line of the script" && preg_match( '/^  step 100\.0%  done in /', $out3[ 1 ] ) === 1 && $out3[ 2 ] === "after", json_encode( $out3 ) );
