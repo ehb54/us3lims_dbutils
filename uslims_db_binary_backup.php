@@ -12,6 +12,10 @@ by default every file is verified by sha256 content hash (paranoid): this reads
 the entire datadir and the backup. pass --no-checksum to verify by name+size
 only (much faster, no content read).
 
+while it copies and while it hashes, it shows the percent done, the rate and
+an ETA: on a terminal one line, updated every second; otherwise (a log or a
+pipe) a line every 60 seconds.
+
 __EOD;
 
 # parse flags (may appear anywhere) and the optional positional config file
@@ -52,6 +56,7 @@ and edit with appropriate values
 }
             
 require "utility.php";
+require "progress.php";
 file_perms_must_be( $use_config_file );
 require $use_config_file;
 
@@ -123,8 +128,14 @@ echo "OK: db appears to be stopped as I can not connect\n";
 # deep copy of datadir to newfile-/
 echoline( "=" );
 echo "making copy of database datadir $datadir\n";
+# the same cp -rp as ever; while it runs, the progress is the size of the copy so far
+list( $copy_bytes, $copy_files ) = progress_tree_size( $realdatadir );
+$copy_progress = progress_new( "copy", $copy_bytes, $copy_files );
 $debug = 1;
-run_cmd( "cp -rp $datadir/* $newfile_dir" );
+run_cmd_progress( "cp -rp $datadir/* $newfile_dir", $copy_progress,
+    function ( $pid, $output ) use ( $newfile_dir ) {
+        return progress_tree_size( $newfile_dir );
+    } );
 $debug = 0;
 
 # (#1) verify the backup matches the datadir while the db is still stopped.
@@ -155,8 +166,21 @@ if ( $checksum ) {
     echo "  hashing $src_files files (" . number_format( $src_bytes ) . " bytes) in datadir and backup -- this reads every byte, be patient\n";
     # cd into each tree so the paths (and thus sha256sum -c later) are relative
     $ck      = "-type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum";
-    $src_ver = run_cmd( "cd $realdatadir && find . $ck" );
-    $dst_ver = run_cmd( "cd $newfile_dir && find . $ck" );
+    # the same pipelines as ever; while each runs, the progress is where sha256sum is in the
+    # files in that order
+    $src_plan = progress_hash_plan( $realdatadir );
+    $dst_plan = progress_hash_plan( $newfile_dir );
+    echo "  progress: 1/2 hashes the datadir, 2/2 the backup; the ETA is for both\n";
+    $hash_progress = progress_new( "1/2 datadir", $src_plan['bytes'], $src_plan['files'], $dst_plan['bytes'] );
+    $src_ver = run_cmd_progress( "cd $realdatadir && find . $ck", $hash_progress,
+        function ( $pid, $output ) use ( $src_plan ) {
+            return progress_hash_measure( $src_plan, $pid, $output );
+        } );
+    $hash_progress = progress_new( "2/2 backup", $dst_plan['bytes'], $dst_plan['files'] );
+    $dst_ver = run_cmd_progress( "cd $newfile_dir && find . $ck", $hash_progress,
+        function ( $pid, $output ) use ( $dst_plan ) {
+            return progress_hash_measure( $dst_plan, $pid, $output );
+        } );
 } else {
     $vlabel  = "name + byte size";
     echo "verifying backup matches datadir (per-file $vlabel)\n";
