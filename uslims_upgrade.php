@@ -137,8 +137,10 @@ Steps
     Apache alias us3lims-roles' config-lims-apache role normally provides, unless one is
     already configured -- without it, every page's CSS/images/JS 404 after a hand upgrade.
     Installs lims-deny-backups.conf, which makes Apache refuse every name under the web root
-    that ends in ~, .bak, .orig, .save or .swp or starts or ends with #, unless a file Apache
-    loads already does (--skip-deny-backups leaves it out). Then FAILs each backup copy of a
+    that ends in ~, .bak, .orig, .save or .swp or starts or ends with #, unless Apache already
+    applies that same rule to every request under the web root (--skip-deny-backups leaves it
+    out). It is enabled, checked with apachectl configtest and read back from Apache's own
+    configuration, or else taken out again. Then FAILs each backup copy of a
     credential file (config.php, global_config.php, listen-config.php, any .ini) in the web
     root: Apache sends those as plain text. uslims_webroot_backups.php --apply moves them out
 8 : verifies the result, including that every active cluster passes the submission
@@ -4666,14 +4668,16 @@ if ( $apache === null ) {
 ## Backup files under the web root (ultrascan-tickets#1448). Apache's PHP handler runs only names that
 ## end in .php, so a copy of a config file an editor or an operator left (config.php~,
 ## global_config.php.bak) was sent as plain text, passwords and all. lims-deny-backups.conf refuses
-## every backup name under the web root, whatever the file holds, unless a file Apache already loads
-## does. On a host where that is done some other way Apache can't show, --skip-deny-backups leaves it
-## out. A conf this creates is not in created.txt: a backout can leave it ("Undoing it", item 3).
+## every backup name under the web root, whatever the file holds, unless Apache already applies that
+## same general rule to every request there: a rule with another expression may cover only some names
+## (config.php's, say), so it does not count. On a host where that is done some other way Apache can't
+## show, --skip-deny-backups leaves it out. A conf this creates is not in created.txt: a backout can leave it ("Undoing it", item 3).
 $deny_conf = $apache === null ? '' : dirname( $apache[ 'conf' ] ) . '/lims-deny-backups.conf';
 if ( $apache !== null ) {
     ## Read through Apache's include tree: a rule counts only where it applies to every request for a
     ## file under the web root, so not one inside a <VirtualHost> (or included into one).
-    list( $apache_facts ) = apache_read_facts( $apache[ 'service' ] === 'apache2' ? 'apache2ctl' : 'httpd' );
+    $apache_cmd = $apache[ 'service' ] === 'apache2' ? 'apache2ctl' : 'httpd';
+    list( $apache_facts ) = apache_read_facts( $apache_cmd );
     $deny_files   = $apache_facts === null ? [] : apache_denying_files( $apache_facts, $wwwpath );
     $deny_limits  = $apache_facts === null ? [] : apache_deny_limits( $apache_facts, $wwwpath );
     $deny_enable  = str_replace( 'lims-csp', 'lims-deny-backups', $apache[ 'enable' ] );
@@ -4703,11 +4707,30 @@ if ( $apache !== null ) {
                 }
                 $changes++;
             }
+            ## Success only once Apache takes it: enabled (Debian), accepted by configtest, and then read,
+            ## through Apache's own include tree, as the general rule for every request under the web root.
+            ## Otherwise it is taken out again, or the one it replaced put back.
+            $deny_failed = null;
             if ( $deny_enable !== '' ) {
-                capture( $deny_enable );
+                list( $e_out, $e_err, $e_rc ) = capture( $deny_enable );
+                $e_why = trim( "$e_err $e_out" );
+                if ( $e_rc !== 0 ) {
+                    $deny_failed = [ "$deny_enable failed", reason( $e_why !== '' ? $e_why : "exit $e_rc" ) ];
+                }
             }
-            list( $t_out, $t_err, $t_rc ) = capture( 'apachectl configtest' );
-            if ( $t_rc !== 0 ) {
+            if ( $deny_failed === null ) {
+                list( $t_out, $t_err, $t_rc ) = capture( 'apachectl configtest' );
+                if ( $t_rc !== 0 ) {
+                    $deny_failed = [ "Apache rejected lims-deny-backups.conf", reason( $t_err !== '' ? $t_err : $t_out ) ];
+                }
+            }
+            if ( $deny_failed === null ) {
+                $deny_inactive = apache_conf_in_force( $apache_cmd, $deny_conf, $wwwpath );
+                if ( $deny_inactive !== '' ) {
+                    $deny_failed = [ "lims-deny-backups.conf is not in force for every request under $wwwpath", $deny_inactive ];
+                }
+            }
+            if ( $deny_failed !== null ) {
                 if ( $deny_before !== false ) {
                     file_put_contents( $deny_conf, $deny_before );
                 } else {
@@ -4716,8 +4739,8 @@ if ( $apache !== null ) {
                     }
                     @unlink( $deny_conf );
                 }
-                report( 'FAIL', "Apache rejected lims-deny-backups.conf, so it was " . ( $deny_before !== false ? 'put back as it was' : 'removed' )
-                               . ": " . reason( $t_err !== '' ? $t_err : $t_out ) );
+                report( 'FAIL', $deny_failed[ 0 ] . ", so it was " . ( $deny_before !== false ? 'put back as it was' : 'removed' )
+                               . ": " . $deny_failed[ 1 ] );
             } else {
                 list( , , $active_rc ) = capture( 'systemctl is-active ' . $apache[ 'service' ] );
                 if ( $active_rc !== 0 ) {

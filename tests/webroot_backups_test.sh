@@ -99,6 +99,15 @@ echo "$ours" | check_deny no /var/www/html "... and not under another"
 echo "$ours" | grep -q '<Directory "/srv/www/htdocs">' && ok "webroot_deny_backups_conf() drops a trailing slash from the web root" || bad "webroot_deny_backups_conf() web root"
 printf '<FilesMatch %s>\n  Require all denied\n</FilesMatch>\n' "$full" | check_deny yes $W "a rule outside any <Directory>"
 printf '<FilesMatch "(^#|#$|~$)">\n  Require all denied\n</FilesMatch>\n' | check_deny no $W "a rule for ~ and # only leaves .bak and the rest served"
+# A rule for config.php's backup names alone: it refuses every config.php probe, so only knowing the
+# general rule tells it from that one, and it leaves airavata-client-properties.ini.bak served
+limited='"(?i)^(#config\.php#?|config\.php(#|~|\.(bak|orig|save|swp))|\.config\.php\.swp)$"'
+printf '<FilesMatch %s>\n  Require all denied\n</FilesMatch>\n' "$limited" | check_deny no $W "a rule limited to config.php's backup names does not count"
+r=$(php -r 'require "/repo/webroot_backups.php"; $x = $argv[1]; $ok = 1;
+    foreach (["config.php~", "#config.php#", "#config.php", "config.php#", "config.php.bak", "config.php.orig", "config.php.save", ".config.php.swp"] as $n) $ok &= preg_match("\x01$x\x01", $n);
+    echo $ok, preg_match("\x01$x\x01", "airavata-client-properties.ini.bak");' "$(php -r 'echo substr($argv[1], 1, -1);' "$limited")")
+[ "$r" = 10 ] && ok "... though it refuses every config.php backup name, and not airavata-client-properties.ini.bak" || bad "the limited rule: $r"
+printf '<FilesMatch "(^#|#$|~$|\\.(bak|orig|save|swp)$)">\n  Require all denied\n</FilesMatch>\n' | check_deny no $W "nor the general rule without (?i), which leaves .BAK served"
 printf '<FilesMatch %s>\n  Require all granted\n</FilesMatch>\n' "$full" | check_deny no $W "Require all granted"
 printf '#<FilesMatch %s>\n#  Require all denied\n#</FilesMatch>\n' "$full" | check_deny no $W "a commented-out rule"
 printf '<Directory "/srv/www/htdocs/uslims3">\n<FilesMatch %s>\nRequire all denied\n</FilesMatch>\n</Directory>\n' "$full" | check_deny no $W "a rule for a directory below the web root only"
@@ -178,6 +187,7 @@ for f in "${moves[@]}" "${stays[@]}"; do mk "$W/$f"; done
 chown apache:apache "$W/uslims3/uslims3_A/config.php~"; chmod 640 "$W/uslims3/uslims3_A/config.php~"
 chown us3:apache "$W/common/global_config.php~"; chmod 600 "$W/common/global_config.php~"
 ln -s ../uslims3_A/config.php "$W/uslims3/uslims3_B/link.config.php.bak"; moves+=(uslims3/uslims3_B/link.config.php.bak)
+touch -h -d '2020-01-02 10:00:00' "$W/uslims3/uslims3_B/link.config.php.bak"
 ln -s user@host.1234 "$W/uslims3/uslims3_A/.#config.php"; stays+=('uslims3/uslims3_A/.#config.php')
 mkdir -p orig && (cd $W && cp -a --parents "${moves[@]}" "$fixture/orig/")
 snap $W > snap.before
@@ -219,14 +229,14 @@ for f in "${moves[@]}"; do
     { [ -e "$W/$f" ] || [ -L "$W/$f" ]; } && { gone=1; echo "     still there: $f"; }
     a=$(stat -c '%F %U:%G %a %Y' "orig/$f"); b=$(stat -c '%F %U:%G %a %Y' "$dest/$f" 2>/dev/null)
     if [ -L "orig/$f" ]; then
-        [ "$(readlink "orig/$f")" = "$(readlink "$dest/$f" 2>/dev/null)" ] && [ "${a% *}" = "${b% *}" ] || { same=1; echo "     link: $f: $a / $b"; }
+        [ "$(readlink "orig/$f")" = "$(readlink "$dest/$f" 2>/dev/null)" ] && [ "$a" = "$b" ] || { same=1; echo "     link: $f: $a / $b"; }
     else
         [ "$a" = "$b" ] && cmp -s "orig/$f" "$dest/$f" || { same=1; echo "     differs: $f: $a / $b"; }
     fi
     grep -qF "moved: $W/$f" output || { same=1; echo "     not reported: $f"; }
 done
 [ $gone = 0 ] && ok "every copy left the web root" || bad "copies left in the web root"
-[ $same = 0 ] && ok "... each at its path under the new directory, with its contents, owner, group, mode and time, a link as the link" || bad "moved copies differ"
+[ $same = 0 ] && ok "... each at its path under the new directory, with its contents, owner, group, mode and time, a link as the link with its own time (2020-01-02)" || bad "moved copies differ"
 state "${stays[@]}" > stays.after
 cmp -s stays.before stays.after && [ "$(wc -l < stays.after)" = "${#stays[@]}" ] && ok "the live config.php files, global_config.php, the .ini, the templates and the other files are untouched" || { bad "files that stay changed"; diff stays.before stays.after; }
 [ "$(stat -c %a "$dest/moved.txt")" = 600 ] && ok "moved.txt is 600" || bad "moved.txt is $(stat -c %a "$dest/moved.txt")"
@@ -304,7 +314,9 @@ awk '
     /^## -+ 8\. verify/ { print "echo \"STEP 7 FINISHED pending=$pending changes=$changes failures=$failures\\n\"; return;" }
     { print }
     /^require_once __DIR__ .*migrations.php/ { print "require __DIR__ . \"/setup.php\"; goto fixture_step;" }
+    /^\$deny_conf = / { print "if ( getenv( \"FIXTURE_ENABLE\" ) !== false ) { $apache[ \"enable\" ] = getenv( \"FIXTURE_ENABLE\" ); }" }
 ' "$repo/uslims_upgrade.php" > step7.php
+grep -q 'FIXTURE_ENABLE' step7.php || echo "FAIL fixture: no FIXTURE_ENABLE hook in step7.php"
 cat > setup.php <<'PHP'
 <?php
 require_once __DIR__ . '/webroot_backups.php';
@@ -323,6 +335,15 @@ cat > bin/apachectl <<SH
 exec /usr/sbin/apachectl "\$@"
 SH
 chmod +x bin/apachectl
+# httpd, leaving lims-deny-backups.conf out of the files Apache lists as loaded while $fixture/hide exists
+cat > bin/httpd <<SH
+#!/bin/sh
+if [ -f $fixture/hide ] && [ "\$*" = "-t -D DUMP_INCLUDES" ]; then
+    /usr/sbin/httpd "\$@" | grep -v lims-deny-backups.conf; exit 0
+fi
+exec /usr/sbin/httpd "\$@"
+SH
+chmod +x bin/httpd
 export PATH="$fixture/bin:$PATH"
 CONF=/etc/httpd/conf.d/lims-deny-backups.conf
 run() {
@@ -408,6 +429,37 @@ run --apply
 has "[ok   ] Apache already refuses backup file names under $W (/etc/httpd/conf.d/zz-site.conf)" "another file Apache loads with the rule is enough"
 [ ! -e $CONF ] && ok "... and none is installed" || bad "installed $CONF next to zz-site.conf"
 rm -f /etc/httpd/conf.d/zz-site.conf
+
+# A rule for config.php's backup names alone: Apache refuses config.php~ but serves the .ini's .bak
+printf '<Directory "%s">\n<FilesMatch %s>\n  Require all denied\n</FilesMatch>\n</Directory>\n' $W "$limited" > /etc/httpd/conf.d/zz-limited.conf
+mk $W/common/class/airavata-client-properties.ini.bak
+httpd -k graceful; sleep 2
+fetched 403 uslims3/uslims3_A/config.php~ "with a rule limited to config.php's names, Apache refuses config.php~"
+fetched 200 common/class/airavata-client-properties.ini.bak "... and serves airavata-client-properties.ini.bak"
+run --check
+has "[todo ] install $CONF so that Apache refuses every name" "step 7 does not count that rule: it installs the general one"
+has "(/etc/httpd/conf.d/zz-limited.conf refuses only the names its own expression matches, so it does not count;" "... naming the rule and why"
+run --apply
+httpd -k graceful; sleep 2
+fetched 403 common/class/airavata-client-properties.ini.bak "... and after --apply Apache refuses the .ini's .bak too"
+rm -f /etc/httpd/conf.d/zz-limited.conf $W/common/class/airavata-client-properties.ini.bak $CONF
+
+# Enabling the conf fails (as a2enconf can on Debian): no success, and the conf is taken out
+FIXTURE_ENABLE='false lims-csp' run --apply
+has "[FAIL ] false lims-deny-backups failed, so it was removed: exit 1" "a failed enable is a FAIL, not success"
+[ ! -e $CONF ] && ok "... and the conf is taken out" || bad "the conf stayed after a failed enable"
+hasnt "$CONF installed" "... with no word of it installed"
+
+# configtest passes but Apache does not load the conf: no success either
+touch hide
+run --apply
+has "[FAIL ] lims-deny-backups.conf is not in force for every request under $W, so it was removed: Apache does not load it" "a conf Apache does not load is a FAIL, read back from Apache's own list"
+[ ! -e $CONF ] && ok "... and taken out" || bad "the inactive conf stayed"
+cp minimal.conf $CONF
+run --apply
+has "[FAIL ] lims-deny-backups.conf is not in force for every request under $W, so it was put back as it was: Apache does not load it" "... a rewrite puts the old one back"
+cmp -s minimal.conf $CONF && ok "... byte for byte" || bad "the old conf was not put back"
+rm -f hide $CONF
 
 run --apply --skip-deny-backups
 has "[note ] --skip-deny-backups: $CONF not installed" "--skip-deny-backups leaves it out, with a note"

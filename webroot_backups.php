@@ -192,6 +192,8 @@ function webroot_backup_move( $path, $root, $dest ) {
         }
         @lchown( $target, $stat[ 'uid' ] );
         @lchgrp( $target, $stat[ 'gid' ] );
+        ## PHP has no lutimes(); GNU touch -h sets the link's own time.
+        capture( 'touch -h -d @' . (int) $stat[ 'mtime' ] . ' -- ' . escapeshellarg( $target ) );
         if ( !@unlink( $path ) ) {
             @unlink( $target );
             return "could not remove the link";
@@ -222,15 +224,22 @@ function webroot_backup_move( $path, $root, $dest ) {
     return null;
 }
 
-## The Apache conf step 7 installs as lims-deny-backups.conf: refuse names ending in ~, .bak, .orig,
-## .save or .swp, or starting or ending with # (editor backups, autosaves and lock files), anywhere under
-## the web root, whatever the file holds. Pure.
+## The expression of the general backup rule: names ending in ~, .bak, .orig, .save or .swp, or starting
+## or ending with # (editor backups, autosaves and lock files), in any case, whatever the file holds. The
+## only rule that counts as covering the web root (apache_regex_is_general()). dbinst's
+## tools/check_installation.php knows the same one; keep the two in step. Pure.
+function webroot_deny_backups_regex() {
+    return '(?i)(^#|#$|~$|\.(bak|orig|save|swp)$)';
+}
+
+## The Apache conf step 7 installs as lims-deny-backups.conf: refuse every name the general backup rule
+## matches, anywhere under the web root. Pure.
 function webroot_deny_backups_conf( $wwwpath ) {
     return "## Installed by uslims_upgrade.php (ultrascan-tickets#1448). Apache's PHP handler runs only names\n"
          . "## ending in .php, so a backup of a config file (config.php~, global_config.php.bak) would be sent as\n"
          . "## plain text, passwords and all. Refuse every backup name under the web root, whatever it holds.\n"
          . "<Directory \"" . rtrim( $wwwpath, '/' ) . "\">\n"
-         . "  <FilesMatch \"(?i)(^#|#$|~$|\\.(bak|orig|save|swp)$)\">\n"
+         . "  <FilesMatch \"" . webroot_deny_backups_regex() . "\">\n"
          . "    Require all denied\n"
          . "  </FilesMatch>\n"
          . "</Directory>\n";
@@ -247,15 +256,20 @@ function apache_unquote( $arg ) {
     return $arg;
 }
 
-## Whether a <FilesMatch> expression matches the backup names (editors' ~ and # files, .bak, .orig,
-## .save, .swp) and no ordinary file. Pure.
-function apache_regex_refuses_backups( $regex ) {
+## Whether a <FilesMatch> expression is the general backup rule, webroot_deny_backups_regex(). No probe of
+## names can show that another expression covers every backup name: one limited to config.php's names
+## passes any probe built on config.php and leaves airavata-client-properties.ini.bak served. So any other
+## expression is coverage that cannot be established, and does not count. Pure.
+function apache_regex_is_general( $regex ) {
+    return $regex === webroot_deny_backups_regex();
+}
+
+## Whether a <FilesMatch> expression looks like a backup rule: it refuses config.php~ and no ordinary
+## file. Such a rule that is not the general one is named, as not counting (apache_deny_limits()). Pure.
+function apache_regex_names_backups( $regex ) {
     $pattern = "\x01" . $regex . "\x01";
-    foreach ( [ 'config.php~', '#config.php#', '#config.php', 'config.php#', 'config.php.bak', 'config.php.orig',
-                'config.php.save', '.config.php.swp' ] as $name ) {
-        if ( @preg_match( $pattern, $name ) !== 1 ) {
-            return false;
-        }
+    if ( @preg_match( $pattern, 'config.php~' ) !== 1 ) {
+        return false;
     }
     foreach ( [ 'config.php', 'index.php', 'style.css' ] as $name ) {
         if ( @preg_match( $pattern, $name ) !== 0 ) {
@@ -479,9 +493,10 @@ function apache_dirs_cover( array $dirs, $dir, $tree = false ) {
 
 ## What Apache's configuration does with backup names and with PHP, from the sections
 ## apache_files_sections() read and the loaded modules ($modules null when not known):
-##   'deny' [ file, dirs, why ] for each rule that refuses the backup names: Require all denied (or 2.2's
-##          Deny from all) and nothing that lets another request in, directly in a <FilesMatch> (or <Files ~>)
-##          whose expression matches them; dirs and why as apache_scope() gives them
+##   'deny' [ file, dirs, why, general ] for each rule that refuses backup names: Require all denied (or
+##          2.2's Deny from all) and nothing that lets another request in, directly in a <FilesMatch> (or
+##          <Files ~>) whose expression looks like a backup rule; dirs and why as apache_scope() gives them,
+##          general whether the expression is the general rule
 ##   'php'  [ expression, dirs ] for each section that hands the files it matches to PHP (SetHandler
 ##          application/x-httpd-php, or an FPM pool's proxy:...fcgi://) in every request there; a handler
 ##          set with AddHandler or AddType is not read, so it never makes a copy count as run by PHP
@@ -505,8 +520,8 @@ function apache_backup_facts( array $sections, $modules ) {
                 $handlers[] = apache_unquote( $m[ 1 ] );
             }
         }
-        if ( $denied && !$let_in && apache_regex_refuses_backups( $section[ 'regex' ] ) ) {
-            $facts[ 'deny' ][] = [ $section[ 'file' ], $dirs, $why ];
+        if ( $denied && !$let_in && apache_regex_names_backups( $section[ 'regex' ] ) ) {
+            $facts[ 'deny' ][] = [ $section[ 'file' ], $dirs, $why, apache_regex_is_general( $section[ 'regex' ] ) ];
         }
         $handler = end( $handlers );
         if ( $why === '' && $handler !== false
@@ -517,24 +532,27 @@ function apache_backup_facts( array $sections, $modules ) {
     return $facts;
 }
 
-## The files with a rule that refuses the backup names everywhere under $web_root, in every request. Pure.
+## The files with the general rule for every request for a file under $web_root. Pure.
 function apache_denying_files( array $facts, $web_root ) {
     $files = [];
     foreach ( $facts[ 'deny' ] as $rule ) {
-        if ( $rule[ 2 ] === '' && apache_dirs_cover( $rule[ 1 ], $web_root, true ) ) {
+        if ( $rule[ 3 ] && $rule[ 2 ] === '' && apache_dirs_cover( $rule[ 1 ], $web_root, true ) ) {
             $files[] = $rule[ 0 ];
         }
     }
     return array_values( array_unique( $files ) );
 }
 
-## For each other rule that refuses the backup names, why it does not cover $web_root: "<file> refuses
-## them only inside <VirtualHost *:443>". Pure.
+## For each other rule that refuses backup names, why it does not count for $web_root: "<file> refuses
+## them only inside <VirtualHost *:443>", or that its expression is not the general one. Pure.
 function apache_deny_limits( array $facts, $web_root ) {
     $limits = [];
     foreach ( $facts[ 'deny' ] as $rule ) {
-        list( $file, $dirs, $why ) = $rule;
-        if ( $why !== '' ) {
+        list( $file, $dirs, $why, $general ) = $rule;
+        if ( !$general ) {
+            $limits[] = "$file refuses only the names its own expression matches, so it does not count; only "
+                      . webroot_deny_backups_regex() . " does";
+        } elseif ( $why !== '' ) {
             $limits[] = "$file refuses them only $why";
         } elseif ( !apache_dirs_cover( $dirs, $web_root, true ) ) {
             $limits[] = "$file refuses them only in directories that leave part of $web_root out";
@@ -555,6 +573,29 @@ function apache_read_facts( $command ) {
     $facts    = apache_backup_facts( $sections, $rc === 0 ? apache_loaded_modules( $modules ) : null );
     $facts[ 'unread' ] = $unread;
     return [ $facts, '' ];
+}
+
+## Why Apache, as $command reads its configuration now, does not apply the general rule in $conf to every
+## request for a file under $web_root: '' when it does, through $conf or a link to it (Debian's
+## conf-enabled). For step 7, after it installs lims-deny-backups.conf.
+function apache_conf_in_force( $command, $conf, $web_root ) {
+    list( $facts, $why ) = apache_read_facts( $command );
+    if ( $facts === null ) {
+        return "Apache's configuration could not be read: " . strtok( $why . "\n", "\n" );
+    }
+    $want   = realpath( $conf );
+    $reason = "Apache does not load it";
+    foreach ( $facts[ 'deny' ] as $rule ) {
+        list( $file, $dirs, $why, $general ) = $rule;
+        if ( $want === false || realpath( $file ) !== $want ) {
+            continue;
+        }
+        if ( $general && $why === '' && apache_dirs_cover( $dirs, $web_root, true ) ) {
+            return '';
+        }
+        $reason = $why !== '' ? "Apache reads it only $why" : "its rule does not cover every directory under $web_root";
+    }
+    return $reason;
 }
 
 ## The path in a failure of dbinst's installation check (installation_check_failures()' "name: detail")

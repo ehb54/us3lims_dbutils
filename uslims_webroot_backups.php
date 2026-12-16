@@ -30,7 +30,7 @@ to directories, as Apache does, and reads common/ too.
 which only root can read (mode 700, every directory in it too), at the same path it had under the
 web root: /srv/www/htdocs/common/global_config.php~ goes to
 webroot-backups-<time>-pid<pid>/common/global_config.php~. Each copy keeps its owner, group, mode
-and time. The directory's moved.txt lists what was moved. To put one back:
+and time; a symbolic link is moved as the link, with its owner and time. The directory's moved.txt lists what was moved. To put one back:
     mv <that directory>/<path> $wwwpath/<path>
 
 uslims_upgrade.php step 7 fails while any copy is there, and installs the Apache rule that refuses
