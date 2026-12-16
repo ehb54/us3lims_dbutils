@@ -10,6 +10,18 @@ ENGINE=podman tests/run.sh
 
 It exits non-zero if a test fails. The first run builds the images, `us3lims-dbutils-tests:el8` and `:el10`; remove them with `docker rmi` (or `podman rmi`) when done. On a shared host with rootless podman, give podman its own `--root`, `--runroot` and `--tmpdir`.
 
+## The us3_sql each test uses
+
+`tests/run.sh` takes us3_sql from one checkout, `US3_SQL_DIR` (default: the stack's, `../../../../../docker/mariadb/sql` from this repo). Without it, the tests that need us3_sql are skipped, with a note.
+
+| Mounted at | What | Default | Used by |
+|---|---|---|---|
+| `/us3_sql` | the checkout itself, as it is: the standard (utf8mb4) | `US3_SQL_DIR` | `charset_test.php`, `stage2_skip_db_test.sh`, `dbupgrade_progress_test.sh` |
+| `/us3_sql_base` | `US3_SQL_BASE_REF` from that checkout (`git archive`): a latin1 instance | `dfa9746`, us3_sql's last latin1 commit (main just before ehb54/us3_sql#62 made it utf8mb4) | `charset_test.php`, `dbupgrade_progress_test.sh` |
+| `/us3_sql_prev` | `US3_SQL_PREV_REF` from that checkout (`git archive`): the previous release's | `origin/release-2026-Q3` | `stage2_skip_db_test.sh` |
+
+`US3_SQL_BASE_REF` overrides the base, for example `US3_SQL_BASE_REF=origin/release-2026-Q3 tests/run.sh`. It must be a latin1 us3_sql: the test needs one as its "before" state. When the checkout lacks the base's commit (a shallow or older clone), `tests/run.sh` stops before any test, exit 1, naming the commit to fetch, rather than skipping `charset_test.php`; so it does for a previous release's ref it can't archive. The other tests use no us3_sql.
+
 ## grants_test.php (ultrascan-tickets#1290)
 
 The container starts two servers with `skip-name-resolve`, as config-lims-database sets it. The source server has an account at a host name, made before a restart, so the server ignores it.
@@ -22,6 +34,7 @@ The container starts two servers with `skip-name-resolve`, as config-lims-databa
   - every exported account and role then has the same grants there.
 - **Instance grants** (`instance_grants.php`, used by dbmigrate stage3 and dbupgrade stage2). The user names and passwords hold a quote. The tests check that:
   - the grants apply, and the accounts log in with those passwords;
+  - the instance's account, at localhost and '%', has SELECT on mysql.time_zone_name (ultrascan-tickets#1447);
   - a syntax error whose server message quotes the password is reported by its number only;
   - with a password policy that rejects every password, each grant is reported as error 1819;
   - neither report holds any part of a password.
@@ -53,6 +66,7 @@ Runs as root in the same images. It builds a stack of 4.3.0 checkouts whose grid
 - `--apply` keeps `report-<time>-pid<pid>.log` (mode 600, owned by the sudo user) in its backup directory, named after that directory, with the command, the OS, PHP and MariaDB versions, step 0's lines, the error that stopped it, and how the run ended;
 - an `--apply` that its check pass refuses creates nothing.
 - with the server's default latin1, an instance or a shared database with utf8mb4 as its default makes `--check` and `--apply` refuse before step 0, naming step 8 of "Upgrading a host", and `--apply` creates nothing; with the default utf8mb4, a converted instance next to a shared database that is not converted is refused too, and once both are converted the check goes on to step 0.
+- a webinfo that is an untracked copy (no `.git`, no `VERSION`) is said not to be a git checkout, and step 0's remedy names its repository, us3lims_webinfo (not an empty name), and `uslims_git_info.php --checkout-in-place` for it (ultrascan-tickets#1449).
 
 ## gfac_grants_test.sh (ultrascan-tickets#1406)
 
@@ -68,6 +82,26 @@ Runs as root in the same images, against a server with `skip-name-resolve` and n
 - a server without a gfac account is reported, exit 1.
 
 The `--quiet` checks are in `upgrade_log_test.sh`: `--check --quiet` prints no `[ok]` line; `step()` and `report()` print no `[ok]` or informational `[note]` line but still print a note that asks for action, give a one-line label only to a step with anything else, and count the notes left out; `services_stop_hint()` and `services_start_hint()` name `systemctl stop|start us3-listen` (`restart` when the unit still reads active), and for a host without the unit say to install it (stopping with `services.php` as us3 only until then); `us3_listen_unit_user_outcome()` fails a missing or unreadable unit; the old `services.php` advice is gone; and `uslims_domain_info.php` leaves the restart to root's `systemctl restart us3-listen`; with a stale checkout it prints step 0's header once, before the FAIL; `--apply --quiet` prints no `[ok]` line while its report file keeps them, the step headers and the error; and the check pass `--apply` runs drops `--quiet`.
+
+## time_zone_grants_test.sh (ultrascan-tickets#1447)
+
+Runs as root in the same images, with `US3_SQL_DIR` mounted (skipped without it), against a server with `skip-name-resolve`, no PAM and a global time zone of +02:00. The instance `uslims3_tz` has its accounts as `instance_grants.php` made them before #1447: ALL on its database at localhost and '%', us3php's ALL, and a desktop user with EXECUTE only. Step 9 is `migrations/4.3.0_instance_procedures.php`, run with `uslims_upgrade.php`'s own `report()`, `report_input()` and `time_zone_grants_remedy()`. Everything below runs twice: without the server's time zone tables, then with them loaded (`mysql_tzinfo_to_sql`). The tests check that:
+
+- loaded with the instance's account, as step 9 loaded them before, the procedures are defined by it, and `timestamp2UTC()` fails with error 1142 on mysql.time_zone_name, called by that account or by the desktop user;
+- step 9 then sees the procedures as this release's and reports an `[input]` naming the definer and `php uslims_permissions.php --time-zone-grants --time-zone-grants-fix`, so `--apply`'s check pass refuses;
+- `uslims_permissions.php --time-zone-grants` names both instance accounts, leaves out us3php and the desktop user, doesn't stop at the PAM check, exits 1 and changes nothing;
+- `--time-zone-grants --time-zone-grants-fix` grants both SELECT on mysql.time_zone_name, keeping their grants and password; `timestamp2UTC()` then runs for the instance's account and the desktop user: before `config()` it gives NULL without the tables (its `@UTC_DIFF` fallback) and the converted time with them, and after `config()` UTC either way. Step 9 then finds it runs and has nothing to do; a second run finds the grants and grants nothing;
+- with the procedures defined by root and not this release's, and the grant revoked, step 9's check and apply report an `[input]` naming the account that would define them and the command, and load nothing: root still defines `timestamp2UTC()`, which still runs. Once granted, the check has the load to do, and the apply loads them with the instance's account and finds `timestamp2UTC()` runs;
+- `instance_grants.php` (dbupgrade stage2, dbmigrate stage3) gives a new instance's account the grant at localhost and '%', so the procedures it then loads run `timestamp2UTC()`, and `--time-zone-grants` finds nothing missing.
+
+Once:
+
+- `--time-zone-grants-fix` without `--time-zone-grants` is refused, and `--time-zone-grants` with `--list`, `--gfac-grants`, `--user` or `--system-users`; `--help` lists the options;
+- accounts that can load the procedures through other grants than ALL on the instance's own database: through a database pattern (`uslims3%`.*), and through a role granted by another role that is the account's default. For each, step 9 asks for the grant for that account, the remedy grants it for both instances, and step 9 then loads the procedures with it and finds `timestamp2UTC()` runs. An account with a global CREATE ROUTINE grant is named and granted for every instance; roles themselves are not listed;
+- routines defined by an account that doesn't exist (at localhost, and at a host name) or by an account at a host name, which the server ignores, fail with error 1449; `--time-zone-grants` reports each, exit 1, and exits 0 once they are gone;
+- a `db_config.php` login that can't grant gets an error naming that login and saying it must be MariaDB root or hold GRANT OPTION;
+- `time_zone_grant_missing()`, `definer_account()`, `db_grant_pattern_matches()`, `routine_creators()` and `time_zone_grant_accounts()` give the expected answers; the remedy names the command, and no hand-typed time zone SQL is in `uslims_upgrade.php` or `migrations/`;
+- a server without LIMS databases is reported, exit 0.
 
 ## git_info_owner_test.sh (ultrascan-tickets#1407)
 
@@ -149,7 +183,8 @@ Runs as root in the same images, since step 6 writes `/etc/crontab`. It runs `us
 - a rerun finds it and adds no second line;
 - a line in `/etc/cron.d`, even commented out, or gridctl's `crontab_us3.txt` line in us3's crontab, counts, and `/etc/crontab` is left alone;
 - with us3's crontab unreadable, nothing is added, with a note;
-- with no `/etc/crontab`, one is created holding the line and listed in `created.txt`.
+- with no `/etc/crontab`, one is created holding the line and listed in `created.txt`;
+- the line goes in below a comment line saying what it does (ultrascan-tickets#1449); a heartbeat line an earlier run added without one gets it, by `--check` listed and `--apply` written (backed up, one change), right above the line, and a rerun leaves it; a line under any other comment, the roles' `#Ansible:` one included, is left as it is.
 
 ## upgrade_cron_modes_test.sh (ultrascan-tickets#1416)
 
@@ -227,3 +262,69 @@ Then both stages run on three latin1 instances built from the latin1 us3_sql (`/
 - the same instances through the base's dbutils (`BASE_REF`, from /repo's git; by default the revision before the one that added `progress_db.php`, which has no progress lines whatever comes after it, and a failure when that revision isn't in the clone, as in a shallow one): the same exit statuses; the output, without the progress lines, line for line; the package's file list and every file in it (the dumps without mysqldump's date line); the imported databases, routines and triggers included; the import's record counts; and, with each stage under PHP's default `memory_limit` of 128M, a peak memory within 2 MiB of the base's (PHP takes memory in 2 MiB pieces);
 - on a terminal: each phase's line is redrawn in place up to 100%, no wider than the terminal less one column, and the stages' own lines are those they write to a log;
 - stage2 with `--skip-db` (#1446): the place (i/n) and the totals count only the dbinstances it processes, and no progress line names the one it skips.
+
+## inventory_test.sh (ultrascan-tickets#1443)
+
+Runs as root in the same images, against a throwaway MariaDB. The instance inventory (`utility.php`'s `lims_instance_inventory()`) takes the tenants from the database list alone: each `uslims3_*` database is served from `uslims3/<dbname>`. The host has two tenants, one with a plain `config.php` and one whose `config.php` loads the shared base and its overlay, webinfo's and newinst's own configs, and leftover directories no database points to: a retired instance's checkout, a `.bak` copy of the overlay instance's docroot, a copy of the plain one's, a config that can't be read, a `VERSION`-only and a loader-only remnant, and a config naming a server that doesn't answer. The tests check that:
+
+- the tenants are exactly the databases, each at `uslims3/<dbname>`, with no error and no note; the overlay instance resolves through its base to its overlay, and webinfo's and newinst's newus3 configs are still the host configs;
+- none of the leftovers is named by the inventory, `uslims_upgrade.php --check` (which reaches step 0 with both tenants), `migrate_people_audit_utc.php`, `uslims_git_info.php` (which lists both tenants' checkouts and newinst's), `uslims_domain_info.php`, `uslims_clusters.php --list` or dbmigrate's `stage2_export_databases.php`;
+- a tenant database with no `uslims3/<dbname>`, a config naming another database, an overlay docroot whose `config.php` loads another instance's overlay, and a config naming another server each stop `uslims_upgrade.php --check` before step 0, naming the database and the path, and the refusal names no leftover;
+- no tool scans `uslims3/` for instances, and each tool the ticket names calls `lims_instance_inventory()`.
+
+`stage2_export_databases.php` reads its metadata with SimpleXML, so the images install `php-xml`.
+
+## upgrade_preflight_test.sh (ultrascan-tickets#1449)
+
+Runs as root in the same images. It takes step 1's functions from `uslims_upgrade.php`. The tests check that:
+
+- `cleanup_claim_dirs()` gives only the job directories of the jobs gfac.analysis lists, as `<gfacID>` or `<gfacID>@<cluster>`, and of a running jobmonitor's job, whose row its cleanup may have deleted; a database or job name that would leave the job log is skipped, and with no job and no monitor no directory is looked at. `cleanup_claims()` finds a fresh claim and one whose owner runs there, and not an abandoned one, nor a live claim in a directory nothing names. Step 1 calls them, and no longer globs `joblog/*/*`;
+- `ultrascan_processes()` and `ultrascan_process_lines()` list each program running from /opt/ultrascan3/bin by user (`alice: us (pid 4100), us_somo (pid 4105)`), leaving out this script's own processes and a process that only names the path; on real processes of two users, step 1's `ps -eo pid=,user:32=,args=` lists them apart;
+- `--help` says `--site-admin-email` takes one address, why, and what to give for several, and a list (with a comma or a space) is refused, saying so.
+
+## upgrade_ssh_keys_test.sh (ultrascan-tickets#1449)
+
+Runs as root in the same images. It runs `uslims_upgrade.php` step 4 alone, as `upgrade_cluster_settings_test.sh` runs step 3, with stand-ins for `su`, `ssh` (`-G` too), `ssh-keyscan` and `ssh-keygen`: the images have no OpenSSH. An entry's login host is mapped by us3's ssh configuration to the end of a tunnel, `localhost` with the entry's port. The tests check that:
+
+- `ssh_g_values()`, `ssh_host_key_target()` and `host_keys_for_target()` read `ssh -G`, give the name ssh looks a key up as (`[host]:port`, the host off port 22, or the `HostKeyAlias`), and put an alias on fetched keys;
+- with the key in known_hosts where us3's ssh reaches the login, ssh passes with no FAIL, `ssh -G` runs as us3, a note says where ssh goes, and known_hosts is left alone;
+- with no key yet, `--check` proposes the one fetched from the tunnel's end and writes nothing; `--apply --accept-host-keys` records it as `[localhost]:22035` (us3's, mode 600), and ssh then passes;
+- with a `HostKeyAlias`, the key is recorded under the alias;
+- without a mapping, or when `ssh -G` fails (a note), the entry's own host and port are used, as before.
+
+## charset_server_default_test.sh (ultrascan-tickets#1449)
+
+Runs as root in the same images, with the container's own MariaDB started from the image's real option files, and a stand-in `systemctl` that restarts it. `uslims_charset.php --server-default` does README.md's "Upgrading a host" step 8 for the server's default. The tests check that:
+
+- `mariadb_server_options()` reads the option files in the server's order (an `!includedir`'s `*.cnf` sorted, an `!include` where it stands, a line after the `!includedir` last), the server's groups only, `_` as `-`, without `loose-`, and a version's own group (`[mariadb-10.3]`) only for that version; the overrides name the file and line the server reads after the drop-in, or a drop-in it doesn't read at all; `charset_print_defaults_values()` reads `my_print_defaults`, and `mariadb_major_minor()` the server's `VERSION()`;
+- on the container's own server, a later file's group for another MariaDB version is neither refused nor listed, as `my_print_defaults --mysqld` doesn't read it either, while the server's own version's group is refused;
+- a dry run shows the server's default, the file and its text, and the restart, and changes nothing;
+- an option file read after the drop-in that sets another default (a later `/etc/my.cnf.d` file, a line of `/etc/my.cnf` after its `!includedir`), another client running a statement, and a run as another account than root are refused, changing nothing;
+- a restart that fails: the file is taken away again and MariaDB restarted with the old default; with a drop-in already there (root's, mode 600), its text, owner and mode are put back, and the message says so;
+- a drop-in that is a symbolic link (to a file of root's, mode 600) is refused by the dry run and by `--apply` with a failed restart armed, exit 1, naming what it points to: the link, the file it names (text, owner, mode) and the server are as they were, nothing saved; so is a directory at that path;
+- `--apply` writes the README's file (mode 644, root's), restarts MariaDB once, and the server's default is then utf8mb4 with utf8mb4_unicode_ci, as `my_print_defaults` reads it too; a rerun has nothing to do and restarts nothing; a file with another text is saved outside the option directories (mode 600) and replaced;
+- README.md's step 8 and `uslims_upgrade.php`'s refusal name the tool, with no hand-written drop-in.
+
+## git_info_checkout_in_place_test.sh (ultrascan-tickets#1449)
+
+Runs as root in the same images. `uslims_git_info.php --checkout-in-place` on a webinfo copied into place from an old release (no `.git`, no `VERSION`), with its `config.php` (root's, mode 600), a root-owned directory with a file in it, a stray file and an instance that is its own checkout under it. root's and us3's git read the repository's GitHub URL as a local fixture origin, so nothing is fetched from the network: each rewrite is set from a fixture repository (`git -C`, as the test may run from a linked worktree, whose `.git` file names a directory outside the container) and the test stops, exit 2, when one can't be set. The tests check that:
+
+- a directory (holding an operator's file) where the release has a file, and a file where it has a directory, are named by the dry run and refused by `--apply`, exit 1, with the operator's file kept and nothing changed or saved;
+- once they are moved away, a dry run lists the files that differ from the branch and those missing, and changes nothing;
+- `--apply` makes it a checkout of the branch in `$repo_branches` (tracking `origin/<branch>`, no local change), its tracked files the branch's, the missing ones added in a new directory; `config.php`, the stray file and the instance checkout are as they were; what it wrote (`.git`, the replaced and added files, the new directory) is the directory's owner's and group's, while the untracked root-owned files keep their owner and mode; the replaced file and `config.php` are saved first (mode 600); us3 can then pull in it;
+- a rerun has nothing to do; a branch that can't be fetched, one not set in `$repo_branches`, a directory the tool doesn't know and `--apply` alone are refused, changing nothing;
+- with a throwaway MariaDB holding two tenant databases: an instance directory that is an untracked copy of dbinst (as step 0's remedy names one) is refused with `--no-db`, saying it is known from the database inventory; without it, the dry run and `--apply` make it a dbinst checkout, its `config.php` kept; an instance directory the inventory has a problem with (no config for its database) is refused.
+
+`upgrade_log_test.sh` checks the other half: step 0 says such a webinfo is not a git checkout, names its repository (us3lims_webinfo, not an empty name), and gives this command.
+
+## webroot_backups_test.sh (ultrascan-tickets#1448)
+
+Runs as root in the same images, which have httpd for it: the tool moves files other accounts own into `~us3/lims/etc`, and step 7 writes `/etc/httpd/conf.d`. The test serves a fixture web root with httpd and fetches from it. Every copy holds a stand-in password, which no output may show. The tests check that:
+
+- `webroot_backup_kind()` calls every backup name of `config.php`, `global_config.php`, `listen-config.php` and an `.ini` served (`~`, `#...#`, `.swp`, `.swo`, `.bak`, `.orig`, `.save`, a date, a number, emacs' `.~1~`, `-save`, `.phps`, upper case, an instance's `.legacy-<time>`, a `.template~`), and, with Apache's PHP handler not known, a copy whose name ends in `.php` (not `.phtml`, `.phar` or `.PHP`) run by PHP; with the handler known, only a copy it takes is run (`\.php$`: not `.phtml` or `.phar`; RHEL's `\.(php|phar)$`: `.phar` too; no handler: not even `.php`; not where the handler's `<Directory>` leaves the copy's directory out); and none of the live files, the shipped `.template` files, dbinst's overlay candidate, other files' `~` copies, `jquery.init.js`, or an emacs lock link;
+- the Apache reader (`apache_files_sections()`, `apache_backup_facts()`, `apache_denying_files()`, following the include tree) finds the conf step 7 installs, under its web root only, and included outside any `<VirtualHost>`; a rule outside any `<Directory>`, in `<Directory />` or a matching `<DirectoryMatch>`, `<Files ~>` with `Deny from all`, inside `<IfModule>` of a loaded module or `<IfModule !module>` of one that is not, a line continued with a backslash; and not a rule for `~` and `#` alone, `Require all granted`, a commented-out rule, a rule for a directory below the web root, one that refuses every file, one inside a `<VirtualHost>` (with or without its own document root), step 7's conf included inside a `<VirtualHost>`, inside `<IfModule>` of a module not loaded (or with the loaded modules unknown), `<IfDefine>`, `<If>` or `<Location>`, a `Require all denied` beside another `Require`, or one inside a nested `<RequireAny>`; it reads RHEL's php.conf as running `.php` and `.phar`, and neither a PHP handler inside a `<VirtualHost>` nor `php-source` as running anything;
+- `uslims_webroot_backups.php`: no option prints the help and exits 1; `--check` with `--apply`, or a missing web root, is refused; `--check`, with the LIMS image's `\.php$` PHP handler in Apache, lists every copy once (in instance docroots, `common/`, the Airavata bridge's `.ini`, deep in a data directory, a link, a name with spaces, `.phtml`, `.phar` and `.PHP` copies, two in a directory outside the web root reached through a link), none of the files that stay (the live `config.php` files, `global_config.php`, the `.ini`, templates, a `.php`-ending copy, a `.git` directory, a directory named like a copy), scans a link back into the web root once, exits 1, and changes nothing; `--apply` as another account than root is refused and changes nothing;
+- `--apply` moves every copy into one new `~us3/lims/etc/webroot-backups-<time>-pid<pid>`, root's, mode 700, every directory in it 700, each at its path under the web root with its contents, owner, group, mode and time (a link as the link); the files that stay are untouched; `moved.txt` (600) lists each with its mode and owner; it scans again, finds none left, exits 0 and says how to put one back; a second run finds none and makes no directory; a copy on another file system (the container's `/dev/shm`) moves the same way;
+- an account that cannot read a directory under the web root, or one a link there leads to, gets "could not scan" and exit 1, never a clean web root; a link to a parent of the web root is reported, not followed (exit 1); with Apache's configuration broken the tool says it could not read it and leaves only `.php`-ending copies; with RHEL's `\.(php|phar)$` handler it leaves a `.phar` copy;
+- step 7 alone, with `common/` a link to a directory outside the web root and the backup rule only in another virtual host (`*:8080`, its own document root): before it, Apache serves `config.php~`, password and all, `global_config.php.bak` through the link, and a `.phtml` copy; `--check` lists `lims-deny-backups.conf` as a change, naming the rule in the other virtual host as not counting, FAILs each copy of a credential file (the ones through the link once, the `.phtml` one, not a `.php` one), names the tool, prints no password and writes nothing; `--apply` writes the conf (root's, writable by root only, not in `created.txt`), `httpd -t` passes, and Apache then answers 403 for `config.php~`, `#config.php#`, `.config.php.swp`, `.bak` (through the link), `.orig` and `.save`, and still serves a dated copy and the `.phtml` one (which only the scan finds) and ordinary files; a rerun changes nothing; a conf of that name that refuses only `~` and `#` is rewritten, backed up first; another loaded file with the rule is enough; `--skip-deny-backups` installs nothing, with a note; a conf Apache rejects is removed, or the one it replaced put back byte for byte; a broken Apache configuration gets a note; with RHEL's `\.(php|phar)$` handler a `.phar` copy is no FAIL, and with `\.php$` it is; once the tool has moved the copies, step 7 fails nothing;
+- step 10 alone, with a stand-in for dbinst's checker: its other failures stay notes, a backup of a credential file that step 7 did not list is a FAIL, and one step 7 listed is not reported again.

@@ -54,6 +54,15 @@ Options
 --gfac-grants-fix             : grants what --gfac-grants finds missing (requires --gfac-grants)
                                 neither needs PAM; an account at a host name, which MariaDB ignores, is skipped
 
+--time-zone-grants            : checks that each account that defines, or can create, the routines of a LIMS
+                                instance's database (through a global, database or database-pattern grant, or a
+                                role; the instance's own account among them, as uslims_upgrade.php loads the stored
+                                procedures with it) has SELECT on mysql.time_zone_name, which the routines'
+                                timestamp2UTC() reads with its definer's privileges; exits 1 if one lacks it, or if
+                                a routine's definer has no account or is at a host name
+--time-zone-grants-fix        : grants what --time-zone-grants finds missing (requires --time-zone-grants)
+                                neither needs PAM; another account at a host name, which MariaDB ignores, is skipped
+
 --debug                       : increase debug output (can be used multiple times)
 
 
@@ -84,6 +93,9 @@ $grant_integrity_fix  = false;
 
 $gfac_grants          = false;
 $gfac_grants_fix      = false;
+
+$time_zone_grants     = false;
+$time_zone_grants_fix = false;
 
 $debug                = 0;
 
@@ -205,6 +217,16 @@ while( count( $u_argv ) && substr( $u_argv[ 0 ], 0, 1 ) == "-" ) {
             $gfac_grants_fix = true;
             break;
         }
+        case "--time-zone-grants": {
+            array_shift( $u_argv );
+            $time_zone_grants = true;
+            break;
+        }
+        case "--time-zone-grants-fix": {
+            array_shift( $u_argv );
+            $time_zone_grants_fix = true;
+            break;
+        }
 
       default:
         error_exit( "\nUnknown option '$u_argv[0]'\n\n$notes" );
@@ -265,8 +287,18 @@ if ( $gfac_grants_fix && !$gfac_grants ) {
 
 if ( $gfac_grants
      && ( $list || $pam_check || $pam_activate || $pam_disable || $user_add || $user_delete
-          || $add_db || $remove_db || $grant_integrity || $system_users ) ) {
+          || $add_db || $remove_db || $grant_integrity || $system_users || $time_zone_grants ) ) {
     error_exit( "--gfac-grants can not be combined with other actions\n\n$notes" );
+}
+
+if ( $time_zone_grants_fix && !$time_zone_grants ) {
+    error_exit( "--time-zone-grants-fix requires --time-zone-grants\n\n$notes" );
+}
+
+if ( $time_zone_grants
+     && ( $list || $pam_check || $pam_activate || $pam_disable || $user_add || $user_delete
+          || $add_db || $remove_db || $grant_integrity || $system_users || $gfac_grants || count( $users ) || $all_users ) ) {
+    error_exit( "--time-zone-grants can not be combined with other actions\n\n$notes" );
 }
 
 if ( $user_add && !count( $add_db ) ) {
@@ -638,6 +670,167 @@ function do_gfac_grants( $fix, $account = 'gfac', $db = 'gfac' ) {
 if ( $gfac_grants ) {
     require_once __DIR__ . "/gfac_grants.php";
     exit( do_gfac_grants( $gfac_grants_fix ) );
+}
+
+## The LIMS instances' routines and mysql.time_zone_name (time_zone_grants.php,
+## ultrascan-tickets#1447). Before check_pam(), as --gfac-grants. The accounts come from the
+## server, so SHOW GRANTS and GRANT, which take no placeholders, get only a user name that passes
+## is_sql_identifier() and a host that passes gfac_grants_host_matchable(), escaped and quoted.
+
+## What routine_creators() reads: the global grants (mysql.user) and the database grants
+## (mysql.db) that let a grantee create routines, and the roles granted (mysql.roles_mapping);
+## null if the server refuses one.
+function time_zone_routine_grants() {
+    global $db_handle;
+    $out = [];
+    foreach ( [ "SELECT User, Host FROM mysql.user WHERE Create_routine_priv = 'Y'",
+                "SELECT User, Host, Db FROM mysql.db WHERE Create_routine_priv = 'Y'",
+                "SELECT User, Host, Role FROM mysql.roles_mapping" ] as $query ) {
+        $res = mysqli_query( $db_handle, $query );
+        if ( !$res ) {
+            return null;
+        }
+        $out[] = mysqli_fetch_all( $res );
+    }
+    return $out;
+}
+
+## Whether mysql.user has the account $user@$host, as written; null if the server refuses.
+function time_zone_account_exists( $user, $host ) {
+    global $db_handle;
+    $stmt = mysqli_prepare( $db_handle, "SELECT COUNT(*) FROM mysql.user WHERE User = ? AND Host = ?" );
+    if ( !$stmt || !mysqli_stmt_bind_param( $stmt, 'ss', $user, $host ) || !mysqli_stmt_execute( $stmt ) ) {
+        return null;
+    }
+    $res = mysqli_stmt_get_result( $stmt );
+    $row = $res ? mysqli_fetch_row( $res ) : null;
+    return $row ? (int) $row[ 0 ] > 0 : null;
+}
+
+## [ [ db, definer ], ... ]: who defines the routines in the databases named like a LIMS
+## instance's; null if the server refuses.
+function time_zone_routine_definers() {
+    global $db_handle;
+    $res = mysqli_query( $db_handle, "SELECT DISTINCT ROUTINE_SCHEMA, DEFINER FROM information_schema.ROUTINES"
+                                   . " WHERE ROUTINE_SCHEMA LIKE 'uslims3\\_%'" );
+    return $res ? mysqli_fetch_all( $res ) : null;
+}
+
+## One account, as time_zone_grant_accounts() gives it: reports whether it can read
+## mysql.time_zone_name and, with $fix, grants SELECT on it. True when it can at the end.
+function time_zone_grants_account( array $a, $fix ) {
+    global $db_handle;
+    $who  = "'{$a['user']}'@'{$a['host']}'";
+    $dbs  = implode( ', ', $a[ 'dbs' ] );
+    $rows = gfac_grant_rows( $a[ 'user' ], $a[ 'host' ] );
+    if ( $rows === null ) {
+        if ( $a[ 'definer' ] && mysqli_errno( $db_handle ) == 1141 ) {
+            print "ERROR: $who defines routines in $dbs but has no account on this server, so they fail"
+                . " (error 1449) whatever is granted\n";
+        } else {
+            print "ERROR: $who: could not read its grants: " . mysqli_error( $db_handle ) . "\n";
+        }
+        return false;
+    }
+    if ( !time_zone_grant_missing( $rows ) ) {
+        print "$who ($dbs): can read mysql.time_zone_name\n";
+        return true;
+    }
+    if ( !$fix ) {
+        print "$who ($dbs): can't read mysql.time_zone_name, so timestamp2UTC() fails in the routines it defines;"
+            . " --time-zone-grants-fix grants SELECT on it\n";
+        return false;
+    }
+    $grant = time_zone_grant_statement( gfac_account_spec( $a[ 'user' ], $a[ 'host' ] ) );
+    if ( !mysqli_query( $db_handle, $grant ) ) { // NOSONAR a fixed privilege and table; user and host are checked by do_time_zone_grants() and escaped; GRANT takes no placeholders
+        global $user;
+        print "ERROR: $who: could not grant SELECT on mysql.time_zone_name: " . mysqli_error( $db_handle ) . "\n"
+            . "       This logs in as db_config.php's \$user ('$user'), which must be MariaDB root, as the roles"
+            . " write it, or an account with GRANT OPTION on mysql.time_zone_name.\n";
+        return false;
+    }
+    $rows = gfac_grant_rows( $a[ 'user' ], $a[ 'host' ] );
+    if ( $rows === null || time_zone_grant_missing( $rows ) ) {
+        print "ERROR: $who: granted, but still can't read mysql.time_zone_name\n";
+        return false;
+    }
+    print "$who ($dbs): granted SELECT on mysql.time_zone_name\n";
+    return true;
+}
+
+## Checks every account that defines, or can create, routines in a LIMS instance's database and,
+## with $fix, grants SELECT on mysql.time_zone_name where it is missing. Returns the exit code:
+## 0 when every such account the server can match has it, otherwise 1.
+function do_time_zone_grants( $fix ) {
+    global $db_handle, $system_user_list;
+    $tenants = lims_database_names( $db_handle, false, $error );
+    if ( $tenants === null ) {
+        print "ERROR: $error\n";
+        return 1;
+    }
+    if ( !count( $tenants ) ) {
+        print "no LIMS instance databases (uslims3_*) on this server; nothing to check\n";
+        return 0;
+    }
+    $grants   = time_zone_routine_grants();
+    $definers = $grants === null ? null : time_zone_routine_definers();
+    if ( $definers === null ) {
+        print "ERROR: could not read mysql.user, mysql.db, mysql.roles_mapping or information_schema.ROUTINES: "
+            . mysqli_error( $db_handle ) . "\n";
+        return 1;
+    }
+    $creators = routine_creators( $grants[ 0 ], $grants[ 1 ], $grants[ 2 ], $tenants );
+    $accounts = time_zone_grant_accounts( $creators, $definers, $tenants, $system_user_list );
+    if ( !count( $accounts ) ) {
+        print "no account defines or can create routines in the " . count( $tenants )
+            . " LIMS instance database(s); nothing to check\n";
+        return 0;
+    }
+    $rc = 0;
+    foreach ( $accounts as $who => $a ) {
+        $dbs = implode( ', ', $a[ 'dbs' ] );
+        ## A definer is checked before the host filter: its routines run as it, so one with no
+        ## account, or at a host name the server ignores, makes them fail (error 1449).
+        if ( $a[ 'definer' ] ) {
+            $exists = time_zone_account_exists( $a[ 'user' ], $a[ 'host' ] );
+            if ( $exists === null ) {
+                print "ERROR: $who: could not look it up in mysql.user: " . mysqli_error( $db_handle ) . "\n";
+                $rc = 1;
+                continue;
+            }
+            if ( !$exists ) {
+                print "ERROR: $who defines routines in $dbs but has no account on this server, so they fail"
+                    . " (error 1449) whatever is granted\n";
+                $rc = 1;
+                continue;
+            }
+            if ( !gfac_grants_host_matchable( $a[ 'host' ] ) ) {
+                print "ERROR: $who defines routines in $dbs but is at a host name, which the server ignores under"
+                    . " skip-name-resolve, so they fail (error 1449) whatever is granted\n";
+                $rc = 1;
+                continue;
+            }
+        } elseif ( !gfac_grants_host_matchable( $a[ 'host' ] ) ) {
+            print "$who: skipped; a host name, which the server ignores under skip-name-resolve\n";
+            continue;
+        }
+        if ( !is_sql_identifier( $a[ 'user' ] ) ) {
+            print "ERROR: $who ($dbs): skipped; this tool grants only to a user name"
+                . " of letters, digits, _ and \$\n";
+            $rc = 1;
+            continue;
+        }
+        if ( !time_zone_grants_account( $a, $fix ) ) {
+            $rc = 1;
+        }
+    }
+    return $rc;
+}
+
+if ( $time_zone_grants ) {
+    require_once __DIR__ . "/gfac_grants.php";
+    require_once __DIR__ . "/time_zone_grants.php";
+    exit( do_time_zone_grants( $time_zone_grants_fix ) );
 }
 
 ## pam required functions below

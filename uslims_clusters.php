@@ -2765,24 +2765,18 @@ if ( !count( $use_dbs ) ) {
     }
 }
 
-## Each database's docroot comes from the instance inventory, not from its name.
+## Each database's docroot is uslims3/<dbname>, once the instance inventory finds its config resolves to it.
 $inventory = lims_instance_inventory( $wwwpath, exec( 'ls -d ~us3' ), $use_config_file );
-foreach ( $inventory[ 'notes' ] as $note ) {
-    echo "note: $note\n";
-}
 foreach ( $inventory[ 'errors' ] as $error ) {
     echo "instance inventory: $error\n";
 }
-$instance_dir = [];
-foreach ( $inventory[ 'configs' ] as $label => $cfg ) {
-    $instance_dir[ $cfg[ 'dbname' ] ] = $inventory[ 'dirs' ][ $label ];
-}
+$instance_dir = $inventory[ 'dirs' ];
 
 foreach ( $use_dbs as $use_db ) {
     echoline( '-', $flen );
     echo "dbinst: $use_db\n";
     if ( !isset( $instance_dir[ $use_db ] ) ) {
-        echo "no readable instance config under /srv/www/htdocs/uslims3 names $use_db; not checked\n";
+        echo "no config under $wwwpath/uslims3/$use_db names $use_db; not checked\n";
         continue;
     }
     check_db_config( $use_db, $instance_dir[ $use_db ] );

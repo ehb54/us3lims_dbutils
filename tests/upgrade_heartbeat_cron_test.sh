@@ -50,7 +50,7 @@ has()  { grep -qF -- "$1" output && ok "$2" || { bad "$2"; echo "     wanted: $1
 hasnt() { grep -qF -- "$1" output && { bad "$2"; sed 's/^/     got: /' output; } || ok "$2"; }
 
 # The pure parts
-{ echo '<?php'; awk '/^function (lims_upgrade_cron_mark|heartbeat_cron_line|crontab_with_heartbeat|cron_places_running)\(/,/^}/' "$repo/uslims_upgrade.php"; } > f.php
+{ echo '<?php'; awk '/^function (lims_upgrade_cron_mark|heartbeat_cron_line|heartbeat_cron_comment|crontab_with_heartbeat|crontab_heartbeat_commented|cron_places_running)\(/,/^}/' "$repo/uslims_upgrade.php"; } > f.php
 H0=/home/us3/lims/bin/dispatch_heartbeat_check.php
 r=$(cd "$repo" && php -r 'require "utility.php"; require $argv[1];
     echo json_encode([crontab_with_heartbeat("SHELL=/bin/bash\n# keep\n\n", "/h/d.php"), crontab_with_heartbeat("", "/h/d.php"),
@@ -58,9 +58,11 @@ r=$(cd "$repo" && php -r 'require "utility.php"; require $argv[1];
                       cron_places_running(["us3" => "", "/etc/crontab" => "#lims-upgrade#*/5 * * * * us3 php /h/dispatch_heartbeat_check.php\n",
                                            "/etc/cron.d/a" => "*/5 * * * * root /usr/bin/php /h/dispatch_heartbeat_check.php\n",
                                            "/etc/cron.d/inv" => "0 1 * * * us3 /usr/bin/test -f /h/dispatch_heartbeat_check.php\n"], "dispatch_heartbeat_check.php")]);' "$fixture/f.php")
-want='["SHELL=\/bin\/bash\n# keep\n#lims-upgrade#*\/5 * * * * us3 \/usr\/bin\/php \/h\/d.php >\/dev\/null 2>&1\n","#lims-upgrade#*\/5 * * * * us3 \/usr\/bin\/php \/h\/d.php >\/dev\/null 2>&1\n","x\n#lims-upgrade#*\/5 * * * * us3 \/usr\/bin\/php \/h\/d.php >\/dev\/null 2>&1\n",["\/etc\/crontab","\/etc\/cron.d\/a"]]'
+# The comment line above the heartbeat line (ultrascan-tickets#1449)
+C='# LIMS dispatch heartbeat check (uslims_upgrade.php): every 5 minutes, alerts the site administrator when the dispatch worker has stopped'
+want='["SHELL=\/bin\/bash\n# keep\n'"$C"'\n#lims-upgrade#*\/5 * * * * us3 \/usr\/bin\/php \/h\/d.php >\/dev\/null 2>&1\n","'"$C"'\n#lims-upgrade#*\/5 * * * * us3 \/usr\/bin\/php \/h\/d.php >\/dev\/null 2>&1\n","x\n'"$C"'\n#lims-upgrade#*\/5 * * * * us3 \/usr\/bin\/php \/h\/d.php >\/dev\/null 2>&1\n",["\/etc\/crontab","\/etc\/cron.d\/a"]]'
 [ "$r" = "$want" ] \
-    && ok "crontab_with_heartbeat() appends the marked line after the text, ending in one newline; cron_places_running() counts a commented-out run and not test -f" \
+    && ok "crontab_with_heartbeat() appends its comment line and the marked line after the text, ending in one newline; cron_places_running() counts a commented-out run and not test -f" \
     || { bad "pure functions"; echo "     got:    $r"; echo "     wanted: $want"; }
 
 # lims_cron_line_program(): what a line runs, through the wrappers LIMS crontabs use
@@ -120,8 +122,8 @@ cmp -s /etc/crontab crontab.orig && ok "--check writes nothing" || bad "--check 
 run --apply
 has "/etc/crontab: dispatch heartbeat check added, commented out with #lims-upgrade#; it comes back on with the other LIMS lines" "--apply adds it"
 has "changes=1" "... as one change"
-{ cat crontab.orig; echo "#lims-upgrade#$LINE"; } > crontab.want
-cmp -s /etc/crontab crontab.want && ok "... at the end of /etc/crontab, the other lines unchanged" || { bad "/etc/crontab after --apply:"; cat /etc/crontab; }
+{ cat crontab.orig; echo "$C"; echo "#lims-upgrade#$LINE"; } > crontab.want
+cmp -s /etc/crontab crontab.want && ok "... at the end of /etc/crontab, below a comment line saying what it does, the other lines unchanged" || { bad "/etc/crontab after --apply:"; cat /etc/crontab; }
 cmp -s backups/crontab crontab.orig && ok "... the original backed up" || bad "no backup of the original /etc/crontab"
 # The roles' printed restore turns it on, in the line the roles' own cron task writes
 sed -E '/gridctl(_pro|_dev)?[.]php/!s/^#lims-upgrade#//' /etc/crontab | grep -qxF "$LINE" && ok "the roles' restore sed turns it on as the roles write it" || bad "restore did not give the roles' line"
@@ -175,8 +177,43 @@ rm us3.broken
 # No /etc/crontab at all: created with the line
 rm -f /etc/crontab
 run --apply
-[ "$(cat /etc/crontab)" = "#lims-upgrade#$LINE" ] && ok "no /etc/crontab: created holding the line" || { bad "/etc/crontab created as:"; cat /etc/crontab; }
+[ "$(cat /etc/crontab)" = "$C"$'\n'"#lims-upgrade#$LINE" ] && ok "no /etc/crontab: created holding the comment and the line" || { bad "/etc/crontab created as:"; cat /etc/crontab; }
 grep -qxF /etc/crontab backups/created.txt && ok "... and listed in created.txt" || bad "created /etc/crontab not in created.txt"
+
+# A heartbeat line an earlier run added without its comment (ultrascan-tickets#1449): the tool adds the comment above it
+r=$(cd "$repo" && php -r 'require "utility.php"; require $argv[1]; $l = heartbeat_cron_line("/h/d.php"); $m = lims_upgrade_cron_mark(); $c = heartbeat_cron_comment();
+    $cases = [ "a\n$m$l\n", "a\n$l\n", "$m$l", "#Ansible: dispatch heartbeat\n$l\n", "$c\n$m$l\n",
+               "$m*/12 * * * * us3 /usr/bin/cronic php /x/cluster_status.php\n$m$l\n", "a\n*/5 * * * * us3 /usr/bin/php /h/other.php\n" ];
+    $out = [];
+    foreach ($cases as $t) {
+        $new = crontab_heartbeat_commented($t, "/h/d.php", $n);
+        $above = strpos($new, "$c\n$m$l") !== false || strpos($new, "$c\n$l") !== false;
+        $out[] = $n . ":" . ($n ? ($above && str_replace("$c\n", "", $new) === $t ? "y" : "n") : ($new === $t ? "same" : "changed"));
+    }
+    echo implode(" ", $out);' "$fixture/f.php")
+want="1:y 1:y 1:y 0:same 0:same 1:y 0:same"
+[ "$r" = "$want" ] && ok "crontab_heartbeat_commented() adds the comment above an earlier run's line, marked or not, and leaves one under any comment (the roles' #Ansible: line too) alone" \
+    || { bad "crontab_heartbeat_commented()"; echo "     got:    $r"; echo "     wanted: $want"; }
+r=$(cd "$repo" && php -r 'require "utility.php"; require $argv[1]; echo json_encode(crontab_heartbeat_commented("SHELL=/bin/bash\n#lims-upgrade#*/12 * * * * us3 php /x/cluster_status.php\n#lims-upgrade#" . heartbeat_cron_line("/h/d.php") . "\n", "/h/d.php"));' "$fixture/f.php")
+want='"SHELL=\/bin\/bash\n#lims-upgrade#*\/12 * * * * us3 php \/x\/cluster_status.php\n'"$C"'\n#lims-upgrade#*\/5 * * * * us3 \/usr\/bin\/php \/h\/d.php >\/dev\/null 2>&1\n"'
+[ "$r" = "$want" ] && ok "... right above the heartbeat line, every other line kept" || { bad "comment placement"; echo "     got:    $r"; echo "     wanted: $want"; }
+{ cat crontab.orig; echo "#lims-upgrade#$LINE"; } > /etc/crontab
+cp /etc/crontab crontab.uncommented
+run --check
+has "[todo ] /etc/crontab: add a comment line above the dispatch heartbeat check (\"$C\")" "--check lists the comment line for an earlier run's heartbeat line"
+cmp -s /etc/crontab crontab.uncommented && ok "... and writes nothing" || bad "--check wrote /etc/crontab"
+run --apply
+{ cat crontab.orig; echo "$C"; echo "#lims-upgrade#$LINE"; } > crontab.want
+cmp -s /etc/crontab crontab.want && ok "--apply adds it above the line, every other line kept" || { bad "/etc/crontab after adding the comment:"; cat /etc/crontab; }
+cmp -s backups/crontab crontab.uncommented && ok "... the original backed up" || bad "no backup before adding the comment"
+has "changes=1" "... as one change"
+run --apply
+cmp -s /etc/crontab crontab.want && has "[ok   ] a cron line runs the dispatch heartbeat check (/etc/crontab)" "a rerun leaves it as it is" || bad "a rerun changed /etc/crontab"
+# The roles' line, under its own #Ansible: comment, is left as the roles keep it
+printf '#Ansible: dispatch heartbeat\n%s\n' "$LINE" > /etc/crontab
+cp /etc/crontab crontab.roles
+run --apply
+cmp -s /etc/crontab crontab.roles && ok "a heartbeat line under the roles' #Ansible: comment is left alone" || { bad "the roles' line changed:"; cat /etc/crontab; }
 
 [ $fail = 0 ] && echo "upgrade heartbeat cron: all passed" || echo "upgrade heartbeat cron: FAILURES"
 exit $fail
