@@ -758,3 +758,127 @@ function charset_keep_by_db( array $specs ) {
     }
     return $out;
 }
+
+## ------------------------------------------------------------------ the server's default (uslims_charset.php --server-default)
+
+## The drop-in that sets the server's default, and its text: the file README.md's "Upgrading a host" step 8
+## had the operator write by hand, the same one us3lims-roles keeps with lims_db_charset_standard: true.
+function charset_server_default_file() {
+    return '/etc/my.cnf.d/server-charset.cnf';
+}
+function charset_server_default_text() {
+    return "[mysqld]\ncharacter-set-server = utf8mb4\ncollation-server     = " . charset_target_collation() . "\n";
+}
+
+## The option files MariaDB's server reads, starting from $roots, as
+## [ file, group, option, value, line ] per option the server reads, in the order it reads them:
+## !include files and each !includedir's *.cnf, sorted by name, where the line stands. $text gives a
+## file's text in place of what is on disk ($text[ path ] === null: the file is not there), so a change
+## can be judged before it is written. Option names are read as the server does: '_' as '-', a 'loose-'
+## prefix dropped. The groups are the server's: [mysqld], [server], [mariadb], [mariadbd],
+## [client-server], [galera], and a version's own ([mariadb-10.11]) only for $version, the server's
+## major.minor (every version's when null). Pure but for reading the files and directories.
+function mariadb_server_options( array $roots, array $text = [], $version = null ) {
+    $versioned = $version === null ? '[0-9.]+' : preg_quote( (string) $version, '/' );
+    $groups = '/^(mysqld|server|mariadb|mariadbd|client-server|galera|(?:mysqld|mariadb|mariadbd)-' . $versioned . ')$/';
+    $out  = [];
+    $seen = [];
+    $read = function ( $file ) use ( &$read, &$out, &$seen, $text, $groups ) {
+        if ( isset( $seen[ $file ] ) ) {
+            return;
+        }
+        $seen[ $file ] = true;
+        $body = array_key_exists( $file, $text ) ? $text[ $file ] : ( is_file( $file ) ? @file_get_contents( $file ) : null );
+        if ( $body === null || $body === false ) {
+            return;
+        }
+        $group = '';
+        foreach ( preg_split( '/\r?\n/', (string) $body ) as $n => $line ) {
+            $line = trim( $line );
+            if ( preg_match( '/^!include\s+(\S.*)$/', $line, $m ) ) {
+                $read( trim( $m[ 1 ] ) );
+            } elseif ( preg_match( '/^!includedir\s+(\S.*)$/', $line, $m ) ) {
+                $dir   = rtrim( trim( $m[ 1 ] ), '/' );
+                $names = is_dir( $dir ) ? ( @scandir( $dir ) ?: [] ) : [];
+                foreach ( array_keys( $text ) as $path ) {
+                    if ( dirname( $path ) === $dir && $text[ $path ] !== null ) {
+                        $names[] = basename( $path );
+                    }
+                }
+                $names = array_unique( $names );
+                sort( $names, SORT_STRING );
+                foreach ( $names as $name ) {
+                    if ( substr( $name, -4 ) === '.cnf' ) {
+                        $read( "$dir/$name" );
+                    }
+                }
+            } elseif ( preg_match( '/^\[\s*([^\]]+?)\s*\]/', $line, $m ) ) {
+                $group = strtolower( $m[ 1 ] );
+            } elseif ( $line !== '' && $line[ 0 ] !== '#' && $line[ 0 ] !== ';'
+                       && preg_match( $groups, $group )
+                       && preg_match( '/^([A-Za-z0-9_-]+)\s*(?:=\s*(.*?))?\s*$/', $line, $m ) ) {
+                $option = preg_replace( '/^loose-/', '', str_replace( '_', '-', strtolower( $m[ 1 ] ) ) );
+                $value  = trim( (string) ( $m[ 2 ] ?? '' ), "\"' \t" );
+                $out[] = [ 'file' => $file, 'group' => $group, 'option' => $option, 'value' => $value, 'line' => $n + 1 ];
+            }
+        }
+    };
+    foreach ( $roots as $root ) {
+        $read( $root );
+    }
+    return $out;
+}
+
+## The major.minor of a server's VERSION() ("10.11.6-MariaDB-log" -> "10.11"), or null. Pure.
+function mariadb_major_minor( $version ) {
+    return preg_match( '/^(\d+\.\d+)/', (string) $version, $m ) ? $m[ 1 ] : null;
+}
+
+## The option files a server on this host reads first: /etc/my.cnf (EL) and /etc/mysql/my.cnf (Debian).
+function mariadb_option_roots() {
+    return [ '/etc/my.cnf', '/etc/mysql/my.cnf' ];
+}
+
+## Of mariadb_server_options() $options, the last setting of each of the server's default character set
+## and collation, as the server takes them: [ 'character-set-server' => setting or null, 'collation-server' => ... ]. Pure.
+function charset_server_default_settings( array $options ) {
+    $last = [ 'character-set-server' => null, 'collation-server' => null ];
+    foreach ( $options as $o ) {
+        if ( array_key_exists( $o[ 'option' ], $last ) ) {
+            $last[ $o[ 'option' ] ] = $o;
+        }
+    }
+    return $last;
+}
+
+## Why $options, read with the drop-in $dropin in place, would not give the server utf8mb4 with the
+## standard collation as its default: the drop-in not read at all, or a setting read after it that
+## differs, by file and line. Empty when the server would take the standard. Pure.
+function charset_server_default_overrides( array $options, $dropin ) {
+    if ( !in_array( $dropin, array_column( $options, 'file' ), true ) ) {
+        return [ "the server does not read $dropin: no option file has an !includedir of " . dirname( $dropin ) ];
+    }
+    $problems = [];
+    foreach ( charset_server_default_settings( $options ) as $option => $o ) {
+        $want = $option === 'character-set-server' ? 'utf8mb4' : charset_target_collation();
+        if ( $o !== null && strtolower( $o[ 'value' ] ) !== $want ) {
+            $problems[] = "{$o['file']} line {$o['line']} ([{$o['group']}]) sets $option = {$o['value']}, and the server reads it after $dropin";
+        }
+    }
+    return $problems;
+}
+
+## The last --character-set-server and --collation-server in "my_print_defaults --mysqld" $output, as MariaDB
+## itself reads its option files: [ option => value or null ]. Pure.
+function charset_print_defaults_values( $output ) {
+    $last = [ 'character-set-server' => null, 'collation-server' => null ];
+    foreach ( preg_split( '/\r?\n/', (string) $output ) as $line ) {
+        if ( preg_match( '/^--(?:loose-)?([A-Za-z_-]+)=(.*)$/', trim( $line ), $m ) ) {
+            $option = str_replace( '_', '-', strtolower( $m[ 1 ] ) );
+            if ( array_key_exists( $option, $last ) ) {
+                $last[ $option ] = trim( $m[ 2 ] );
+            }
+        }
+    }
+    return $last;
+}

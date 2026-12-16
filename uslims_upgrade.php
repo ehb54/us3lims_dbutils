@@ -245,8 +245,8 @@ Options
                                (also one its sbatch_directives charge, which then replaces an
                                account that is only a TODO), workdir and env_script_lines; the
                                template's fill in those it lacks (or has only a TODO for), and the
-                               cluster's partition and limits come from the template. Conversion
-                               leaves the entry inactive: check its values, then turn it on with
+                               cluster's partition and limits come from the template; submittype
+                               becomes 'slurm' and 'airavata' false. Conversion leaves the entry inactive: check its values, then turn it on with
                                uslims_clusters.php (--activate name).
 --remove-retired             : remove the inactive cluster entries that are left over from Airavata or
                                another scheduler, and have
@@ -262,6 +262,9 @@ Options
 --site-admin-email address   : who receives the site's submission-failure and outage notices
                                (\$global_site_admin_email); sets or changes it. Needed when listen-config.php
                                still has the roles' former default address, which it then also replaces there.
+                               One address only: common and gridctl also send those notices from it (From:,
+                               Reply-To:), where a list is not a valid address. For several recipients, give
+                               a mail alias or list that forwards to them.
 --single-tenant yes|no       : yes on an appliance (one institution), no on a shared host; sets or changes it.
                                'no' also downgrades a busy sinfo node from this run's own FAIL to a note,
                                since someone else's work on a shared cluster is not this upgrade's business
@@ -417,6 +420,11 @@ while ( count( $u_argv ) && substr( $u_argv[ 0 ], 0, 1 ) == "-" ) {
             break;
         case "--site-admin-email":
             $site_admin_email = trim( (string) opt_value( $u_argv, $opt ) );
+            if ( preg_match( '/[,;\s]/', $site_admin_email ) ) {
+                error_exit( "--site-admin-email takes one address, not '$site_admin_email': common and gridctl also send"
+                            . " the notices from it, where a list is not a valid address. For several recipients, give"
+                            . " a mail alias or list that forwards to them" );
+            }
             if ( !filter_var( $site_admin_email, FILTER_VALIDATE_EMAIL ) && $site_admin_email !== 'root@localhost' ) {
                 error_exit( "--site-admin-email takes an email address, not '$site_admin_email'" );
             }
@@ -1013,6 +1021,38 @@ function write_file( $path, $contents, $verify = true ) {
 ## stdout and $errors its stderr, kept apart so a caller can both read a value
 ## the command printed and report why it failed. ssh writes banners and warnings
 ## to stderr, so merging the two would corrupt a parsed result.
+## The "key value" lines "ssh -G" prints, keys lowercased, the first of a repeated key kept. Pure.
+function ssh_g_values( $text ) {
+    $values = [];
+    foreach ( explode( "\n", (string) $text ) as $line ) {
+        if ( preg_match( '/^(\S+)\s+(.*\S)\s*$/', $line, $m ) && !array_key_exists( strtolower( $m[ 1 ] ), $values ) ) {
+            $values[ strtolower( $m[ 1 ] ) ] = $m[ 2 ];
+        }
+    }
+    return $values;
+}
+
+## Where an account's ssh reaches a login, from its "ssh -G" values $g (an alias in its ~/.ssh/config,
+## HostName and Port, maps the login's host to another): [ 'host', 'port', 'lookup', 'alias' ]. lookup is
+## the name ssh looks the host key up under in known_hosts and ssh-keyscan's lines carry: HostKeyAlias
+## when set, else host, as [host]:port off port 22. Without $g, the login's $host and $port. Pure.
+function ssh_host_key_target( array $g, $host, $port ) {
+    $host  = isset( $g[ 'hostname' ] ) && $g[ 'hostname' ] !== '' ? $g[ 'hostname' ] : (string) $host;
+    $port  = isset( $g[ 'port' ] ) && ctype_digit( $g[ 'port' ] ) ? (int) $g[ 'port' ] : (int) $port;
+    $alias = isset( $g[ 'hostkeyalias' ] ) && strtolower( $g[ 'hostkeyalias' ] ) !== 'none' ? $g[ 'hostkeyalias' ] : '';
+    return [ 'host' => $host, 'port' => $port, 'alias' => $alias,
+             'lookup' => $alias !== '' ? $alias : ( $port === 22 ? $host : "[$host]:$port" ) ];
+}
+
+## ssh-keyscan's $keys, each line's host field put as $target's lookup name (HostKeyAlias), so ssh finds
+## them; unchanged without an alias. Pure.
+function host_keys_for_target( $keys, array $target ) {
+    if ( $target[ 'alias' ] === '' ) {
+        return $keys;
+    }
+    return preg_replace( '/^[^#\s]\S*(?=\s)/m', $target[ 'alias' ], (string) $keys );
+}
+
 function run_as( $account, $cmd, &$output = null, &$errors = null ) {
     list( $out, $err, $rc ) = capture( 'su -s /bin/sh ' . escapeshellarg( $account ) . ' -c ' . escapeshellarg( $cmd ) );
     $output = trim( $out );
@@ -1315,11 +1355,42 @@ function heartbeat_cron_line( $script ) {
     return "*/5 * * * * us3 /usr/bin/php $script >/dev/null 2>&1";
 }
 
-## /etc/crontab's text with the heartbeat line added at its end, off like the other LIMS lines while the
-## host is idle, so it comes back on with them. Ends in a newline, which cron needs. Pure.
+## The comment line above the heartbeat line in /etc/crontab, as the other LIMS lines have one. Pure.
+function heartbeat_cron_comment() {
+    return "# LIMS dispatch heartbeat check (uslims_upgrade.php): every 5 minutes, alerts the site administrator"
+         . " when the dispatch worker has stopped";
+}
+
+## /etc/crontab's text with the heartbeat line added at its end, below its comment line, off like the other
+## LIMS lines while the host is idle, so it comes back on with them. Ends in a newline, which cron needs. Pure.
 function crontab_with_heartbeat( $text, $script ) {
     $base = rtrim( (string) $text, "\n" );
-    return ( $base === '' ? '' : "$base\n" ) . lims_upgrade_cron_mark() . heartbeat_cron_line( $script ) . "\n";
+    return ( $base === '' ? '' : "$base\n" ) . heartbeat_cron_comment() . "\n"
+         . lims_upgrade_cron_mark() . heartbeat_cron_line( $script ) . "\n";
+}
+
+## /etc/crontab's $text with heartbeat_cron_comment() put above each heartbeat line an earlier run added
+## (heartbeat_cron_line(), marked or not) that has no comment line right above it. A comment there of
+## any kind (us3lims-roles' "#Ansible: ..." among them) is left as it is. $added: how many. Pure.
+function crontab_heartbeat_commented( $text, $script, &$added = null ) {
+    $added = 0;
+    $mark  = lims_upgrade_cron_mark();
+    $lines = explode( "\n", (string) $text );
+    $out   = [];
+    foreach ( $lines as $i => $line ) {
+        $bare = strpos( $line, $mark ) === 0 ? substr( $line, strlen( $mark ) ) : $line;
+        if ( trim( $bare ) === heartbeat_cron_line( $script ) ) {
+            $above = $i > 0 ? trim( $lines[ $i - 1 ] ) : '';
+            $comment = $above !== '' && $above[ 0 ] === '#' && strpos( $above, $mark ) !== 0
+                       && lims_cron_line_program( $above, true, $account, true ) === '';
+            if ( !$comment ) {
+                $out[] = heartbeat_cron_comment();
+                ++$added;
+            }
+        }
+        $out[] = $line;
+    }
+    return implode( "\n", $out );
 }
 
 ## A live LIMS cron line: one that runs a LIMS program (lims_cron_line_program()), as step 1's idle check
@@ -2137,6 +2208,35 @@ function processes( $regex ) {
     return $found;
 }
 
+## The processes running a program from /opt/ultrascan3/bin, in "ps -eo pid=,user=,args=" $ps_output:
+## [ pid => [ 'user' => name, 'program' => the program's file name ] ]. This script's own process and
+## its parent ($mine) are left out. Pure.
+function ultrascan_processes( $ps_output, array $mine = [] ) {
+    $found = [];
+    foreach ( explode( "\n", (string) $ps_output ) as $line ) {
+        if ( !preg_match( '#^\s*(\d+)\s+(\S+)\s+/opt/ultrascan3/bin/(\S+)#', $line, $m ) || in_array( (int) $m[ 1 ], $mine, true ) ) {
+            continue;
+        }
+        $found[ (int) $m[ 1 ] ] = [ 'user' => $m[ 2 ], 'program' => basename( $m[ 3 ] ) ];
+    }
+    return $found;
+}
+
+## ultrascan_processes() as one line per user, so an operator can tell the users' desktops from
+## analysis jobs: "alice: us (pid 4100), us_somo (pid 4105)". Pure.
+function ultrascan_process_lines( array $found ) {
+    $by_user = [];
+    foreach ( $found as $pid => $p ) {
+        $by_user[ $p[ 'user' ] ][] = "{$p['program']} (pid $pid)";
+    }
+    ksort( $by_user );
+    $lines = [];
+    foreach ( $by_user as $user => $programs ) {
+        $lines[] = "$user: " . implode( ', ', $programs );
+    }
+    return $lines;
+}
+
 ## The running jobmonitors, each as [ pid, db, gfacID ]. $error is set when the
 ## process list could not be read, which must not read as "none running".
 function jobmonitors( &$error = null ) {
@@ -2158,11 +2258,50 @@ function jobmonitors( &$error = null ) {
     return $jms;
 }
 
-## Cleanup claims that are still live: taken within the hour, or whose owning
-## process is still alive. An older claim with a dead owner was abandoned.
-function cleanup_claims( $us3_home ) {
+## The job log directories where a live cleanup claim can be, under $joblog (~us3/lims/etc/joblog). gridctl
+## takes a job's claim only while gfac.analysis lists the job (resolve_and_cleanup_job() counts its row
+## first), and its holder, a jobmonitor, deletes that row just before it lets the claim go. So a live
+## claim is in the directory of a job in $rows (gfac.analysis: us3_db, gfacID, cluster,
+## metaschedulerClusterExecuting) or of one a running jobmonitor names ($monitors: db, gfacID). gridctl
+## names a job's directory <gfacID> or <gfacID>@<cluster>. Only those directories are looked at, not
+## every job's: a host keeps one for each job it has ever run (ultrascan-tickets#1449). The database's
+## directory is read only when a job of it is named, without a look into each job's.
+function cleanup_claim_dirs( $joblog, array $rows, array $monitors ) {
+    $jobs = [];
+    foreach ( $rows as $r ) {
+        $jobs[] = [ (string) ( $r[ 'us3_db' ] ?? '' ), (string) ( $r[ 'gfacID' ] ?? '' ) ];
+    }
+    foreach ( $monitors as $m ) {
+        $jobs[] = [ (string) ( $m[ 'db' ] ?? '' ), (string) ( $m[ 'gfacID' ] ?? '' ) ];
+    }
+    $entries = [];
+    $dirs    = [];
+    foreach ( $jobs as list( $db, $gfacID ) ) {
+        if ( !preg_match( '/^[A-Za-z0-9_]+$/', $db ) || $gfacID === '' || strpbrk( $gfacID, "/\0" ) !== false
+             || $gfacID === '.' || $gfacID === '..' ) {
+            continue;
+        }
+        if ( !isset( $entries[ $db ] ) ) {
+            $entries[ $db ] = is_dir( "$joblog/$db" ) ? ( @scandir( "$joblog/$db" ) ?: [] ) : [];
+        }
+        foreach ( $entries[ $db ] as $entry ) {
+            if ( $entry === $gfacID || strpos( $entry, "$gfacID@" ) === 0 ) {
+                $dirs[ "$joblog/$db/$entry" ] = true;
+            }
+        }
+    }
+    return array_keys( $dirs );
+}
+
+## The live cleanup claims in the job log directories $dirs (cleanup_claim_dirs()): taken within the
+## hour, or whose owning process is still alive. An older claim with a dead owner was abandoned.
+function cleanup_claims( array $dirs ) {
     $claims = [];
-    foreach ( glob( "$us3_home/lims/etc/joblog/*/*/cleanup.claim" ) ?: [] as $claim ) {
+    foreach ( $dirs as $dir ) {
+        $claim = "$dir/cleanup.claim";
+        if ( !is_dir( $claim ) ) {
+            continue;
+        }
         $owner = (int) @file_get_contents( "$claim/owner" );
         $age   = time() - (int) @filemtime( $claim );
         ## A recorded owner's liveness is authoritative
@@ -2176,10 +2315,17 @@ function cleanup_claims( $us3_home ) {
             $owner_alive = @posix_kill( $owner, 0 ) || posix_get_last_error() !== 3;
         }
         if ( $owner_alive || ( !$owner && $age < 3600 ) ) {
-            $claims[] = basename( dirname( $claim ) ) . ( $owner ? " (pid $owner)" : '' );
+            $claims[] = basename( $dir ) . ( $owner ? " (pid $owner)" : '' );
         }
     }
     return $claims;
+}
+
+## The jobs gfac.analysis lists, as cleanup_claim_dirs() reads them, or null when it can't be read.
+function analysis_job_keys( $gdb, $schema = 'gfac' ) {
+    sql_identifier_or_die( $schema );
+    $res = mysqli_query( $gdb, "SELECT us3_db, gfacID, cluster, metaschedulerClusterExecuting FROM $schema.analysis" ); // NOSONAR $schema is validated above
+    return $res ? mysqli_fetch_all( $res, MYSQLI_ASSOC ) : null;
 }
 
 ## LIMS cron entries that are still live, as [ where => lines ]. Keys are 'us3'
@@ -2328,30 +2474,55 @@ foreach ( $cs_problems as $problem ) {
 }
 if ( $cs_problems && !$status_mode ) {
     error_exit( "do step 8 of README.md's \"Upgrading a host\" first: php uslims_charset.php --convert-shared, then with --apply;"
-                . " then set the server's default to utf8mb4 with utf8mb4_unicode_ci (us3lims-roles: lims_db_charset_standard: true;"
-                . " by hand, character-set-server = utf8mb4 and collation-server = utf8mb4_unicode_ci in a [mysqld] drop-in)"
-                . " and restart MariaDB. Nothing was changed" );
+                . " then set the server's default to utf8mb4 with utf8mb4_unicode_ci and restart MariaDB: as root,"
+                . " php uslims_charset.php --server-default, then with --apply (us3lims-roles: lims_db_charset_standard: true)."
+                . " Nothing was changed" );
 }
 $stack = upgrade_stack_checkouts( $gridctl_dir, __DIR__, $wwwpath, $us3_home,
                                   $inventory[ 'dirs' ], $inventory[ 'host_dirs' ] );
 
-## Each refused checkout is moved to its own repository's branch in db_config.php's $repo_branches.
+## The repository a stack checkout labelled $label (upgrade_stack_checkouts()) is a checkout of, for a
+## directory that is not a checkout and so can't say: an instance's is dbinst. Pure.
+function stack_checkout_repository( $label ) {
+    $repos = [ 'gridctl' => 'us3lims_gridctl', 'dbutils' => 'us3lims_dbutils', 'us3_sql' => 'us3_sql',
+               'common' => 'us3lims_common', 'webinfo' => 'us3lims_webinfo', 'default' => 'us3lims_webinfo',
+               'uslims3_newlims' => 'us3lims_newinst' ];
+    return $repos[ $label ] ?? 'us3lims_dbinst';
+}
+
+## Each refused checkout ($dirs: label => directory) is moved to its own repository's branch in
+## db_config.php's $repo_branches. A directory that is not a git checkout (an untracked copy, such as a
+## webinfo copied into place years ago) is named as one, with its repository, and made a checkout in
+## place by uslims_git_info.php --checkout-in-place, which keeps config.php and the instance directories.
 function stale_checkout_remedy( array $dirs, $db_config ) {
     $repos = config_vars( $db_config )['repo_branches'] ?? [];
     $repos = is_array( $repos ) ? $repos : [];
     $cmds = '';
     $sets = '';
     $note = '';
-    foreach ( array_unique( $dirs ) as $dir ) {
+    $nots = '';
+    foreach ( array_unique( $dirs ) as $label => $dir ) {
         $git    = 'git -c safe.directory=* -C ' . escapeshellarg( $dir );
-        $repo   = basename( trim( (string) shell_exec( "$git remote get-url origin 2>/dev/null" ) ) );
+        $top    = trim( (string) shell_exec( "$git rev-parse --show-toplevel 2>/dev/null" ) );
+        $is_checkout = $top !== '' && realpath( $top ) === realpath( $dir );
+        $repo   = $is_checkout ? basename( trim( (string) shell_exec( "$git remote get-url origin 2>/dev/null" ) ) ) : '';
         $repo   = preg_replace( '/\.git$/', '', $repo );
+        $repo   = $repo !== '' ? $repo : stack_checkout_repository( (string) $label );
         $url    = "https://github.com/ehb54/$repo.git";
         $branch = trim( (string) ( $repos[ $url ] ?? '' ) );
-        $now    = trim( (string) shell_exec( "$git branch --show-current 2>/dev/null" ) );
-        if ( $repo === '' || $branch === '' || strpos( $branch, 'SET-' ) === 0 ) {
+        $now    = $is_checkout ? trim( (string) shell_exec( "$git branch --show-current 2>/dev/null" ) ) : '';
+        if ( $branch === '' || strpos( $branch, 'SET-' ) === 0 ) {
             $sets .= "\n  set \$repo_branches[\"$url\"] in $db_config to this release's branch ("
                    . ( $branch === '' ? 'it has none' : "it is '$branch'" ) . ", which $dir needs)";
+        }
+        if ( !$is_checkout ) {
+            $nots .= "\n  $dir is not a git checkout (an untracked copy of $repo): make it a checkout of $repo's branch in place,"
+                   . " keeping config.php and the instance directories under it, as root from this directory:"
+                   . "\n    php uslims_git_info.php --checkout-in-place " . escapeshellarg( $dir )
+                   . "    (it lists the files that differ from the branch; then again with --apply)";
+            continue;
+        }
+        if ( $branch === '' || strpos( $branch, 'SET-' ) === 0 ) {
             continue;
         }
         $owner = function_exists( 'posix_getpwuid' ) ? ( posix_getpwuid( (int) @fileowner( $dir ) )['name'] ?? 'root' ) : 'root';
@@ -2364,7 +2535,10 @@ function stale_checkout_remedy( array $dirs, $db_config ) {
         }
         $cmds .= "\n    $g fetch --tags && $g checkout $b && if $g symbolic-ref -q HEAD >/dev/null; then $g pull --ff-only; fi";
     }
-    return $sets !== '' ? "\nFirst$sets\nthen rerun for the commands." : $cmds . ( $note !== '' ? "\nThen$note" : '' );
+    if ( $sets !== '' ) {
+        return "\nFirst$sets\nthen rerun for the commands." . $nots;
+    }
+    return $nots . $cmds . ( $note !== '' ? "\nThen$note" : '' );
 }
 
 $stale = [];
@@ -2372,7 +2546,7 @@ foreach ( $stack as $label => $dir ) {
     $version = repo_version( $dir );
     $commit  = repo_commit( $dir );
     if ( $version === null ) {
-        report( 'FAIL', "$label ($dir) has no readable VERSION; cannot tell which release is deployed" );
+        report( 'FAIL', "$label ($dir) has no readable VERSION$commit; cannot tell which release is deployed" );
         $stale[] = $label;
     } elseif ( !version_at_least( $version, $required_version ) ) {
         report( 'FAIL', "$label ($dir) is $version$commit" );
@@ -2384,7 +2558,7 @@ foreach ( $stack as $label => $dir ) {
 if ( $stale ) {
     error_exit( "php uslims_jobs.php --busy must say idle before gridctl moves, since this release's monitors"
                 . " do not run until --apply. Then move " . implode( ', ', $stale ) . " to $required_version or newer, and rerun:"
-                . stale_checkout_remedy( array_map( function ( $l ) use ( $stack ) { return $stack[ $l ]; }, $stale ), __DIR__ . '/db_config.php' )
+                . stale_checkout_remedy( array_intersect_key( $stack, array_flip( $stale ) ), __DIR__ . '/db_config.php' )
                 . "\nEach moves to its repository's branch in db_config.php's \$repo_branches (README.md, step 6)."
                 . "\nThe code and the database schema are upgraded separately; this script only"
                 . " changes this host's configuration. Nothing was changed" );
@@ -2424,7 +2598,7 @@ if ( $missing ) {
     error_exit( "gridctl is not the $required_version contract: " . implode( ', ', $missing )
                 . ". A VERSION file alone is not enough, so check the checkout at $gridctl_dir"
                 . " is the upgraded one:"
-                . stale_checkout_remedy( [ $gridctl_dir ], __DIR__ . '/db_config.php' )
+                . stale_checkout_remedy( [ 'gridctl' => $gridctl_dir ], __DIR__ . '/db_config.php' )
                 . "\nNothing was changed" );
 }
 
@@ -2635,10 +2809,12 @@ if ( $jm_error !== '' ) {
 }
 
 ## -- analysis binaries. A job running outside Slurm's view still writes results.
-$analysis = processes( '#^\s*(\d+)\s+/opt/ultrascan3/bin/#' );
+## -- Each is listed with its user and program, so a user's desktop session reads apart from an analysis job.
+list( $ps_users, , $ps_users_rc ) = capture( 'ps -eo pid=,user:32=,args=' );
+$analysis = $ps_users_rc === 0 ? ultrascan_processes( $ps_users, [ getmypid(), posix_getppid() ] ) : null;
 if ( $analysis ) {
-    report_in_use( "an UltraScan binary is running from /opt/ultrascan3/bin (pid "
-                    . implode( ', ', array_keys( $analysis ) ) . ")" );
+    report_in_use( count( $analysis ) . " UltraScan process(es) are running from /opt/ultrascan3/bin, by user:\n            "
+                    . implode( "\n            ", ultrascan_process_lines( $analysis ) ) );
     $busy[] = 'analysis binary running';
 } elseif ( $analysis !== null ) {
     report( 'ok', "nothing is running from /opt/ultrascan3/bin" );
@@ -2724,9 +2900,14 @@ if ( $dispatch_busy ) {
     report( 'ok', "no unsettled dispatch request" );
 }
 
-## -- cleanup claims. A live claim means a cleanup is mid-import.
-$claims = cleanup_claims( $us3_home );
-if ( $claims ) {
+## -- cleanup claims. A live claim means a cleanup is mid-import. Only the directories of the jobs gfac.analysis
+## -- lists or a running jobmonitor names are looked at, where a live claim can be (cleanup_claim_dirs()).
+$claim_rows = analysis_job_keys( $gdb, $old_listen[ 'gDB' ] ?? 'gfac' );
+$claims     = $claim_rows === null ? null : cleanup_claims( cleanup_claim_dirs( "$us3_home/lims/etc/joblog", $claim_rows, $monitors ) );
+if ( $claims === null ) {
+    report( 'FAIL', "could not query gfac.analysis for the jobs that may hold a cleanup claim: " . mysqli_error( $gdb ) );
+    $busy[] = 'cleanup claims unknown';
+} elseif ( $claims ) {
     report_in_use( count( $claims ) . " job(s) hold a cleanup claim: " . implode( ', ', $claims ) );
     $busy[] = 'cleanup claim held';
 } else {
@@ -3183,6 +3364,13 @@ foreach ( $active as $name => $c ) {
             $managed[] = '$cluster_details[ ' . var_export( $name, true ) . ' ][ \'submittype\' ] = \'slurm\';';
             $clusters[ $name ][ 'submittype' ] = 'slurm';
         }
+        ## 'airavata' => true marked an entry the gateway submitted to; nothing in this release reads it,
+        ## so a converted entry says false.
+        if ( !empty( $c[ 'airavata' ] ) ) {
+            $changed[] = 'airavata';
+            $managed[] = '$cluster_details[ ' . var_export( $name, true ) . ' ][ \'airavata\' ] = false;';
+            $clusters[ $name ][ 'airavata' ] = false;
+        }
         if ( !empty( $c[ 'active' ] ) ) {
             $managed[] = '$cluster_details[ ' . var_export( $name, true ) . ' ][ \'active\' ] = false;';
             $clusters[ $name ][ 'active' ] = false;
@@ -3231,6 +3419,13 @@ if ( $convert_http ) {
             $changed[] = 'submittype';
             $managed[] = '$cluster_details[ ' . var_export( $name, true ) . ' ][ \'submittype\' ] = \'slurm\';';
             $clusters[ $name ][ 'submittype' ] = 'slurm';
+        }
+        ## 'airavata' => true marked an entry the gateway submitted to; nothing in this release reads it,
+        ## so a converted entry says false.
+        if ( !empty( $c[ 'airavata' ] ) ) {
+            $changed[] = 'airavata';
+            $managed[] = '$cluster_details[ ' . var_export( $name, true ) . ' ][ \'airavata\' ] = false;';
+            $clusters[ $name ][ 'airavata' ] = false;
         }
         report( 'todo', "convert inactive cluster '$name' to SSH ("
                         . ( $changed ? implode( ', ', $changed ) : 'already matches the template' )
@@ -3602,7 +3797,19 @@ foreach ( $ssh_targets as $name => $c ) {
             continue;
         }
         $known  = $entry[ 'dir' ] . "/.ssh/known_hosts";
-        $lookup = $port === 22 ? $ssh_host : "[$ssh_host]:$port";
+        ## Where this account's ssh really goes: its ~/.ssh/config may map the login's host to another
+        ## (a tunnel: HostName localhost, Port 22035), and ssh looks the host key up under that one.
+        $g_rc   = run_as( $account, "ssh -G -p $port " . escapeshellarg( $login ), $g_out, $g_err );
+        $target = ssh_host_key_target( $g_rc === 0 ? ssh_g_values( $g_out ) : [], $ssh_host, $port );
+        $lookup = $target[ 'lookup' ];
+        $scan_host = $target[ 'host' ];
+        $scan_port = $target[ 'port' ];
+        if ( $g_rc !== 0 ) {
+            report( 'note', "$name: ssh -G as $account failed, so its ssh configuration is not read: " . reason( $g_err ) );
+        } elseif ( $scan_host !== $ssh_host || $scan_port !== $port || $target[ 'alias' ] !== '' ) {
+            report( 'note', "$name: $account's ssh configuration reaches $ssh_host:$port at $scan_host:$scan_port;"
+                            . " its host key is looked up and recorded as $lookup" );
+        }
         ## Changes proposed but not yet made. They explain a failing ssh test, which
         ## is why a dry run reports one rather than a FAIL. Named apart from the
         ## global $pending counter report() increments: this used to be called
@@ -3616,11 +3823,12 @@ foreach ( $ssh_targets as $name => $c ) {
             continue;
         }
         if ( $found !== 0 ) {
-            list( $keys, $kerr, $krc ) = capture( 'ssh-keyscan -p ' . $port . ' ' . escapeshellarg( $ssh_host ) );
+            list( $keys, $kerr, $krc ) = capture( 'ssh-keyscan -p ' . $scan_port . ' ' . escapeshellarg( $scan_host ) );
             if ( trim( $keys ) === '' ) {
-                report( 'FAIL', "$name: no host key could be fetched from $ssh_host:$port (exit $krc): " . reason( $kerr ) );
+                report( 'FAIL', "$name: no host key could be fetched from $scan_host:$scan_port (exit $krc): " . reason( $kerr ) );
                 continue;
             }
+            $keys = host_keys_for_target( $keys, $target );
             ## Fingerprint the keys just fetched, rather than fetching a second
             ## time, so the operator approves exactly what gets installed.
             $keyfile = tempnam( sys_get_temp_dir(), 'us3keys' );
@@ -3635,7 +3843,7 @@ foreach ( $ssh_targets as $name => $c ) {
                 report( 'FAIL', "$name: could not fingerprint $ssh_host's host keys: " . reason( $fperr ) );
                 continue;
             }
-            report( 'todo', "$name: record $ssh_host's host key for $account:\n            "
+            report( 'todo', "$name: record $ssh_host's host key, as $lookup, for $account:\n            "
                             . implode( "\n            ", explode( "\n", $fp ) ) );
             $ssh_pending[ 'host key' ] = true;
             if ( $apply && confirm_host_keys( "Do these fingerprints match $ssh_host's real host keys?" ) ) {
@@ -3660,7 +3868,7 @@ foreach ( $ssh_targets as $name => $c ) {
                 }
                 $changes++;
                 report( $owned ? 'done' : 'FAIL',
-                        $owned ? "$name: $ssh_host's host key recorded for $account (previous $known in $saved)"
+                        $owned ? "$name: $ssh_host's host key recorded, as $lookup, for $account (previous $known in $saved)"
                                : "$name: $known was written but its owner or mode could not be set" );            }
         }
         $ssh = "ssh -n -p $port -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes " . escapeshellarg( $login ) . " true";
@@ -4337,7 +4545,25 @@ $heartbeat_script = "$gridctl_dir/dispatch_heartbeat_check.php";
 if ( is_file( $heartbeat_script ) ) {
     $cron_tabs = lims_crontab_texts( $cron_tab_error );
     $heartbeat_places = cron_places_running( $cron_tabs, 'dispatch_heartbeat_check.php' );
-    if ( $heartbeat_places ) {
+    $heartbeat_commented = crontab_heartbeat_commented( $cron_tabs[ '/etc/crontab' ], $heartbeat_script, $heartbeat_comments );
+    if ( $heartbeat_places && $heartbeat_comments ) {
+        ## A line an earlier run added, with no comment saying what it is: the tool adds one, never a hand edit.
+        report( 'todo', "/etc/crontab: add a comment line above the dispatch heartbeat check (\"" . heartbeat_cron_comment() . "\")" );
+        if ( $apply && confirm( "Add a comment line above the dispatch heartbeat check in /etc/crontab?" ) ) {
+            $crontab_before = $cron_tabs[ '/etc/crontab' ];
+            ## A crontab is not PHP, so this write must not be lint-checked.
+            write_file( '/etc/crontab', rtrim( $heartbeat_commented, "\n" ) . "\n", false );
+            $crontab_after = (string) @file_get_contents( '/etc/crontab' );
+            $crontab_lost = array_values( array_diff( array_filter( explode( "\n", $crontab_before ), 'strlen' ), explode( "\n", $crontab_after ) ) );
+            if ( $crontab_lost || strpos( $crontab_after, heartbeat_cron_comment() ) === false ) {
+                report( 'FAIL', "/etc/crontab was written but " . ( $crontab_lost ? "lost " . count( $crontab_lost ) . " line(s)" : "has no comment line" )
+                                . "; the original is in " . backup_path( '/etc/crontab' ) );
+            } else {
+                report( 'done', "/etc/crontab: comment line added above the dispatch heartbeat check (original in "
+                                . backup_path( '/etc/crontab' ) . ")" );
+            }
+        }
+    } elseif ( $heartbeat_places ) {
         report( 'ok', "a cron line runs the dispatch heartbeat check ("
                       . implode( ', ', array_map( function ( $w ) { return $w === 'us3' ? 'us3 crontab' : $w; }, $heartbeat_places ) ) . ")" );
     } elseif ( $cron_tab_error !== '' ) {
