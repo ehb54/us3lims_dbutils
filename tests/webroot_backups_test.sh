@@ -315,8 +315,9 @@ awk '
     { print }
     /^require_once __DIR__ .*migrations.php/ { print "require __DIR__ . \"/setup.php\"; goto fixture_step;" }
     /^\$deny_conf = / { print "if ( getenv( \"FIXTURE_ENABLE\" ) !== false ) { $apache[ \"enable\" ] = getenv( \"FIXTURE_ENABLE\" ); }" }
+    /^\$deny_conf = / { print "if ( getenv( \"FIXTURE_APACHE_ROOT\" ) !== false ) { $r = getenv( \"FIXTURE_APACHE_ROOT\" ); $apache = [ \"root\" => $r, \"conf\" => \"$r/conf-available/lims-csp.conf\", \"enable\" => \"a2enconf -q lims-csp\", \"disable\" => \"a2disconf -q lims-csp\", \"service\" => \"apache2\" ]; $deny_conf = \"$r/conf-available/lims-deny-backups.conf\"; }" }
 ' "$repo/uslims_upgrade.php" > step7.php
-grep -q 'FIXTURE_ENABLE' step7.php || echo "FAIL fixture: no FIXTURE_ENABLE hook in step7.php"
+grep -q 'FIXTURE_ENABLE' step7.php && grep -q 'FIXTURE_APACHE_ROOT' step7.php || echo "FAIL fixture: no FIXTURE_ENABLE or FIXTURE_APACHE_ROOT hook in step7.php"
 cat > setup.php <<'PHP'
 <?php
 require_once __DIR__ . '/webroot_backups.php';
@@ -332,6 +333,7 @@ PHP
 cat > bin/apachectl <<SH
 #!/bin/sh
 [ "\$1" = configtest ] && [ -f $fixture/reject ] && [ -f /etc/httpd/conf.d/lims-deny-backups.conf ] && { echo "Syntax error on line 5 (test)" >&2; exit 1; }
+[ "\$1" = configtest ] && [ -f $fixture/reject-deb ] && { echo "Syntax error on line 5 (test)" >&2; exit 1; }
 exec /usr/sbin/apachectl "\$@"
 SH
 chmod +x bin/apachectl
@@ -460,6 +462,55 @@ run --apply
 has "[FAIL ] lims-deny-backups.conf is not in force for every request under $W, so it was put back as it was: Apache does not load it" "... a rewrite puts the old one back"
 cmp -s minimal.conf $CONF && ok "... byte for byte" || bad "the old conf was not put back"
 rm -f hide $CONF
+
+# Debian's layout for step 7's conf (FIXTURE_APACHE_ROOT): conf-available, conf-enabled, and stand-ins for
+# a2enconf and a2disconf that make and remove the link there as Debian's do, and for apache2ctl, which
+# lists the confs enabled. The images are OL, so the rest of Apache stays the host's own.
+DEB=$fixture/apache2; mkdir -p $DEB/conf-available $DEB/conf-enabled
+printf 'IncludeOptional conf-enabled/*.conf\n' > $DEB/apache2.conf
+cat > bin/a2enconf <<'SH'
+#!/bin/sh
+[ "$1" = -q ] && shift
+[ -f "$FIXTURE_APACHE_ROOT/conf-available/$1.conf" ] || { echo "ERROR: Conf $1 does not exist!" >&2; exit 1; }
+ln -sfn "../conf-available/$1.conf" "$FIXTURE_APACHE_ROOT/conf-enabled/$1.conf"
+SH
+cat > bin/a2disconf <<'SH'
+#!/bin/sh
+[ "$1" = -q ] && shift
+rm -f "$FIXTURE_APACHE_ROOT/conf-enabled/$1.conf"
+SH
+cat > bin/apache2ctl <<'SH'
+#!/bin/sh
+case "$*" in
+    "-t -D DUMP_INCLUDES")
+        echo "Included configuration files:"; echo "  (*) $FIXTURE_APACHE_ROOT/apache2.conf"
+        for f in "$FIXTURE_APACHE_ROOT"/conf-enabled/*.conf; do [ -e "$f" ] && echo "    (1) $f"; done ;;
+    "-t -D DUMP_MODULES") printf 'Loaded Modules:\n core_module (static)\n authz_core_module (shared)\n' ;;
+esac
+exit 0
+SH
+chmod +x bin/a2enconf bin/a2disconf bin/apache2ctl
+DCONF=$DEB/conf-available/lims-deny-backups.conf; DLINK=$DEB/conf-enabled/lims-deny-backups.conf
+deb() { FIXTURE_APACHE_ROOT=$DEB run "$@"; }
+deb --apply
+has "[ok   ] $DCONF installed; apache2 is not running, so it takes effect when it starts" "Debian layout: step 7 writes the conf in conf-available, enables it, and reads it back in force through conf-enabled"
+[ -L $DLINK ] && ok "... a2enconf's link in conf-enabled" || bad "Debian layout: no link in conf-enabled"
+# 88-4: a conf the operator had disabled is disabled again when its rewrite is rolled back
+rm -f $DLINK; cp minimal.conf $DCONF; touch reject-deb
+deb --apply
+has "[FAIL ] Apache rejected lims-deny-backups.conf, so it was put back as it was, disabled: Syntax error on line 5 (test)" "Debian layout: a disabled conf whose rewrite Apache rejects is put back and disabled again"
+cmp -s minimal.conf $DCONF && [ ! -e $DLINK ] && [ ! -L $DLINK ] && ok "... byte for byte, with no link in conf-enabled" || { bad "Debian layout: the disabled conf was left changed or enabled"; ls -l $DEB/conf-enabled; }
+# ... one the operator had enabled stays enabled
+ln -s ../conf-available/lims-deny-backups.conf $DLINK
+deb --apply
+has "[FAIL ] Apache rejected lims-deny-backups.conf, so it was put back as it was: Syntax error on line 5 (test)" "Debian layout: an enabled conf whose rewrite Apache rejects is put back"
+cmp -s minimal.conf $DCONF && [ -L $DLINK ] && ok "... and stays enabled" || bad "Debian layout: the enabled conf was changed or disabled"
+# ... and a new one is removed, with its link
+rm -f $DLINK $DCONF
+deb --apply
+has "[FAIL ] Apache rejected lims-deny-backups.conf, so it was removed: Syntax error on line 5 (test)" "Debian layout: a new conf Apache rejects is removed"
+[ ! -e $DCONF ] && [ ! -L $DLINK ] && ok "... with no link left in conf-enabled" || bad "Debian layout: the new conf or its link was left"
+rm -f reject-deb
 
 run --apply --skip-deny-backups
 has "[note ] --skip-deny-backups: $CONF not installed" "--skip-deny-backups leaves it out, with a note"
