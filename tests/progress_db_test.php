@@ -99,18 +99,36 @@ foreach ( [
 }
 must( $root, "ANALYZE TABLE pdb_src.model" );
 
-## 1. The plans list the statements charset.php makes, each once.
+## 1. The plans list the statements charset.php makes, each once. So that the watcher is called within a
+## statement however fast the server reads (84-1 in the review of ultrascan-tickets#1445), the watched check
+## runs where each plain SELECT locks the rows it reads (SERIALIZABLE without autocommit), and another
+## transaction holds a model row until a call of the watcher between results finds the check waiting there.
+$checker = mysqli_connect( $dbhost, $user, $passwd );
+must( $checker, "SET SESSION TRANSACTION ISOLATION LEVEL SERIALIZABLE" );
+must( $checker, "SET SESSION autocommit = 0, innodb_lock_wait_timeout = 120" );
+$hold = mysqli_connect( $dbhost, $user, $passwd );
+must( $hold, "START TRANSACTION" );
+must( $hold, "SELECT modelID FROM pdb_src.model WHERE modelID = 150000 FOR UPDATE" );
 $seen = [];
 $waits = 0;
-charset_watch( function ( $db = null, $table = null, $what = null ) use ( &$seen, &$waits ) {
+$released = 0;
+charset_watch( function ( $db = null, $table = null, $what = null ) use ( $root, $hold, &$seen, &$waits, &$released ) {
     if ( $db === null ) {
         ++$waits;
+        if ( !$released
+             && mysqli_fetch_row( must( $root, "SELECT COUNT(*) FROM information_schema.INNODB_TRX WHERE trx_state = 'LOCK WAIT'" ) )[ 0 ] > 0 ) {
+            mysqli_rollback( $hold );
+            ++$released;
+        }
     } else {
         $seen[] = "$db $what $table";
     }
 } );
-list( $watched_repair, $watched_text, $watched_stop ) = charset_check_report( $root, 'pdb_src' );
+list( $watched_repair, $watched_text, $watched_stop ) = charset_check_report( $checker, 'pdb_src' );
 charset_watch( null );
+mysqli_rollback( $checker );
+mysqli_rollback( $hold );
+check( "watched, the check waited at the held model row, and a call of the watcher found it waiting", $released === 1, "released: $released" );
 $plan = array_map( function ( $s ) { return implode( ' ', $s ); }, progress_db_check_plan( 'pdb_src' ) );
 $a = $seen; sort( $a ); $b = $plan; sort( $b );
 check( "the check's plan is the statements charset_check_report() makes: a scan per text column, one per unique key ("
