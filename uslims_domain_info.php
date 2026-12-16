@@ -237,20 +237,11 @@ flush_warnings();
 
 $mysql_dbs = array_fill_keys( existing_dbs(), 1 );
 
-## Each database's docroot comes from the instance inventory, not from its name.
+## Each database's docroot is uslims3/<dbname>, once the instance inventory finds its config resolves to it.
 $inventory = lims_instance_inventory( $wwwpath, dirname( $configroot, 3 ), $use_config_file );
-foreach ( $inventory[ 'notes' ] as $note ) {
-    echo "NOTE: $note\n";
-}
 foreach ( $inventory[ 'errors' ] as $error ) {
     $warnings .= "WARNING: instance inventory: $error\n";
 }
-$instance_label = [];
-foreach ( $inventory[ 'configs' ] as $label => $cfg ) {
-    $instance_label[ $cfg[ 'dbname' ] ] = $label;
-}
-## A single-instance root is uslims3/config.php itself, checked and updated as $srvconfig.
-$single_instance = array_search( 'default', $instance_label, true );
 flush_warnings();
 
 # make sure they match
@@ -280,14 +271,11 @@ $class_dirs = [];
 
 $check_names[ "$srvconfig: \$org_site"     ] = trim( run_cmd( "grep -e '^\s*\$org_site\s*=' $srvconfig  | tail -1 | awk -F\\' '{ print \$2 }'" ) );
 foreach ( $mysql_dbs as $db => $v ) {
-    if ( $db === $single_instance ) {
+    if ( !isset( $inventory[ 'dirs' ][ $db ] ) ) {
+        $warnings .= "WARNING: db $db has no config under $wwwpath/uslims3/$db that names it; its config is not checked\n";
         continue;
     }
-    if ( !isset( $instance_label[ $db ] ) ) {
-        $warnings .= "WARNING: db $db has no readable instance config under $wwwpath/uslims3; its config is not checked\n";
-        continue;
-    }
-    $k        = $instance_label[ $db ];
+    $k        = $db;
     $instpath = $inventory[ 'dirs' ][ $k ] . '/config.php';
     $tmp_key  = "$instpath: \$org_site";
     if ( $overlay = instance_overlay( $instpath, $k ) ) {
@@ -453,15 +441,12 @@ if ( get_yn_answer( "Update php variables?" ) ) {
         }
     }
     foreach ( $mysql_dbs as $db => $v ) {
-        if ( $db === $single_instance ) {
-            continue;
-        }
-        if ( !isset( $instance_label[ $db ] ) ) {
+        if ( !isset( $inventory[ 'dirs' ][ $db ] ) ) {
             echoline();
-            echo "NOTICE: db $db has no readable instance config under $wwwpath/uslims3, not updated\n";
+            echo "NOTICE: db $db has no config under $wwwpath/uslims3/$db that names it, not updated\n";
             continue;
         }
-        $k        = $instance_label[ $db ];
+        $k        = $db;
         $instpath = $inventory[ 'dirs' ][ $k ] . '/config.php';
         echoline();
         echo "Checking '$instpath'\n";

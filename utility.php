@@ -339,80 +339,39 @@ function config_vars( $file, &$why = null ) {
     return null;
 }
 
-## Candidate database configs on this host, before database membership reconciliation:
-## single-tenant
-## ($wwwpath/uslims3/config.php) and/or multi-tenant ($wwwpath/uslims3/<name>/config.php),
-## resolving a migrated instance's generated shim to its real overlay file the
-## same way uslims_domain_info.php's instance_overlay() does. Shared by
-## lims_instance_inventory(), which reconciles these candidates with existing databases
-## for uslims_upgrade.php, migrate_people_audit_utc.php and uslims_git_info.php.
-##
-## Returns [ label => [ 'dbname'|'dbhost'|'dbusername'|'dbpasswd' => ..., ... ]
-## or [ 'error' => string ], ... ]. A per-instance error does not stop the
-## others from being reported.
-## $paths, when passed by reference, is populated with label => the real
-## config file path actually read (the overlay file for a migrated
-## instance, the raw config.php otherwise) -- the same resolution this
-## function already does internally to read $cfg, exposed so a caller that
-## needs to write a missing setting back (uslims_upgrade.php's step 9) can
-## target the exact file this function itself would read next time, not
-## guess at one of the two possible paths.
-##
-## $newus3_configs, when passed by reference, is populated with the entries
-## this function itself would otherwise silently discard (dbname 'newus3' --
-## see the skip below): label => [ 'path' => real config path, 'cfg' =>
-## the resolved vars ]. webinfo's and newinst's own host-level config.php
-## both resolve here (same glob, same 'newus3' dbname), so a caller that
-## needs to reach exactly those two files -- and no others, on any layout --
-## does not have to hardcode their paths or guess which glob hits they are;
-## it gets exactly what this function already found and was going to throw
-## away (nothing previously had a way to reach these two files at all).
-function discover_lims_instance_configs( $wwwpath, $us3_home, &$paths = null, &$newus3_configs = null ) {
-    $paths = [];
-    $newus3_configs = [];
-    $instance_configs = [];
-    if ( is_file( "$wwwpath/uslims3/config.php" ) ) {
-        ## Single-tenant: one instance, directly under uslims3/.
-        $instance_configs[ 'default' ] = "$wwwpath/uslims3/config.php";
+## The config tenant database $db is served with: [ 'cfg' => its variables, 'path' => the file
+## read, 'source' => how an error names it ], or [ 'error' => why not ]. Its docroot is
+## $wwwpath/uslims3/$db; only that directory's config.php is read. A base+overlay config.php
+## (dbinst's generated shim, which loads the shared base and the overlay of the instance it names)
+## is read from that overlay, as uslims_domain_info.php's instance_overlay() does; the overlay's
+## own path is what step 9 of uslims_upgrade.php writes a missing setting back to. The database it
+## names must be $db.
+function lims_tenant_config( $wwwpath, $us3_home, $db ) {
+    $file     = rtrim( $wwwpath, '/' ) . "/uslims3/$db/config.php";
+    $contents = is_file( $file ) ? @file_get_contents( $file ) : false;
+    if ( $contents === false ) {
+        return [ 'error' => "$db: tenant database has no readable config at $file" ];
     }
-    foreach ( glob( "$wwwpath/uslims3/*/config.php" ) ?: [] as $instpath ) {
-        $instance_configs[ basename( dirname( $instpath ) ) ] = $instpath;
-    }
-
-    $resolved = [];
-    foreach ( $instance_configs as $label => $instpath ) {
-        $contents     = @file_get_contents( $instpath );
-        $overlay_path = "$us3_home/lims/etc/config/instances/$label.php";
-        $real_path    = ( $contents !== false && strpos( $contents, 'us3_dbinst_config_bootstrap' ) !== false
-                           && is_file( $overlay_path ) )
-                       ? $overlay_path : $instpath;
-
-        $cfg = config_vars( $real_path, $why );
-        if ( $cfg === null
-             || !isset( $cfg[ 'dbname' ], $cfg[ 'dbhost' ], $cfg[ 'dbusername' ], $cfg[ 'dbpasswd' ] ) ) {
-            $resolved[ $label ] = [ 'error' => "could not read database settings from $real_path"
-                                  . ( $why !== null && $why !== '' ? " ($why)" : '' ) ];
-            continue;
+    $path = $file;
+    if ( strpos( $contents, 'us3_dbinst_config_bootstrap' ) !== false ) {
+        ## The shim loads the overlay of the instance it names, which need not be its directory's.
+        $instance = preg_match( '/^\s*\$lims_instance\s*=\s*\'([A-Za-z0-9_]+)\'\s*;/m', $contents, $m ) ? $m[ 1 ] : $db;
+        $overlay  = "$us3_home/lims/etc/config/instances/$instance.php";
+        if ( is_file( $overlay ) ) {
+            $path = $overlay;
         }
-        ## newus3 is dbutils' own registry database (uslims_dbs.php,
-        ## uslims_domain_info.php, uslims_db_stash.php, ... all read/write
-        ## newus3.metadata/.people by this same literal name) -- the new-
-        ## instance self-service UI's own config (commonly surfaced as a
-        ## uslims3/newlims/ or similar docroot) points here, not at any real
-        ## tenant's LIMS schema. It has no people_audit table at all, so
-        ## every run reported it unreadable/unmigratable instead of simply
-        ## not being an instance to begin with, and on a host where it
-        ## collides with the single-tenant 'default' entry too, the post-
-        ## apply recheck never settled. Skipped outright, not reported as
-        ## an error: this is expected, not a problem to flag.
-        if ( strcasecmp( $cfg[ 'dbname' ], 'newus3' ) === 0 ) {
-            $newus3_configs[ $label ] = [ 'path' => $real_path, 'cfg' => $cfg ];
-            continue;
-        }
-        $resolved[ $label ] = $cfg;
-        $paths[ $label ]    = $real_path;
     }
-    return $resolved;
+    $source = $path === $file ? $file : "$file (its overlay $path)";
+    $cfg    = config_vars( $path, $why );
+    if ( $cfg === null
+         || !isset( $cfg[ 'dbname' ], $cfg[ 'dbhost' ], $cfg[ 'dbusername' ], $cfg[ 'dbpasswd' ] ) ) {
+        return [ 'error' => "$db: could not read database settings from $source"
+                          . ( $why !== null && $why !== '' ? " ($why)" : '' ) ];
+    }
+    if ( (string) $cfg[ 'dbname' ] !== $db ) {
+        return [ 'error' => "$db: $source names database '{$cfg['dbname']}', not $db" ];
+    }
+    return [ 'cfg' => $cfg, 'path' => $path, 'source' => $source ];
 }
 
 function echoline( $str = "-", $count = 80, $print = true ) {
@@ -661,113 +620,6 @@ function lims_database_server( $link ) {
     return $server;
 }
 
-## Join database membership to existing paths; never drop a database because its files
-## are missing. The scanner remains responsible for single-instance and overlay resolution.
-## A config that cannot be read is a leftover (a note) only when nothing ties it to a live database.
-function reconcile_lims_instances( array $databases, array $configs, array $paths, $wwwpath ) {
-    $result = [ 'databases' => $databases, 'configs' => [], 'paths' => [], 'dirs' => [],
-                'notes' => [], 'errors' => [], 'ignored_dirs' => [], 'unmapped' => [], 'problem_dirs' => [] ];
-    $docroot = function ( $label ) use ( $wwwpath ) {
-        return rtrim( $wwwpath, '/' ) . '/uslims3' . ( $label === 'default' ? '' : "/$label" );
-    };
-    $seen = [];
-    $unread = [];
-    foreach ( $configs as $label => $cfg ) {
-        $label = (string) $label;
-        if ( isset( $cfg[ 'endpoint_error' ] ) ) {
-            ## Possibly a live instance on another server: never skipped on a note.
-            $result[ 'errors' ][] = "$label: " . $cfg[ 'endpoint_error' ] . '; correct the configuration, or move the directory out of uslims3/ if it is retired';
-            $result[ 'problem_dirs' ][] = $docroot( $label );
-            continue;
-        }
-        if ( isset( $cfg[ 'error' ] ) ) {
-            $unread[ $label ] = $cfg[ 'error' ];
-            continue;
-        }
-        $db = (string) $cfg[ 'dbname' ];
-        if ( !in_array( $db, $databases, true ) ) {
-            $result[ 'ignored_dirs' ][] = $docroot( $label );
-            $result[ 'notes' ][] = "$label: config names '$db', which is not a tenant database on the inventory server; skipped, files left untouched";
-            continue;
-        }
-        if ( isset( $seen[ $db ] ) ) {
-            $result[ 'errors' ][] = "$db: multiple instance configs ($seen[$db], $label); resolve the duplicate mapping before upgrading";
-            $result[ 'problem_dirs' ][] = $docroot( $label );
-            continue;
-        }
-        $seen[ $db ] = $label;
-        $result[ 'configs' ][ $label ] = $cfg;
-        $result[ 'paths' ][ $label ] = $paths[ $label ];
-        $result[ 'dirs' ][ $label ] = $docroot( $label );
-    }
-    $leftover = [];
-    $claimed = [];
-    foreach ( $unread as $label => $error ) {
-        $why = unreadable_config_claims( $label, $docroot( $label ) . '/config.php', $databases, $seen );
-        if ( $why === null ) {
-            $leftover[ $label ] = $error;
-            $result[ 'ignored_dirs' ][] = $docroot( $label );
-            $result[ 'notes' ][] = "$label: $error; not used as a tenant, files left untouched";
-            continue;
-        }
-        ## Possibly a live docroot: no other copy may stand in for it.
-        $result[ 'errors' ][] = "$label: $error; $why[1], so it may be a live docroot; restore or correct its config, or move it out of uslims3/ if it is retired";
-        $result[ 'problem_dirs' ][] = $docroot( $label );
-        foreach ( $why[ 0 ] as $db ) {
-            $claimed[ $db ] = true;
-            if ( isset( $seen[ $db ] ) ) {
-                $mapped = $seen[ $db ];
-                unset( $result[ 'configs' ][ $mapped ], $result[ 'paths' ][ $mapped ], $result[ 'dirs' ][ $mapped ] );
-                $result[ 'problem_dirs' ][] = $docroot( $mapped );
-            }
-        }
-    }
-    foreach ( array_diff( $databases, array_keys( $seen ), array_keys( $claimed ) ) as $db ) {
-        $why = "$db: database exists but no readable instance config maps to it under $wwwpath/uslims3";
-        if ( $leftover ) {
-            $list = [];
-            foreach ( $leftover as $label => $error ) { $list[] = "$label ($error)"; }
-            $why .= '; configs that could not be read: ' . implode( ', ', $list );
-        }
-        $result[ 'errors' ][] = "$why; restore or correct its docroot/config before upgrading";
-        $result[ 'unmapped' ][] = $db;
-        $result[ 'problem_dirs' ][] = rtrim( $wwwpath, '/' ) . "/uslims3/$db";
-        foreach ( array_keys( $leftover ) as $label ) {
-            $result[ 'problem_dirs' ][] = $docroot( $label );
-        }
-    }
-    $result[ 'problem_dirs' ] = array_values( array_unique( $result[ 'problem_dirs' ] ) );
-    return $result;
-}
-
-## What ties an unreadable config to a live database: [ [ database, ... ], reason ], or null for none.
-## $seen maps each database to the label of the readable config that names it.
-function unreadable_config_claims( $label, $file, array $databases, array $seen ) {
-    if ( $label === 'default' ) {
-        ## Which tenant it serves can't be told, so every mapped instance waits for it.
-        return [ array_keys( $seen ), 'it is the uslims3/ root config' ];
-    }
-    if ( in_array( $label, $databases, true ) ) {
-        return [ [ $label ], "$label is a tenant database" ];
-    }
-    $text = @file_get_contents( $file );
-    if ( $text !== false ) {
-        foreach ( $databases as $db ) {
-            if ( preg_match( '/(?<![A-Za-z0-9_])' . preg_quote( $db, '/' ) . '(?![A-Za-z0-9_])/', $text ) ) {
-                return [ [ $db ], "it names tenant database $db" ];
-            }
-        }
-    }
-    foreach ( $seen as $db => $mapped ) {
-        $mapped = (string) $mapped;
-        if ( strpos( $mapped, $label ) === 0 && strspn( substr( $mapped, strlen( $label ), 1 ), '.-' ) === 1
-             || strpos( $label, $mapped ) === 0 && strspn( substr( $label, strlen( $mapped ), 1 ), '.-' ) === 1 ) {
-            return [ [ $db ], "its name is a variant of $mapped, which maps $db" ];
-        }
-    }
-    return null;
-}
-
 ## [ host, port ] of a mysqli host string ("host" or "host:port"); port 3306 when absent.
 function lims_db_endpoint( $host ) {
     $host = strtolower( trim( (string) $host ) );
@@ -808,9 +660,43 @@ function lims_same_db_endpoint( $a, $b ) {
     return filter_var( $ia, FILTER_VALIDATE_IP ) && $ia === gethostbyname( $hb );
 }
 
-## Read one host inventory using the existing dbutils account. No grants, prompts or writes.
-## A config naming another endpoint is checked with that config's own account, never
-## db_config.php's, rather than treating an unreachable remote DB as deleted.
+## '' when $cfg names the inventory server $inventory_host (whose @@hostname and @@port are $server),
+## else why not. A config naming another endpoint is checked with that config's own account, never
+## db_config.php's, rather than treating an unreachable remote server as a deleted database.
+function lims_tenant_server_problem( array $cfg, $inventory_host, $server ) {
+    if ( lims_same_db_endpoint( $cfg[ 'dbhost' ], $inventory_host ) ) {
+        return '';
+    }
+    $other = @mysqli_connect( $cfg[ 'dbhost' ], $cfg[ 'dbusername' ], $cfg[ 'dbpasswd' ] );
+    $why   = $other ? '' : mysqli_connect_error();
+    $same  = $other && $server !== null && lims_database_server( $other ) === $server;
+    if ( $other ) {
+        mysqli_close( $other );
+    }
+    return $same ? '' : "names database server " . $cfg[ 'dbhost' ] . ", which cannot be verified as the inventory server "
+                      . $inventory_host . ( $why !== '' ? " ($why)" : ' (a different server answered)' );
+}
+
+## The host's LIMS instances, read with the existing dbutils account. No grants, prompts or writes.
+## The tenants are exactly the uslims3_% databases on db_config.php's server (lims_database_names(),
+## as existing_dbs() uses), with a complete database view. Each is served from $wwwpath/uslims3/<dbname>,
+## whose config.php must resolve to that database on that server (lims_tenant_config()); one that
+## does not is an error naming the database and the path. Nothing else under uslims3/ is read as
+## a tenant. Used by uslims_upgrade.php and its migrations, migrate_people_audit_utc.php,
+## uslims_git_info.php, uslims_domain_info.php, uslims_clusters.php and dbmigrate stage2.
+##
+## Returns, each tenant keyed by its database name:
+##   'databases'    the tenant databases;
+##   'configs'      [ db => config variables ] and 'paths' [ db => the file read ] and
+##                  'dirs' [ db => docroot ], for each tenant whose config resolves to it;
+##   'problems'     [ db => error ] and 'problem_dirs' [ docroot, ... ], for each one whose doesn't;
+##   'errors'       every problem, a membership that can't be read included;
+##   'host_configs' [ label => [ 'path', 'cfg' ] ]: webinfo's ('default', uslims3/config.php) and
+##                  newinst's ('uslims3_newlims') own config.php, which name newus3, dbutils'
+##                  registry database (uslims_dbs.php, uslims_domain_info.php, uslims_db_stash.php,
+##                  ... read newus3.metadata/.people by that name), not a tenant;
+##                  'host_dirs' [ label => dir ] their checkouts, newinst's also before its config exists;
+##   'membership_known' whether the database list could be read.
 function lims_instance_inventory( $wwwpath, $us3_home, $db_config ) {
     ## Failures are reported in the result, whatever the caller's mysqli report mode.
     $driver = new mysqli_driver();
@@ -824,74 +710,64 @@ function lims_instance_inventory( $wwwpath, $us3_home, $db_config ) {
 }
 
 function lims_instance_inventory_read( $wwwpath, $us3_home, $db_config ) {
-    $empty = [ 'databases' => [], 'configs' => [], 'paths' => [], 'dirs' => [],
-               'host_configs' => [], 'host_dirs' => [], 'notes' => [], 'errors' => [], 'ignored_dirs' => [],
-               'unmapped' => [], 'problem_dirs' => [], 'membership_known' => false ];
+    $result = [ 'databases' => [], 'configs' => [], 'paths' => [], 'dirs' => [], 'problems' => [],
+                'problem_dirs' => [], 'errors' => [], 'host_configs' => [], 'host_dirs' => [],
+                'membership_known' => false ];
     $login = config_vars( $db_config );
     if ( !isset( $login[ 'dbhost' ], $login[ 'user' ], $login[ 'passwd' ] ) ) {
-        $empty[ 'errors' ][] = "cannot read inventory credentials from $db_config; use the existing dbutils configuration";
-        return $empty;
+        $result[ 'errors' ][] = "cannot read inventory credentials from $db_config; use the existing dbutils configuration";
+        return $result;
     }
     $link = @mysqli_connect( $login[ 'dbhost' ], $login[ 'user' ], $login[ 'passwd' ] );
     if ( !$link ) {
-        $empty[ 'errors' ][] = "cannot connect to the inventory server " . $login[ 'dbhost' ] . " from $db_config ("
-                             . mysqli_connect_error() . "); instance membership is unknown";
-        return $empty;
+        $result[ 'errors' ][] = "cannot connect to the inventory server " . $login[ 'dbhost' ] . " from $db_config ("
+                              . mysqli_connect_error() . "); instance membership is unknown";
+        return $result;
     }
     try {
         if ( !lims_inventory_visible( $link ) ) {
-            $empty[ 'errors' ][] = "$db_config: inventory account needs an existing complete database view (global SHOW DATABASES or ALL PRIVILEGES); instance membership is unknown";
-            return $empty;
+            $result[ 'errors' ][] = "$db_config: inventory account needs an existing complete database view (global SHOW DATABASES or ALL PRIVILEGES); instance membership is unknown";
+            return $result;
         }
         $databases = lims_database_names( $link, false, $error );
         if ( $databases === null ) {
-            $empty[ 'errors' ][] = $error;
-            return $empty;
+            $result[ 'errors' ][] = $error;
+            return $result;
         }
-        $configs = discover_lims_instance_configs( $wwwpath, $us3_home, $paths, $host_configs );
+        $result[ 'databases' ]        = $databases;
+        $result[ 'membership_known' ] = true;
+        $root   = rtrim( $wwwpath, '/' ) . '/uslims3';
         $server = lims_database_server( $link );
-        foreach ( $configs as $label => &$cfg ) {
-            if ( isset( $cfg[ 'error' ] ) || lims_same_db_endpoint( $cfg[ 'dbhost' ], $login[ 'dbhost' ] ) ) {
+        foreach ( $databases as $db ) {
+            $tenant = lims_tenant_config( $wwwpath, $us3_home, $db );
+            if ( !isset( $tenant[ 'error' ] ) ) {
+                $problem = lims_tenant_server_problem( $tenant[ 'cfg' ], $login[ 'dbhost' ], $server );
+                if ( $problem !== '' ) {
+                    $tenant = [ 'error' => "$db: " . $tenant[ 'source' ] . " $problem" ];
+                }
+            }
+            if ( isset( $tenant[ 'error' ] ) ) {
+                $result[ 'problems' ][ $db ] = $tenant[ 'error' ] . "; restore or correct its docroot and config";
+                $result[ 'errors' ][]        = $result[ 'problems' ][ $db ];
+                $result[ 'problem_dirs' ][]  = "$root/$db";
                 continue;
             }
-            $other = @mysqli_connect( $cfg[ 'dbhost' ], $cfg[ 'dbusername' ], $cfg[ 'dbpasswd' ] );
-            $why = $other ? '' : mysqli_connect_error();
-            $same = $other && $server !== null && lims_database_server( $other ) === $server;
-            if ( $other ) {
-                mysqli_close( $other );
-            }
-            if ( !$same ) {
-                $cfg = [ 'endpoint_error' => "config database endpoint " . $cfg[ 'dbhost' ] . " cannot be verified as the inventory server "
-                                  . $login[ 'dbhost' ] . ( $why !== '' ? " ($why)" : ' (a different server answered)' ) ];
-            }
+            $result[ 'configs' ][ $db ] = $tenant[ 'cfg' ];
+            $result[ 'paths' ][ $db ]   = $tenant[ 'path' ];
+            $result[ 'dirs' ][ $db ]    = "$root/$db";
         }
-        unset( $cfg );
-        $result = reconcile_lims_instances( $databases, $configs, $paths, $wwwpath );
-        $result[ 'membership_known' ] = true;
-        $result[ 'host_configs' ] = $host_configs;
-        $result[ 'host_dirs' ] = [];
-        foreach ( $host_configs as $label => $entry ) {
-            $result[ 'host_dirs' ][ $label ] = rtrim( $wwwpath, '/' ) . '/uslims3' . ( $label === 'default' ? '' : "/$label" );
+        foreach ( [ 'default' => $root, 'uslims3_newlims' => "$root/uslims3_newlims" ] as $label => $dir ) {
+            $cfg = is_file( "$dir/config.php" ) ? config_vars( "$dir/config.php" ) : null;
+            if ( isset( $cfg[ 'dbname' ], $cfg[ 'dbhost' ], $cfg[ 'dbusername' ], $cfg[ 'dbpasswd' ] )
+                 && strcasecmp( $cfg[ 'dbname' ], 'newus3' ) === 0 ) {
+                $result[ 'host_configs' ][ $label ] = [ 'path' => "$dir/config.php", 'cfg' => $cfg ];
+                $result[ 'host_dirs' ][ $label ]    = $dir;
+            }
         }
         ## The standard newinst checkout is a host component even before its config
         ## has been generated. Keep its version check independent of tenant membership.
-        $newinst_dir = rtrim( $wwwpath, '/' ) . '/uslims3/uslims3_newlims';
-        if ( is_dir( $newinst_dir ) && !isset( $result[ 'dirs' ][ 'uslims3_newlims' ] ) ) {
-            $result[ 'host_dirs' ][ 'uslims3_newlims' ] = $newinst_dir;
-        }
-        ## VERSION/loader-only remnants are not instances either. Report them, but do not
-        ## let them supply a branch or base contract merely because their files survived.
-        $candidates = array_merge( glob( "$wwwpath/uslims3/*/VERSION" ) ?: [],
-                                   glob( "$wwwpath/uslims3/*/lib/dbinst_config_loader.php" ) ?: [] );
-        $reported = [];
-        foreach ( $candidates as $file ) {
-            $dir = basename( $file ) === 'VERSION' ? dirname( $file ) : dirname( $file, 2 );
-            $label = basename( $dir );
-            if ( !array_key_exists( $label, $configs ) && !isset( $result[ 'host_dirs' ][ $label ] ) && !isset( $reported[ $label ] ) ) {
-                $result[ 'ignored_dirs' ][] = $dir;
-                $result[ 'notes' ][] = "$label: checkout has no instance config; not used as a tenant, files left untouched";
-                $reported[ $label ] = true;
-            }
+        if ( is_dir( "$root/uslims3_newlims" ) && !isset( $result[ 'dirs' ][ 'uslims3_newlims' ] ) ) {
+            $result[ 'host_dirs' ][ 'uslims3_newlims' ] = "$root/uslims3_newlims";
         }
         return $result;
     } finally {

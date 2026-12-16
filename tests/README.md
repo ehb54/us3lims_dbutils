@@ -10,6 +10,18 @@ ENGINE=podman tests/run.sh
 
 It exits non-zero if a test fails. The first run builds the images, `us3lims-dbutils-tests:el8` and `:el10`; remove them with `docker rmi` (or `podman rmi`) when done. On a shared host with rootless podman, give podman its own `--root`, `--runroot` and `--tmpdir`.
 
+## The us3_sql each test uses
+
+`tests/run.sh` takes us3_sql from one checkout, `US3_SQL_DIR` (default: the stack's, `../../../../../docker/mariadb/sql` from this repo). Without it, the tests that need us3_sql are skipped, with a note.
+
+| Mounted at | What | Default | Used by |
+|---|---|---|---|
+| `/us3_sql` | the checkout itself, as it is: the standard (utf8mb4) | `US3_SQL_DIR` | `charset_test.php`, `stage2_skip_db_test.sh` |
+| `/us3_sql_base` | `US3_SQL_BASE_REF` from that checkout (`git archive`): a latin1 instance | `dfa9746`, us3_sql's last latin1 commit (main just before ehb54/us3_sql#62 made it utf8mb4) | `charset_test.php` |
+| `/us3_sql_prev` | `US3_SQL_PREV_REF` from that checkout (`git archive`): the previous release's | `origin/release-2026-Q3` | `stage2_skip_db_test.sh` |
+
+`US3_SQL_BASE_REF` overrides the base, for example `US3_SQL_BASE_REF=origin/release-2026-Q3 tests/run.sh`. It must be a latin1 us3_sql: the test needs one as its "before" state. When the checkout lacks the base's commit (a shallow or older clone), `tests/run.sh` stops before any test, exit 1, naming the commit to fetch, rather than skipping `charset_test.php`; so it does for a previous release's ref it can't archive. The other tests use no us3_sql.
+
 ## grants_test.php (ultrascan-tickets#1290)
 
 The container starts two servers with `skip-name-resolve`, as config-lims-database sets it. The source server has an account at a host name, made before a restart, so the server ignores it.
@@ -210,6 +222,17 @@ Runs as root in the same images, end to end on one server set up as a host on th
 - after `uslims_charset.php --convert-shared --apply` and the server's default switched to utf8mb4 (step 8 of "Upgrading a host"), `uslims_upgrade.php`'s character set check passes, and its step 9 fails the skipped instance only: `--check` and `--apply` exit 1 with `failures=1 instance_failures=1`, `--apply` is not refused, prints no closing steps, converts the skipped instance's people_audit to UTC and loads no routines into it.
 
 The run of `uslims_upgrade.php` is a copy that jumps from the character set check to step 9's per-instance loop, since steps 0 to 8 need a whole host, and runs no `dispatch_instance_tables` (it needs common's `class/dispatch_schema.php`).
+
+## inventory_test.sh (ultrascan-tickets#1443)
+
+Runs as root in the same images, against a throwaway MariaDB. The instance inventory (`utility.php`'s `lims_instance_inventory()`) takes the tenants from the database list alone: each `uslims3_*` database is served from `uslims3/<dbname>`. The host has two tenants, one with a plain `config.php` and one whose `config.php` loads the shared base and its overlay, webinfo's and newinst's own configs, and leftover directories no database points to: a retired instance's checkout, a `.bak` copy of the overlay instance's docroot, a copy of the plain one's, a config that can't be read, a `VERSION`-only and a loader-only remnant, and a config naming a server that doesn't answer. The tests check that:
+
+- the tenants are exactly the databases, each at `uslims3/<dbname>`, with no error and no note; the overlay instance resolves through its base to its overlay, and webinfo's and newinst's newus3 configs are still the host configs;
+- none of the leftovers is named by the inventory, `uslims_upgrade.php --check` (which reaches step 0 with both tenants), `migrate_people_audit_utc.php`, `uslims_git_info.php` (which lists both tenants' checkouts and newinst's), `uslims_domain_info.php`, `uslims_clusters.php --list` or dbmigrate's `stage2_export_databases.php`;
+- a tenant database with no `uslims3/<dbname>`, a config naming another database, an overlay docroot whose `config.php` loads another instance's overlay, and a config naming another server each stop `uslims_upgrade.php --check` before step 0, naming the database and the path, and the refusal names no leftover;
+- no tool scans `uslims3/` for instances, and each tool the ticket names calls `lims_instance_inventory()`.
+
+`stage2_export_databases.php` reads its metadata with SimpleXML, so the images install `php-xml`.
 
 ## upgrade_preflight_test.sh (ultrascan-tickets#1449)
 
