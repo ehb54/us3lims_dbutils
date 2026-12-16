@@ -10,6 +10,18 @@ ENGINE=podman tests/run.sh
 
 It exits non-zero if a test fails. The first run builds the images, `us3lims-dbutils-tests:el8` and `:el10`; remove them with `docker rmi` (or `podman rmi`) when done. On a shared host with rootless podman, give podman its own `--root`, `--runroot` and `--tmpdir`.
 
+## The us3_sql each test uses
+
+`tests/run.sh` takes us3_sql from one checkout, `US3_SQL_DIR` (default: the stack's, `../../../../../docker/mariadb/sql` from this repo). Without it, the tests that need us3_sql are skipped, with a note.
+
+| Mounted at | What | Default | Used by |
+|---|---|---|---|
+| `/us3_sql` | the checkout itself, as it is: the standard (utf8mb4) | `US3_SQL_DIR` | `charset_test.php`, `stage2_skip_db_test.sh` |
+| `/us3_sql_base` | `US3_SQL_BASE_REF` from that checkout (`git archive`): a latin1 instance | `dfa9746`, us3_sql's last latin1 commit (main just before ehb54/us3_sql#62 made it utf8mb4) | `charset_test.php` |
+| `/us3_sql_prev` | `US3_SQL_PREV_REF` from that checkout (`git archive`): the previous release's | `origin/release-2026-Q3` | `stage2_skip_db_test.sh` |
+
+`US3_SQL_BASE_REF` overrides the base, for example `US3_SQL_BASE_REF=origin/release-2026-Q3 tests/run.sh`. It must be a latin1 us3_sql: the test needs one as its "before" state. When the checkout lacks the base's commit (a shallow or older clone), `tests/run.sh` stops before any test, exit 1, naming the commit to fetch, rather than skipping `charset_test.php`; so it does for a previous release's ref it can't archive. The other tests use no us3_sql.
+
 ## grants_test.php (ultrascan-tickets#1290)
 
 The container starts two servers with `skip-name-resolve`, as config-lims-database sets it. The source server has an account at a host name, made before a restart, so the server ignores it.
