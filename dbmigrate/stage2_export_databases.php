@@ -238,13 +238,10 @@ foreach ( $dbnames_used as $db => $val ) {
 }
 
 # check config.php's
-## Each instance's config is found through the instance inventory: its docroot label need not
-## be its database name, and a migrated instance's values are in its overlay, not its shim.
+## Each instance's config is found through the instance inventory: uslims3/<dbname>/config.php,
+## whose values for a migrated instance are in its overlay, not its shim.
 $inventory = lims_instance_inventory( "/srv/www/htdocs", exec( "ls -d ~us3" ), $use_config_file );
-$config_of = [];
-foreach ( $inventory[ 'configs' ] as $label => $cfg ) {
-    $config_of[ $cfg[ 'dbname' ] ] = $inventory[ 'paths' ][ $label ];
-}
+$config_of = $inventory[ 'paths' ];
 foreach ( $dbnames_used as $db => $val ) {
     if ( array_key_exists( $db, $db_rename ) ) {
         $to_db = $db_rename[ $db ];
@@ -253,11 +250,11 @@ foreach ( $dbnames_used as $db => $val ) {
     }
     $destphp   = "export-$metadata_dbhost-$to_db-config.php";
     if ( !isset( $config_of[ $db ] ) ) {
-        $errors .= "no readable instance config names $db under /srv/www/htdocs/uslims3\n";
-        foreach ( $inventory[ 'errors' ] as $error ) {
-            if ( !$inventory[ 'membership_known' ] || strpos( $error, $db ) !== false ) {
-                $errors .= "  instance inventory: $error\n";
-            }
+        $errors .= "no config under /srv/www/htdocs/uslims3/$db names $db\n";
+        $why = isset( $inventory[ 'problems' ][ $db ] ) ? [ $inventory[ 'problems' ][ $db ] ]
+             : ( $inventory[ 'membership_known' ] ? [] : $inventory[ 'errors' ] );
+        foreach ( $why as $error ) {
+            $errors .= "  instance inventory: $error\n";
         }
     }
     if ( file_exists( $destphp ) ) {

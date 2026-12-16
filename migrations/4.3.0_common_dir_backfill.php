@@ -9,7 +9,7 @@
 ## Native signal, no ledger needed: $cfg['common_dir'] either is or is not
 ## already set in the instance's own, already-loaded config -- that is a
 ## more direct answer than a separate marker row could be, and it is what
-## discover_lims_instance_configs() already parsed before this ever runs.
+## lims_instance_inventory() already parsed before this ever runs.
 return [
     'id'            => 'common_dir_backfill',
     'since_version' => '4.3.0',
@@ -29,7 +29,7 @@ return [
         }
 
         ## A base+overlay instance never
-        ## settles here. discover_lims_instance_configs() resolves such an
+        ## settles here. lims_tenant_config() resolves such an
         ## instance's $instance_path to its OVERLAY file (under
         ## /instances/), and reads $cfg from that overlay's own 'values'
         ## array directly -- $common_dir lives in the shared BASE, not the

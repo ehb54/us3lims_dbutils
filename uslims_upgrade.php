@@ -2326,9 +2326,6 @@ function upgrade_stack_checkouts( $gridctl_dir, $dbutils_dir, $wwwpath, $us3_hom
     return $stack;
 }
 $inventory = lims_instance_inventory( $wwwpath, $us3_home, __DIR__ . '/db_config.php' );
-foreach ( $inventory[ 'notes' ] as $note ) {
-    report( 'note', $note );
-}
 foreach ( $inventory[ 'errors' ] as $error ) {
     report( 'FAIL', $error );
 }
@@ -4144,6 +4141,15 @@ function gfac_runtime_table_alter_privileged( array $grants ) {
 function gfac_grants_remedy() {
     return "as root, in " . __DIR__ . ", run php uslims_permissions.php --gfac-grants --gfac-grants-fix"
         . " (it grants the gfac account CREATE, ALTER and INDEX on gfac), then rerun";
+}
+
+## What step 9 tells root to run where an instance's routines can't read mysql.time_zone_name,
+## which their timestamp2UTC() reads with its definer's privileges (ultrascan-tickets#1447). Step 9
+## loads the procedures with the instance's own account, which then defines them. A tool, reading
+## MariaDB root from db_config.php, not hand-typed SQL.
+function time_zone_grants_remedy() {
+    return "as root, in " . __DIR__ . ", run php uslims_permissions.php --time-zone-grants --time-zone-grants-fix"
+        . " (it grants the instance accounts SELECT on mysql.time_zone_name), then rerun";
 }
 
 ## SHOW GRANTS rows for the connected account, as plain strings. Separated
