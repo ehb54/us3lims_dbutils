@@ -34,6 +34,7 @@ The container starts two servers with `skip-name-resolve`, as config-lims-databa
   - every exported account and role then has the same grants there.
 - **Instance grants** (`instance_grants.php`, used by dbmigrate stage3 and dbupgrade stage2). The user names and passwords hold a quote. The tests check that:
   - the grants apply, and the accounts log in with those passwords;
+  - the instance's account, at localhost and '%', has SELECT on mysql.time_zone_name (ultrascan-tickets#1447);
   - a syntax error whose server message quotes the password is reported by its number only;
   - with a password policy that rejects every password, each grant is reported as error 1819;
   - neither report holds any part of a password.
@@ -81,6 +82,26 @@ Runs as root in the same images, against a server with `skip-name-resolve` and n
 - a server without a gfac account is reported, exit 1.
 
 The `--quiet` checks are in `upgrade_log_test.sh`: `--check --quiet` prints no `[ok]` line; `step()` and `report()` print no `[ok]` or informational `[note]` line but still print a note that asks for action, give a one-line label only to a step with anything else, and count the notes left out; `services_stop_hint()` and `services_start_hint()` name `systemctl stop|start us3-listen` (`restart` when the unit still reads active), and for a host without the unit say to install it (stopping with `services.php` as us3 only until then); `us3_listen_unit_user_outcome()` fails a missing or unreadable unit; the old `services.php` advice is gone; and `uslims_domain_info.php` leaves the restart to root's `systemctl restart us3-listen`; with a stale checkout it prints step 0's header once, before the FAIL; `--apply --quiet` prints no `[ok]` line while its report file keeps them, the step headers and the error; and the check pass `--apply` runs drops `--quiet`.
+
+## time_zone_grants_test.sh (ultrascan-tickets#1447)
+
+Runs as root in the same images, with `US3_SQL_DIR` mounted (skipped without it), against a server with `skip-name-resolve`, no PAM and a global time zone of +02:00. The instance `uslims3_tz` has its accounts as `instance_grants.php` made them before #1447: ALL on its database at localhost and '%', us3php's ALL, and a desktop user with EXECUTE only. Step 9 is `migrations/4.3.0_instance_procedures.php`, run with `uslims_upgrade.php`'s own `report()`, `report_input()` and `time_zone_grants_remedy()`. Everything below runs twice: without the server's time zone tables, then with them loaded (`mysql_tzinfo_to_sql`). The tests check that:
+
+- loaded with the instance's account, as step 9 loaded them before, the procedures are defined by it, and `timestamp2UTC()` fails with error 1142 on mysql.time_zone_name, called by that account or by the desktop user;
+- step 9 then sees the procedures as this release's and reports an `[input]` naming the definer and `php uslims_permissions.php --time-zone-grants --time-zone-grants-fix`, so `--apply`'s check pass refuses;
+- `uslims_permissions.php --time-zone-grants` names both instance accounts, leaves out us3php and the desktop user, doesn't stop at the PAM check, exits 1 and changes nothing;
+- `--time-zone-grants --time-zone-grants-fix` grants both SELECT on mysql.time_zone_name, keeping their grants and password; `timestamp2UTC()` then runs for the instance's account and the desktop user: before `config()` it gives NULL without the tables (its `@UTC_DIFF` fallback) and the converted time with them, and after `config()` UTC either way. Step 9 then finds it runs and has nothing to do; a second run finds the grants and grants nothing;
+- with the procedures defined by root and not this release's, and the grant revoked, step 9's check and apply report an `[input]` naming the account that would define them and the command, and load nothing: root still defines `timestamp2UTC()`, which still runs. Once granted, the check has the load to do, and the apply loads them with the instance's account and finds `timestamp2UTC()` runs;
+- `instance_grants.php` (dbupgrade stage2, dbmigrate stage3) gives a new instance's account the grant at localhost and '%', so the procedures it then loads run `timestamp2UTC()`, and `--time-zone-grants` finds nothing missing.
+
+Once:
+
+- `--time-zone-grants-fix` without `--time-zone-grants` is refused, and `--time-zone-grants` with `--list`, `--gfac-grants`, `--user` or `--system-users`; `--help` lists the options;
+- accounts that can load the procedures through other grants than ALL on the instance's own database: through a database pattern (`uslims3%`.*), and through a role granted by another role that is the account's default. For each, step 9 asks for the grant for that account, the remedy grants it for both instances, and step 9 then loads the procedures with it and finds `timestamp2UTC()` runs. An account with a global CREATE ROUTINE grant is named and granted for every instance; roles themselves are not listed;
+- routines defined by an account that doesn't exist (at localhost, and at a host name) or by an account at a host name, which the server ignores, fail with error 1449; `--time-zone-grants` reports each, exit 1, and exits 0 once they are gone;
+- a `db_config.php` login that can't grant gets an error naming that login and saying it must be MariaDB root or hold GRANT OPTION;
+- `time_zone_grant_missing()`, `definer_account()`, `db_grant_pattern_matches()`, `routine_creators()` and `time_zone_grant_accounts()` give the expected answers; the remedy names the command, and no hand-typed time zone SQL is in `uslims_upgrade.php` or `migrations/`;
+- a server without LIMS databases is reported, exit 0.
 
 ## git_info_owner_test.sh (ultrascan-tickets#1407)
 
