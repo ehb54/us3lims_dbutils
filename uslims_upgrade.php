@@ -140,7 +140,8 @@ Steps
     that ends in ~, .bak, .orig, .save or .swp or starts or ends with #, unless Apache already
     applies that same rule to every request under the web root (--skip-deny-backups leaves it
     out). It is enabled, checked with apachectl configtest and read back from Apache's own
-    configuration, or else taken out again. Then FAILs each backup copy of a
+    configuration, or else taken out again (or the one it replaced put back, enabled or
+    disabled as it was). Then FAILs each backup copy of a
     credential file (config.php, global_config.php, listen-config.php, any .ini) in the web
     root: Apache sends those as plain text. uslims_webroot_backups.php --apply moves them out
 8 : verifies the result, including that every active cluster passes the submission
@@ -4929,6 +4930,11 @@ if ( $apache !== null ) {
                        . " or starts or ends with #" . ( $deny_limits ? " (" . implode( '; ', $deny_limits ) . ")" : '' ) );
         if ( $apply && confirm( "Install $deny_conf and reload {$apache['service']}?" ) ) {
             $deny_before = $deny_rewrite ? file_get_contents( $deny_conf ) : false;
+            ## Debian: whether the conf was enabled before (its link in conf-enabled). A rollback puts that
+            ## back too, so that a conf the operator had disabled is not turned on by the next reload, and
+            ## one that was enabled stays enabled.
+            $deny_link        = $apache[ 'root' ] . '/conf-enabled/lims-deny-backups.conf';
+            $deny_was_enabled = $deny_enable !== '' && ( is_link( $deny_link ) || file_exists( $deny_link ) );
             if ( $deny_rewrite ) {
                 ## Backed up first, like any file this script rewrites.
                 write_file( $deny_conf, webroot_deny_backups_conf( $wwwpath ), false );
@@ -4963,16 +4969,24 @@ if ( $apache !== null ) {
                 }
             }
             if ( $deny_failed !== null ) {
+                $deny_how   = $deny_before !== false ? 'put back as it was' : 'removed';
+                $deny_after = '';
+                if ( $deny_disable !== '' && !$deny_was_enabled ) {
+                    list( $d_out, $d_err, $d_rc ) = capture( $deny_disable );
+                    $d_why = trim( "$d_err $d_out" );
+                    if ( $d_rc !== 0 ) {
+                        $deny_after = "; $deny_disable failed too, so it may still be enabled: "
+                                    . reason( $d_why !== '' ? $d_why : "exit $d_rc" );
+                    } elseif ( $deny_before !== false ) {
+                        $deny_how .= ', disabled';
+                    }
+                }
                 if ( $deny_before !== false ) {
                     file_put_contents( $deny_conf, $deny_before );
                 } else {
-                    if ( $deny_disable !== '' ) {
-                        capture( $deny_disable );
-                    }
                     @unlink( $deny_conf );
                 }
-                report( 'FAIL', $deny_failed[ 0 ] . ", so it was " . ( $deny_before !== false ? 'put back as it was' : 'removed' )
-                               . ": " . $deny_failed[ 1 ] );
+                report( 'FAIL', $deny_failed[ 0 ] . ", so it was $deny_how: " . $deny_failed[ 1 ] . $deny_after );
             } else {
                 list( , , $active_rc ) = capture( 'systemctl is-active ' . $apache[ 'service' ] );
                 if ( $active_rc !== 0 ) {
