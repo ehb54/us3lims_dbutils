@@ -68,17 +68,45 @@ function progress_finish( array &$p, $bytes, $files, $now = null ) {
     $elapsed = $now - $p['start'];
     progress_show( $p, progress_fields( $p, "done in " . progress_duration( $elapsed ), $elapsed > 0 ? $p['done'] / $elapsed : 0 ) );
     if ( $p['tty'] ) {
-        fwrite( $p['out'], "\n" );
+        progress_line_end();
     }
     $p['drawn'] = 0;
 }
 
 ## Ends a line drawn on a terminal, so an error that follows starts on a line of its own.
 function progress_abort( array &$p ) {
-    if ( $p['tty'] && $p['drawn'] ) {
-        fwrite( $p['out'], "\n" );
+    if ( $p['tty'] ) {
+        progress_line_end();
     }
     $p['drawn'] = 0;
+}
+
+## Ends a line a progress display left open on a terminal, so what is written next starts on a line
+## of its own: error_exit() calls it before its message. Nothing to do when no line is open.
+function progress_line_end() {
+    $open = progress_open_line();
+    if ( $open ) {
+        fwrite( $open[ 0 ], "\n" );
+    }
+    $GLOBALS[ 'progress_open_line' ] = null;
+}
+
+## For ob_start() while a progress line may be open on a terminal (dbupgrade's stages): the script's
+## own output takes the open line's place, and the display's next update draws it again below. The
+## blanks over the line fit the terminal's width now, as progress_show()'s do, so a terminal that has
+## narrowed since the line was drawn doesn't wrap them.
+function progress_ob_wipe( $text ) {
+    $open = progress_open_line();
+    if ( !$open || $text === '' ) {
+        return $text;
+    }
+    $GLOBALS[ 'progress_open_line' ] = null;
+    return "\r" . str_repeat( ' ', max( 0, min( $open[ 1 ], progress_tty_width() - 1 ) ) ) . "\r" . $text;
+}
+
+## The line left open on a terminal, [ stream, its width ], or null.
+function progress_open_line() {
+    return isset( $GLOBALS[ 'progress_open_line' ] ) ? $GLOBALS[ 'progress_open_line' ] : null;
 }
 
 function progress_show( array &$p, $line ) {
@@ -90,6 +118,7 @@ function progress_show( array &$p, $line ) {
         $pad   = max( 0, min( $p['drawn'], $width - 1 ) - strlen( $line ) );
         fwrite( $p['out'], "\r" . $line . str_repeat( ' ', $pad ) );
         $p['drawn'] = strlen( $line );
+        $GLOBALS[ 'progress_open_line' ] = [ $p['out'], strlen( $line ) + $pad ];
     } else {
         fwrite( $p['out'], "$line\n" );
     }
@@ -105,8 +134,12 @@ function progress_line( array $p, $now ) {
     return progress_fields( $p, $eta, $rate );
 }
 
-## label, percent, then the ETA (or how long it took), so a narrow terminal cuts the rest first
+## label, percent, then the ETA (or how long it took), so a narrow terminal cuts the rest first.
+## A display may give its own: $p['fields']( $p, $when, $rate ) (progress_db.php's do).
 function progress_fields( array $p, $when, $rate ) {
+    if ( isset( $p['fields'] ) ) {
+        return call_user_func( $p['fields'], $p, $when, $rate );
+    }
     $pct = $p['bytes'] > 0 ? min( 100, floor( 1000 * $p['done'] / $p['bytes'] ) / 10 ) : 100;
     return sprintf( "  %s %5.1f%%  %s  %s  %s  %d/%d files",
                     $p['label'], $pct, $when, progress_bytes_pair( $p['done'], $p['bytes'] ),
@@ -268,7 +301,12 @@ function run_cmd_progress( $cmd, array &$progress, callable $measure ) {
         error_exit( "shell command '$cmd' returned result:\n" . substr( $text, 0, -1 ) . "\nand with exit status '$code'" );
     }
     list( $bytes, $files ) = $measure( 0, $text );
-    progress_finish( $progress, $bytes, $files );
+    ## a display that spans more than this command ($progress['open']) goes on; its caller finishes it
+    if ( empty( $progress['open'] ) ) {
+        progress_finish( $progress, $bytes, $files );
+    } else {
+        progress_update( $progress, $bytes, $files );
+    }
     return $text;
 }
 

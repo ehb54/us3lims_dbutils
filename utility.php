@@ -215,6 +215,10 @@ function run_cmd( $cmd, $die_if_exit = true, $array_result = false ) {
 ## $util_error_log, when a script sets it to an open stream, gets a copy of the message.
 function error_exit( $msg ) {
     global $STDERR, $util_error_log;
+    ## a progress line left open on a terminal (progress.php) ends first, so the message starts a line
+    if ( function_exists( 'progress_line_end' ) ) {
+        progress_line_end();
+    }
     fwrite( $STDERR, "$msg\nTerminating due to errors.\n" );
     if ( isset( $util_error_log ) && is_resource( $util_error_log ) ) {
         fwrite( $util_error_log, "$msg\nTerminating due to errors.\n" );
@@ -1762,8 +1766,9 @@ function prepare_imported_instance_schema( $db_handle, $db ) {
 ## The tables and columns a data-only dump writes to: [ table => [ column, ... ] ],
 ## read from --complete-insert INSERT lines, LOCK TABLES and "Dumping data" lines (written for an
 ## empty table too) and autoincrement ALTER lines.
-## Reads .sql, .gz and .xz files.
-function dump_insert_columns( array $files ) {
+## Reads .sql, .gz and .xz files. $on_line, when given, is called with the file's name as each line is
+## read (dbupgrade stage2 shows how far the reading is).
+function dump_insert_columns( array $files, ?callable $on_line = null ) {
     $readers = [ 'sql' => 'cat', 'gz' => 'gzip -dc', 'xz' => 'xz -dc' ];
     $columns = [];
     foreach ( $files as $file ) {
@@ -1773,6 +1778,9 @@ function dump_insert_columns( array $files ) {
         }
         $fh = popen( $readers[ $ext ] . ' ' . escapeshellarg( $file ), 'r' );
         while ( ( $line = fgets( $fh ) ) !== false ) {
+            if ( $on_line ) {
+                $on_line( $file );
+            }
             if ( preg_match( '/^INSERT INTO `([^`]+)` \(([^)]*)\) VALUES/', $line, $m ) ) {
                 $cols = isset( $columns[ $m[ 1 ] ] ) ? $columns[ $m[ 1 ] ] : [];
                 foreach ( explode( ',', $m[ 2 ] ) as $col ) {
@@ -1942,12 +1950,17 @@ function instance_schema_mismatches( $conn, $db, array $schema, array $skip = []
 ## anything is dropped. $dumps is [ dbname => [ dump file, autoincrement file ] ];
 ## $mysql is the mysql command line, without a database name.
 ## $scratch_check, when given, is called with ( $db_handle, scratch database ) and returns more error lines.
+## $on_line, when given, goes to dump_insert_columns(), and is called with null once every dump is read.
 ## @return string one line per instance that would not import; empty when all fit
-function preflight_instance_imports( $db_handle, $mysql, $limsdbpath, array $dumps, ?callable $scratch_check = null ) {
+function preflight_instance_imports( $db_handle, $mysql, $limsdbpath, array $dumps, ?callable $scratch_check = null,
+                                     ?callable $on_line = null ) {
     ## Every dump is read first: an unreadable one stops here, before the scratch schema exists.
     $columns = [];
     foreach ( $dumps as $db => $files ) {
-        $columns[ $db ] = dump_insert_columns( $files );
+        $columns[ $db ] = dump_insert_columns( $files, $on_line );
+    }
+    if ( $on_line ) {
+        $on_line( null );
     }
     $scratch = "_dbutils_import_preflight";
     if ( !mysqli_query( $db_handle, "DROP DATABASE IF EXISTS $scratch" )
