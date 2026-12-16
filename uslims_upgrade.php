@@ -21,6 +21,7 @@ $self = __FILE__;
 require_once __DIR__ . "/utility.php";
 require_once __DIR__ . "/migrations.php";
 require_once __DIR__ . "/charset.php";
+require_once __DIR__ . "/webroot_backups.php";
 
 ## Report failed connections and queries as values, not exceptions (PHP 8.1+)
 mysqli_report( MYSQLI_REPORT_OFF );
@@ -54,7 +55,9 @@ cannot show is this one. A leftover docroot without a database is a note and is 
 README.md's "Instance discovery during upgrades" has the rules.
 
 The last step runs dbinst's tools/check_installation.php and reports each failure it finds (an
-unedited CHANGE-ME placeholder, a missing overlay) as a note; it changes nothing.
+unedited CHANGE-ME placeholder, a missing overlay) as a note; it changes nothing. A backup copy of a
+credential file in the web root (config.php~, global_config.php.bak) is a failure instead: step 7
+lists each one, and uslims_webroot_backups.php moves them out.
 
 This script changes this host's configuration, plus one schema fix step 9 runs inside
 each dbinstance (see below). Otherwise, the stack code and the database schema are
@@ -132,7 +135,15 @@ Steps
 7 : installs the Content-Security-Policy as Report-Only unless a policy is already
     configured (enforcing it is a later step), and installs the /common/{css,images,js}
     Apache alias us3lims-roles' config-lims-apache role normally provides, unless one is
-    already configured -- without it, every page's CSS/images/JS 404 after a hand upgrade
+    already configured -- without it, every page's CSS/images/JS 404 after a hand upgrade.
+    Installs lims-deny-backups.conf, which makes Apache refuse every name under the web root
+    that ends in ~, .bak, .orig, .save or .swp or starts or ends with #, unless Apache already
+    applies that same rule to every request under the web root (--skip-deny-backups leaves it
+    out). It is enabled, checked with apachectl configtest and read back from Apache's own
+    configuration, or else taken out again (or the one it replaced put back, enabled or
+    disabled as it was). Then FAILs each backup copy of a
+    credential file (config.php, global_config.php, listen-config.php, any .ini) in the web
+    root: Apache sends those as plain text. uslims_webroot_backups.php --apply moves them out
 8 : verifies the result, including that every active cluster passes the submission
     sizing gate rather than refusing every job
 9 : creates the gfac dispatch tables (us3_sql's gfac/gfac_dispatch.sql) and adds
@@ -143,7 +154,8 @@ Steps
     every table, column and enum value us3.sql defines (FAIL otherwise: an in-place upgrade
     doesn't change the schema, so dbupgrade's stage1 and stage2 rebuild it), and then loads the
     release's stored procedures (us3_procedures.sql) when they are not this release's
-10: runs dbinst's tools/check_installation.php and reports what it finds as notes
+10: runs dbinst's tools/check_installation.php and reports what it finds as notes, except a
+    backup copy of a credential file that step 7 did not list, which is a FAIL
 
 Undoing it
 
@@ -175,7 +187,9 @@ except db_config.php, which the backout put back from pre-upgrade-db_config.php:
      lims-csp.conf and lims-common-alias.conf (Debian: "a2disconf" each first);
   3. the circuit-breaker, dispatch spool and ssh-control directories, elog.txt and
      elog_hmac_key, the accounts' id_ed25519 keys and ~us3/lims/etc/config/instances can all
-     stay: a release before 4.3.0 doesn't use them, or appends to elog.txt.
+     stay: a release before 4.3.0 doesn't use them, or appends to elog.txt. So can step 7's
+     lims-deny-backups.conf when this script created it (a copy in the backup directory means
+     it replaced one: put that back), since no release serves backup files.
 
 Restoring the full backup undoes all of this in the databases. Without it, nothing else
 needs undoing there, with these exceptions. Step 9's dispatch tables (the 6
@@ -273,6 +287,9 @@ Options
                                monitor; step 1 still lists it, as a note. Any other user's session still fails
                                step 1. Repeatable. LIMS_ALLOW_LOGINS in the environment (comma-separated) adds
                                to it.
+--skip-deny-backups          : step 7 does not install lims-deny-backups.conf, for a host whose web
+                               server refuses backup file names in a way Apache's own files don't
+                               show (a proxy in front, say). An installed one is left as it is.
 --runtime-advisory dir|off   : turn the runtime advisory pilot on, installing each runtime_advisory_<family>.json
                                in dir (2DSA, GA, PCSA; checked by common's own loader) to ~us3/lims/etc as
                                0640, owned by us3 and the web account's primary group, or turn it off ('off'
@@ -323,6 +340,8 @@ $cron_mode     = '';
 $remove_retired = false;
 $advisory_source     = null;
 $advisory_off        = false;
+## --skip-deny-backups: step 7 leaves lims-deny-backups.conf out.
+$skip_deny_backups   = false;
 
 ## The user names in a comma-separated list, or a clear error. who(1) lists a session by user
 ## name and terminal; only the name is matched, so a terminal ('tty1', 'pts/2') is refused.
@@ -383,6 +402,9 @@ while ( count( $u_argv ) && substr( $u_argv[ 0 ], 0, 1 ) == "-" ) {
             break;
         case "--remove-retired":
             $remove_retired = true;
+            break;
+        case "--skip-deny-backups":
+            $skip_deny_backups = true;
             break;
         case "--www":
             $wwwpath = rtrim( opt_value( $u_argv, $opt ), '/' );
@@ -4658,7 +4680,7 @@ function common_alias_action( array $files_with_alias, $own_conf ) {
 ## The pages are written for util/csp's policy. It goes in Report-Only, which
 ## blocks nothing and logs each violation through /csp-report.php; enforcing it is
 ## a later, deliberate change once that log is quiet (util/csp/README.md).
-step( "7. Apache: Content-Security-Policy (Report-Only) and the /common static-asset alias" );
+step( "7. Apache: Content-Security-Policy (Report-Only), the /common static-asset alias and backup files" );
 
 $csp_policy = __DIR__ . '/util/csp/csp-report-only.conf';
 if ( is_dir( '/etc/httpd/conf.d' ) ) {
@@ -4874,6 +4896,130 @@ if ( $apache === null ) {
             }
         }
     }
+}
+
+## Backup files under the web root (ultrascan-tickets#1448). Apache's PHP handler runs only names that
+## end in .php, so a copy of a config file an editor or an operator left (config.php~,
+## global_config.php.bak) was sent as plain text, passwords and all. lims-deny-backups.conf refuses
+## every backup name under the web root, whatever the file holds, unless Apache already applies that
+## same general rule to every request there: a rule with another expression may cover only some names
+## (config.php's, say), so it does not count. On a host where that is done some other way Apache can't
+## show, --skip-deny-backups leaves it out. A conf this creates is not in created.txt: a backout can leave it ("Undoing it", item 3).
+$deny_conf = $apache === null ? '' : dirname( $apache[ 'conf' ] ) . '/lims-deny-backups.conf';
+if ( $apache !== null ) {
+    ## Read through Apache's include tree: a rule counts only where it applies to every request for a
+    ## file under the web root, so not one inside a <VirtualHost> (or included into one).
+    $apache_cmd = $apache[ 'service' ] === 'apache2' ? 'apache2ctl' : 'httpd';
+    list( $apache_facts ) = apache_read_facts( $apache_cmd );
+    $deny_files   = $apache_facts === null ? [] : apache_denying_files( $apache_facts, $wwwpath );
+    $deny_limits  = $apache_facts === null ? [] : apache_deny_limits( $apache_facts, $wwwpath );
+    $deny_enable  = str_replace( 'lims-csp', 'lims-deny-backups', $apache[ 'enable' ] );
+    $deny_disable = str_replace( 'lims-csp', 'lims-deny-backups', $apache[ 'disable' ] );
+    if ( $apache_facts === null ) {
+        ## The two checks above already FAILed on it.
+        report( 'note', "lims-deny-backups.conf not checked: Apache's configuration does not load (see above)", true );
+    } elseif ( $deny_files ) {
+        report( 'ok', "Apache already refuses backup file names under $wwwpath (" . implode( ', ', $deny_files ) . ")" );
+    } elseif ( $skip_deny_backups ) {
+        report( 'note', "--skip-deny-backups: $deny_conf not installed; nothing Apache loads refuses backup file names"
+                       . " (config.php~, global_config.php.bak) under $wwwpath, so it would send one as plain text", true );
+    } else {
+        $deny_rewrite = is_file( $deny_conf );
+        report( 'todo', ( $deny_rewrite ? "rewrite $deny_conf, which leaves some backup names served," : "install $deny_conf" )
+                       . " so that Apache refuses every name under $wwwpath that ends in ~, .bak, .orig, .save or .swp,"
+                       . " or starts or ends with #" . ( $deny_limits ? " (" . implode( '; ', $deny_limits ) . ")" : '' ) );
+        if ( $apply && confirm( "Install $deny_conf and reload {$apache['service']}?" ) ) {
+            $deny_before = $deny_rewrite ? file_get_contents( $deny_conf ) : false;
+            ## Debian: whether the conf was enabled before (its link in conf-enabled). A rollback puts that
+            ## back too, so that a conf the operator had disabled is not turned on by the next reload, and
+            ## one that was enabled stays enabled.
+            $deny_link        = $apache[ 'root' ] . '/conf-enabled/lims-deny-backups.conf';
+            $deny_was_enabled = $deny_enable !== '' && ( is_link( $deny_link ) || file_exists( $deny_link ) );
+            if ( $deny_rewrite ) {
+                ## Backed up first, like any file this script rewrites.
+                write_file( $deny_conf, webroot_deny_backups_conf( $wwwpath ), false );
+            } else {
+                ## Under root's umask, as lims-csp.conf and lims-common-alias.conf are.
+                if ( file_put_contents( $deny_conf, webroot_deny_backups_conf( $wwwpath ) ) === false ) {
+                    error_exit( "could not write $deny_conf" );
+                }
+                $changes++;
+            }
+            ## Success only once Apache takes it: enabled (Debian), accepted by configtest, and then read,
+            ## through Apache's own include tree, as the general rule for every request under the web root.
+            ## Otherwise it is taken out again, or the one it replaced put back.
+            $deny_failed = null;
+            if ( $deny_enable !== '' ) {
+                list( $e_out, $e_err, $e_rc ) = capture( $deny_enable );
+                $e_why = trim( "$e_err $e_out" );
+                if ( $e_rc !== 0 ) {
+                    $deny_failed = [ "$deny_enable failed", reason( $e_why !== '' ? $e_why : "exit $e_rc" ) ];
+                }
+            }
+            if ( $deny_failed === null ) {
+                list( $t_out, $t_err, $t_rc ) = capture( 'apachectl configtest' );
+                if ( $t_rc !== 0 ) {
+                    $deny_failed = [ "Apache rejected lims-deny-backups.conf", reason( $t_err !== '' ? $t_err : $t_out ) ];
+                }
+            }
+            if ( $deny_failed === null ) {
+                $deny_inactive = apache_conf_in_force( $apache_cmd, $deny_conf, $wwwpath );
+                if ( $deny_inactive !== '' ) {
+                    $deny_failed = [ "lims-deny-backups.conf is not in force for every request under $wwwpath", $deny_inactive ];
+                }
+            }
+            if ( $deny_failed !== null ) {
+                $deny_how   = $deny_before !== false ? 'put back as it was' : 'removed';
+                $deny_after = '';
+                if ( $deny_disable !== '' && !$deny_was_enabled ) {
+                    list( $d_out, $d_err, $d_rc ) = capture( $deny_disable );
+                    $d_why = trim( "$d_err $d_out" );
+                    if ( $d_rc !== 0 ) {
+                        $deny_after = "; $deny_disable failed too, so it may still be enabled: "
+                                    . reason( $d_why !== '' ? $d_why : "exit $d_rc" );
+                    } elseif ( $deny_before !== false ) {
+                        $deny_how .= ', disabled';
+                    }
+                }
+                if ( $deny_before !== false ) {
+                    file_put_contents( $deny_conf, $deny_before );
+                } else {
+                    @unlink( $deny_conf );
+                }
+                report( 'FAIL', $deny_failed[ 0 ] . ", so it was $deny_how: " . $deny_failed[ 1 ] . $deny_after );
+            } else {
+                list( , , $active_rc ) = capture( 'systemctl is-active ' . $apache[ 'service' ] );
+                if ( $active_rc !== 0 ) {
+                    report( 'ok', "$deny_conf installed; {$apache['service']} is not running, so it takes effect when it starts" );
+                } else {
+                    list( $r_out, $r_err, $r_rc ) = capture( 'systemctl reload ' . $apache[ 'service' ] );
+                    report( $r_rc === 0 ? 'done' : 'FAIL', "$deny_conf installed"
+                            . ( $r_rc === 0 ? "; {$apache['service']} reloaded" : "; reload {$apache['service']} by hand: " . reason( $r_err ) ) );
+                }
+            }
+        }
+    }
+}
+
+## The copies already there. Each is a FAIL until it has been moved out, by the tool, never by hand: a
+## credential file's copy belongs in a directory only root can read, at the path it had. Step 10 reports
+## the same copies from dbinst's own check, so it skips these. The scan follows links to directories, as
+## Apache does, and reads common/ as well; a copy counts as run by PHP only where Apache's PHP handler
+## takes its name (any name ending in .php when Apache's configuration could not be read).
+$webroot_backups = webroot_credential_backups( $wwwpath, $webroot_scan_errors,
+                                               isset( $apache_facts ) ? $apache_facts[ 'php' ] : null,
+                                               [ "$wwwpath/common" ] );
+foreach ( $webroot_backups as $path ) {
+    report( 'FAIL', "a backup of a credential file in the web root, which Apache sends as plain text: $path" );
+}
+if ( $webroot_scan_errors ) {
+    report( 'FAIL', "could not scan all of $wwwpath for backups of credential files: " . reason( implode( '; ', $webroot_scan_errors ) ) );
+}
+if ( $webroot_backups ) {
+    report( 'note', "move them out of the web root, into a directory only root can read, keeping their paths: php "
+                   . __DIR__ . "/uslims_webroot_backups.php --apply --www " . escapeshellarg( $wwwpath ), true );
+} elseif ( !$webroot_scan_errors ) {
+    report( 'ok', "no backup of a credential file in $wwwpath" );
 }
 
 ## ------------------------------------------------------------- 8. verify
@@ -5167,6 +5313,8 @@ if ( !$instance_configs ) {
 
 ## dbinst's own checker, read-only: an unedited shipped placeholder (CHANGE-ME), a legacy config the
 ## template left unfilled, a missing overlay. Reported as notes: they need the operator, not this script.
+## A backup copy of a credential file in the web root is a FAIL, as in step 7, which already listed the
+## ones its own scan found (an instance docroot outside $wwwpath is the checker's alone).
 step( "10. Installation check (dbinst tools/check_installation.php)" );
 $installation_checker = '';
 foreach ( $inventory[ 'dirs' ] as $instance_dir ) {
@@ -5182,11 +5330,20 @@ if ( $installation_checker === '' ) {
     list( $check_out, $check_err, ) = capture( escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( $installation_checker )
                                               . ' --quiet --dbinst-root=' . escapeshellarg( "$wwwpath/uslims3" ) );
     $installation_failures = installation_check_failures( $check_out );
+    $installation_listed   = 0;
     foreach ( $installation_failures as $failure ) {
-        report( 'note', "installation check: $failure", true );
+        $backup = installation_check_backup_path( $failure );
+        if ( $backup === null ) {
+            report( 'note', "installation check: $failure", true );
+        } elseif ( in_array( $backup, $webroot_backups ?? [], true ) ) {
+            $installation_listed++;
+        } else {
+            report( 'FAIL', "installation check: $failure" );
+        }
     }
-    if ( !$installation_failures ) {
-        report( 'ok', "dbinst's installation check reports no failure" );
+    if ( count( $installation_failures ) === $installation_listed ) {
+        report( 'ok', "dbinst's installation check reports no failure"
+                     . ( $installation_listed ? " but the $installation_listed backup(s) step 7 listed" : '' ) );
     }
 }
 
