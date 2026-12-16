@@ -66,6 +66,7 @@ Runs as root in the same images. It builds a stack of 4.3.0 checkouts whose grid
 - `--apply` keeps `report-<time>-pid<pid>.log` (mode 600, owned by the sudo user) in its backup directory, named after that directory, with the command, the OS, PHP and MariaDB versions, step 0's lines, the error that stopped it, and how the run ended;
 - an `--apply` that its check pass refuses creates nothing.
 - with the server's default latin1, an instance or a shared database with utf8mb4 as its default makes `--check` and `--apply` refuse before step 0, naming step 8 of "Upgrading a host", and `--apply` creates nothing; with the default utf8mb4, a converted instance next to a shared database that is not converted is refused too, and once both are converted the check goes on to step 0.
+- a webinfo that is an untracked copy (no `.git`, no `VERSION`) is said not to be a git checkout, and step 0's remedy names its repository, us3lims_webinfo (not an empty name), and `uslims_git_info.php --checkout-in-place` for it (ultrascan-tickets#1449).
 
 ## gfac_grants_test.sh (ultrascan-tickets#1406)
 
@@ -182,7 +183,8 @@ Runs as root in the same images, since step 6 writes `/etc/crontab`. It runs `us
 - a rerun finds it and adds no second line;
 - a line in `/etc/cron.d`, even commented out, or gridctl's `crontab_us3.txt` line in us3's crontab, counts, and `/etc/crontab` is left alone;
 - with us3's crontab unreadable, nothing is added, with a note;
-- with no `/etc/crontab`, one is created holding the line and listed in `created.txt`.
+- with no `/etc/crontab`, one is created holding the line and listed in `created.txt`;
+- the line goes in below a comment line saying what it does (ultrascan-tickets#1449); a heartbeat line an earlier run added without one gets it, by `--check` listed and `--apply` written (backed up, one change), right above the line, and a rerun leaves it; a line under any other comment, the roles' `#Ansible:` one included, is left as it is.
 
 ## upgrade_cron_modes_test.sh (ultrascan-tickets#1416)
 
@@ -252,6 +254,49 @@ Runs as root in the same images, against a throwaway MariaDB. The instance inven
 - no tool scans `uslims3/` for instances, and each tool the ticket names calls `lims_instance_inventory()`.
 
 `stage2_export_databases.php` reads its metadata with SimpleXML, so the images install `php-xml`.
+
+## upgrade_preflight_test.sh (ultrascan-tickets#1449)
+
+Runs as root in the same images. It takes step 1's functions from `uslims_upgrade.php`. The tests check that:
+
+- `cleanup_claim_dirs()` gives only the job directories of the jobs gfac.analysis lists, as `<gfacID>` or `<gfacID>@<cluster>`, and of a running jobmonitor's job, whose row its cleanup may have deleted; a database or job name that would leave the job log is skipped, and with no job and no monitor no directory is looked at. `cleanup_claims()` finds a fresh claim and one whose owner runs there, and not an abandoned one, nor a live claim in a directory nothing names. Step 1 calls them, and no longer globs `joblog/*/*`;
+- `ultrascan_processes()` and `ultrascan_process_lines()` list each program running from /opt/ultrascan3/bin by user (`alice: us (pid 4100), us_somo (pid 4105)`), leaving out this script's own processes and a process that only names the path; on real processes of two users, step 1's `ps -eo pid=,user:32=,args=` lists them apart;
+- `--help` says `--site-admin-email` takes one address, why, and what to give for several, and a list (with a comma or a space) is refused, saying so.
+
+## upgrade_ssh_keys_test.sh (ultrascan-tickets#1449)
+
+Runs as root in the same images. It runs `uslims_upgrade.php` step 4 alone, as `upgrade_cluster_settings_test.sh` runs step 3, with stand-ins for `su`, `ssh` (`-G` too), `ssh-keyscan` and `ssh-keygen`: the images have no OpenSSH. An entry's login host is mapped by us3's ssh configuration to the end of a tunnel, `localhost` with the entry's port. The tests check that:
+
+- `ssh_g_values()`, `ssh_host_key_target()` and `host_keys_for_target()` read `ssh -G`, give the name ssh looks a key up as (`[host]:port`, the host off port 22, or the `HostKeyAlias`), and put an alias on fetched keys;
+- with the key in known_hosts where us3's ssh reaches the login, ssh passes with no FAIL, `ssh -G` runs as us3, a note says where ssh goes, and known_hosts is left alone;
+- with no key yet, `--check` proposes the one fetched from the tunnel's end and writes nothing; `--apply --accept-host-keys` records it as `[localhost]:22035` (us3's, mode 600), and ssh then passes;
+- with a `HostKeyAlias`, the key is recorded under the alias;
+- without a mapping, or when `ssh -G` fails (a note), the entry's own host and port are used, as before.
+
+## charset_server_default_test.sh (ultrascan-tickets#1449)
+
+Runs as root in the same images, with the container's own MariaDB started from the image's real option files, and a stand-in `systemctl` that restarts it. `uslims_charset.php --server-default` does README.md's "Upgrading a host" step 8 for the server's default. The tests check that:
+
+- `mariadb_server_options()` reads the option files in the server's order (an `!includedir`'s `*.cnf` sorted, an `!include` where it stands, a line after the `!includedir` last), the server's groups only, `_` as `-`, without `loose-`, and a version's own group (`[mariadb-10.3]`) only for that version; the overrides name the file and line the server reads after the drop-in, or a drop-in it doesn't read at all; `charset_print_defaults_values()` reads `my_print_defaults`, and `mariadb_major_minor()` the server's `VERSION()`;
+- on the container's own server, a later file's group for another MariaDB version is neither refused nor listed, as `my_print_defaults --mysqld` doesn't read it either, while the server's own version's group is refused;
+- a dry run shows the server's default, the file and its text, and the restart, and changes nothing;
+- an option file read after the drop-in that sets another default (a later `/etc/my.cnf.d` file, a line of `/etc/my.cnf` after its `!includedir`), another client running a statement, and a run as another account than root are refused, changing nothing;
+- a restart that fails: the file is taken away again and MariaDB restarted with the old default; with a drop-in already there (root's, mode 600), its text, owner and mode are put back, and the message says so;
+- a drop-in that is a symbolic link (to a file of root's, mode 600) is refused by the dry run and by `--apply` with a failed restart armed, exit 1, naming what it points to: the link, the file it names (text, owner, mode) and the server are as they were, nothing saved; so is a directory at that path;
+- `--apply` writes the README's file (mode 644, root's), restarts MariaDB once, and the server's default is then utf8mb4 with utf8mb4_unicode_ci, as `my_print_defaults` reads it too; a rerun has nothing to do and restarts nothing; a file with another text is saved outside the option directories (mode 600) and replaced;
+- README.md's step 8 and `uslims_upgrade.php`'s refusal name the tool, with no hand-written drop-in.
+
+## git_info_checkout_in_place_test.sh (ultrascan-tickets#1449)
+
+Runs as root in the same images. `uslims_git_info.php --checkout-in-place` on a webinfo copied into place from an old release (no `.git`, no `VERSION`), with its `config.php` (root's, mode 600), a root-owned directory with a file in it, a stray file and an instance that is its own checkout under it. root's and us3's git read the repository's GitHub URL as a local fixture origin, so nothing is fetched from the network: each rewrite is set from a fixture repository (`git -C`, as the test may run from a linked worktree, whose `.git` file names a directory outside the container) and the test stops, exit 2, when one can't be set. The tests check that:
+
+- a directory (holding an operator's file) where the release has a file, and a file where it has a directory, are named by the dry run and refused by `--apply`, exit 1, with the operator's file kept and nothing changed or saved;
+- once they are moved away, a dry run lists the files that differ from the branch and those missing, and changes nothing;
+- `--apply` makes it a checkout of the branch in `$repo_branches` (tracking `origin/<branch>`, no local change), its tracked files the branch's, the missing ones added in a new directory; `config.php`, the stray file and the instance checkout are as they were; what it wrote (`.git`, the replaced and added files, the new directory) is the directory's owner's and group's, while the untracked root-owned files keep their owner and mode; the replaced file and `config.php` are saved first (mode 600); us3 can then pull in it;
+- a rerun has nothing to do; a branch that can't be fetched, one not set in `$repo_branches`, a directory the tool doesn't know and `--apply` alone are refused, changing nothing;
+- with a throwaway MariaDB holding two tenant databases: an instance directory that is an untracked copy of dbinst (as step 0's remedy names one) is refused with `--no-db`, saying it is known from the database inventory; without it, the dry run and `--apply` make it a dbinst checkout, its `config.php` kept; an instance directory the inventory has a problem with (no config for its database) is refused.
+
+`upgrade_log_test.sh` checks the other half: step 0 says such a webinfo is not a git checkout, names its repository (us3lims_webinfo, not an empty name), and gives this command.
 
 ## webroot_backups_test.sh (ultrascan-tickets#1448)
 

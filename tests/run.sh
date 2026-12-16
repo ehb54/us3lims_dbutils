@@ -5,9 +5,10 @@
 # uslims_upgrade.php's dispatch heartbeat cron line and its --cron-off and --cron-on,
 # uslims_jobs.php's run directory, the instance inventory (utility.php's lims_instance_inventory() and the
 # tools that use it), the character set conversion (charset.php, uslims_charset.php),
-# uslims_db_binary_backup.php's progress (progress.php), dbupgrade stage2's --skip-db end to end, and the
-# backups of credential files in the web root (uslims_webroot_backups.php, uslims_upgrade.php steps 7
-# and 10), in throwaway containers:
+# uslims_db_binary_backup.php's progress (progress.php), dbupgrade stage2's --skip-db end to end, uslims_upgrade.php's
+# step 1 claims and processes and step 4 host keys, uslims_charset.php --server-default, uslims_git_info.php
+# --checkout-in-place, and the backups of credential files in the web root (uslims_webroot_backups.php,
+# uslims_upgrade.php steps 7 and 10), in throwaway containers:
 #   el8:  OL8,  MariaDB 10.3,  PHP 7.4
 #   el10: OL10, MariaDB 10.11, PHP 8.3
 # usage: tests/run.sh [el8|el10]...      (default: both)
@@ -71,6 +72,10 @@ for p in "$@"; do
     $ENGINE run --rm --security-opt label=disable --user root -v "$PWD":/repo:ro $img bash /repo/tests/binary_backup_progress_test.sh || rc=1
     $ENGINE run --rm --security-opt label=disable --user root -v "$PWD":/repo:ro "${SQL_MOUNTS[@]}" $img bash /repo/tests/stage2_skip_db_test.sh || rc=1
     $ENGINE run --rm --security-opt label=disable --user root -v "$PWD":/repo:ro $img bash /repo/tests/inventory_test.sh || rc=1
+    $ENGINE run --rm --security-opt label=disable --user root -v "$PWD":/repo:ro $img bash /repo/tests/upgrade_preflight_test.sh || rc=1
+    $ENGINE run --rm --security-opt label=disable --user root -v "$PWD":/repo:ro $img bash /repo/tests/upgrade_ssh_keys_test.sh || rc=1
+    $ENGINE run --rm --security-opt label=disable --user root -v "$PWD":/repo:ro $img bash /repo/tests/charset_server_default_test.sh || rc=1
+    $ENGINE run --rm --security-opt label=disable --user root -v "$PWD":/repo:ro $img bash /repo/tests/git_info_checkout_in_place_test.sh || rc=1
     $ENGINE run --rm --security-opt label=disable --user root -v "$PWD":/repo:ro $img bash /repo/tests/webroot_backups_test.sh || rc=1
 done
 [ $rc = 0 ] && echo "all passed" || echo "FAILURES"
