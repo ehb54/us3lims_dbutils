@@ -1,6 +1,6 @@
 #!/bin/bash
 # Regression tests for the GRANTS export (grants_export.php), the instance grants
-# (instance_grants.php), uslims_upgrade.php's --apply log, uslims_permissions.php --gfac-grants,
+# (instance_grants.php), uslims_upgrade.php's --apply log, uslims_permissions.php --gfac-grants and --time-zone-grants,
 # uslims_git_info.php's checkout ownership, uslims_clusters.php (reports and edits),
 # uslims_upgrade.php's dispatch heartbeat cron line and its --cron-off and --cron-on,
 # uslims_jobs.php's run directory, the instance inventory (utility.php's lims_instance_inventory() and the
@@ -57,6 +57,7 @@ for p in "$@"; do
     $ENGINE run --rm --security-opt label=disable -v "$PWD":/repo:ro "${SQL_MOUNTS[@]}" $img bash /repo/tests/in-container.sh || rc=1
     $ENGINE run --rm --security-opt label=disable --user root -v "$PWD":/repo:ro $img bash /repo/tests/upgrade_log_test.sh || rc=1
     $ENGINE run --rm --security-opt label=disable --user root -v "$PWD":/repo:ro $img bash /repo/tests/gfac_grants_test.sh || rc=1
+    $ENGINE run --rm --security-opt label=disable --user root -v "$PWD":/repo:ro "${SQL_MOUNTS[@]}" $img bash /repo/tests/time_zone_grants_test.sh || rc=1
     $ENGINE run --rm --security-opt label=disable --user root -v "$PWD":/repo:ro $img bash /repo/tests/git_info_owner_test.sh || rc=1
     $ENGINE run --rm --security-opt label=disable --user root -v "$PWD":/repo:ro $img bash /repo/tests/clusters_test.sh || rc=1
     $ENGINE run --rm --security-opt label=disable --user root -v "$PWD":/repo:ro $img bash /repo/tests/clusters_edit_test.sh || rc=1

@@ -4122,6 +4122,15 @@ function gfac_grants_remedy() {
         . " (it grants the gfac account CREATE, ALTER and INDEX on gfac), then rerun";
 }
 
+## What step 9 tells root to run where an instance's routines can't read mysql.time_zone_name,
+## which their timestamp2UTC() reads with its definer's privileges (ultrascan-tickets#1447). Step 9
+## loads the procedures with the instance's own account, which then defines them. A tool, reading
+## MariaDB root from db_config.php, not hand-typed SQL.
+function time_zone_grants_remedy() {
+    return "as root, in " . __DIR__ . ", run php uslims_permissions.php --time-zone-grants --time-zone-grants-fix"
+        . " (it grants the instance accounts SELECT on mysql.time_zone_name), then rerun";
+}
+
 ## SHOW GRANTS rows for the connected account, as plain strings. Separated
 ## from gfac_runtime_table_create_privileged() so that function stays pure
 ## and testable without a database.
