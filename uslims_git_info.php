@@ -452,6 +452,19 @@ function inventory_blocks_update( $dir, $inventory, $wwwpath ) {
     return !$inventory[ 'membership_known' ] && strpos( $dir, rtrim( $wwwpath, '/' ) . '/uslims3/' ) === 0;
 }
 
+## Under uslims3/, a checkout is listed only in a tenant database's docroot or a host component's
+## (newinst's): a directory no tenant database points to is not an instance, and is not listed,
+## updated or reported. With membership unknown, every checkout found is listed.
+function inventory_hides_checkout( $dir, $inventory, $wwwpath ) {
+    $root = rtrim( $wwwpath, '/' ) . '/uslims3/';
+    if ( !$inventory || !$inventory[ 'membership_known' ] || strpos( $dir, $root ) !== 0 ) {
+        return false;
+    }
+    $top = $root . explode( '/', substr( $dir, strlen( $root ) ) )[ 0 ];
+    return !in_array( $top, array_merge( array_values( $inventory[ 'dirs' ] ), $inventory[ 'problem_dirs' ],
+                                         array_values( $inventory[ 'host_dirs' ] ) ), true );
+}
+
 # update known repos
 
 if ( !$no_db ) {
@@ -459,7 +472,6 @@ if ( !$no_db ) {
     $inventory = lims_instance_inventory( $wwwpath, $us3home, $use_config_file );
     ## Reported in every mode; --summary keeps its CSV on stdout.
     $inventory_out = $summary ? STDERR : STDOUT;
-    foreach ( $inventory[ 'notes' ] as $note ) { fwrite( $inventory_out, "[note] $note\n" ); }
     foreach ( $inventory[ 'errors' ] as $error ) { fwrite( $inventory_out, "[inventory] $error\n" ); }
     ## A database without a usable config is still listed at its expected path, as before.
     foreach ( array_merge( $inventory[ 'dirs' ], $inventory[ 'problem_dirs' ] ) as $dir ) {
@@ -494,10 +506,8 @@ foreach ( $reposearchpaths as $v ) {
 }
 
 foreach ( $repodirs as $k => $v ) {
-    foreach ( array_diff( $inventory[ 'ignored_dirs' ] ?? [], $inventory[ 'problem_dirs' ] ?? [] ) as $ignored_dir ) {
-        if ( $v === $ignored_dir || strpos( $v, $ignored_dir . '/' ) === 0 ) {
-            unset( $repodirs[ $k ] );
-        }
+    if ( inventory_hides_checkout( $v, $inventory ?? null, $wwwpath ) ) {
+        unset( $repodirs[ $k ] );
     }
     foreach ( $ignore_repos as $ignore ) {
         if ( preg_match( $ignore, $v ) ) {

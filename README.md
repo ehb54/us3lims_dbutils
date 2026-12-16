@@ -170,35 +170,36 @@ than assuming a specific starting point. A host several releases behind just see
 
 ### Instance discovery during upgrades
 
-`uslims_upgrade.php`, `migrate_people_audit_utc.php` (without `--db-*`), `uslims_git_info.php`,
-`uslims_domain_info.php` and `uslims_clusters.php` find the instances by matching the tenant
-databases to the instance configs under `uslims3/`. The database list comes from
-`db_config.php`'s account (the roles configure root), which needs global `SHOW DATABASES` or
-`ALL PRIVILEGES`; a partial view is not taken to mean a database was deleted. Each instance's
-own config supplies the credentials for its migrations. No new grants or password prompts.
+`uslims_upgrade.php` (with its migrations), `migrate_people_audit_utc.php` (without `--db-*`),
+`uslims_git_info.php`, `uslims_domain_info.php`, `uslims_clusters.php` and dbmigrate's
+`stage2_export_databases.php` take the instances from the database list alone. The tenants are
+exactly the `uslims3_*` databases that `db_config.php`'s account lists (the roles configure root),
+the same list backup and export use (`existing_dbs()`). That account needs global `SHOW DATABASES`
+or `ALL PRIVILEGES`; a partial view is not taken to mean a database was deleted. Each tenant is
+served from `uslims3/<dbname>`, and its `config.php` must name that database: a plain config, or
+the generated one that loads the shared base and the tenant's overlay (read from
+`~us3/lims/etc/config/instances/<dbname>.php`). Each instance's own config supplies the
+credentials for its migrations. No new grants or password prompts.
 
-`uslims_upgrade.php` refuses before step 0, changing nothing, when:
-- a tenant database has no readable config that names it;
-- two configs name the same database;
-- a config names a database server other than `db_config.php`'s and cannot be shown to be the
-  same server with that config's own account. Spellings of this host's own server on the same
-  port (`localhost`, `127.0.0.1`, the host name) count as the same server.
-  A leftover config that names another server this way also stops the upgrade (it may be a live
-  instance whose database is elsewhere); move it out of `uslims3/` if it is retired.
-- a config that cannot be read may be a live docroot: it is the `uslims3/` root config, its
-  directory is named for a tenant database, its text names one, or its name is a variant of a
-  mapped docroot's (`foo` next to `foo.bak`). No other copy stands in for it; an unreadable
-  root config holds back every instance until it is fixed.
+`uslims_upgrade.php` refuses before step 0, changing nothing, when a tenant database's
+`uslims3/<dbname>/config.php`:
+- is missing or cannot be read, or its database settings cannot be read;
+- names another database;
+- names a database server other than `db_config.php`'s and cannot be shown to be the same server
+  with that config's own account. Spellings of this host's own server on the same port
+  (`localhost`, `127.0.0.1`, the host name) count as the same server.
 
-A leftover docroot is reported as a note and left untouched: its config names a database that
-does not exist, its config cannot be read and nothing ties it to a tenant database (a retired
-overlay instance, for example), or it has only `VERSION` or loader files. It is not migrated and is not used for base or branch
-selection. `uslims_git_info.php` omits leftover docroots from its checkout listing and
-reports inventory problems in every mode. Use the checkout record in upgrade step 2
-to see local changes in leftover checkouts. `--update-pull` and `--update-branch`
-update the other checkouts and leave those with inventory problems alone. With no
-tenants, the base-contract fallback is kept. Backup/export membership comes from
-`existing_dbs()` and does not depend on website files.
+Each refusal names the database and the path. Nothing else under `uslims3/` is read as an
+instance: a directory no tenant database points to (a retired instance, a `.bak` copy, a checkout
+left with only `VERSION`) gets no note, error or check, is not migrated and is not used for base or
+branch selection. A docroot whose name is not its database's, and an instance served from
+`uslims3/` itself, are not instances. webinfo's `uslims3/config.php` and newinst's
+`uslims3/uslims3_newlims/config.php`, which name `newus3`, are the host's own configs, not
+instances. `uslims_git_info.php` lists, under `uslims3/`, only the tenants' docroots and newinst's
+checkout, and reports inventory problems in every mode. `--update-pull` and `--update-branch`
+update the other checkouts and leave those with inventory problems alone. With no tenants, the
+base-contract fallback is kept. Backup and export membership comes from `existing_dbs()` and does
+not depend on website files.
 
 ## Backing out a failed upgrade
 
