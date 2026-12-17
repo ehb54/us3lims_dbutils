@@ -18,7 +18,7 @@ return [
 
         $missing = [];
         foreach ( instance_shared_tables( $sql_dir ) as $table ) {
-            $res = mysqli_query( $conn, "SHOW TABLES LIKE '$table'" );
+            $res = schema_query( $conn, 'SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?', $table );
             if ( !$res || mysqli_num_rows( $res ) === 0 ) {
                 $missing[] = $table;
             }

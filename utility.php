@@ -226,6 +226,20 @@ function error_exit( $msg ) {
     exit(-1);
 }
 
+## A name a person's PAM account may have: the same shape as the LIMS accepts (us3_pam_name_ok), and no service account.
+function pam_name_usable( $name ) {
+    $name = (string) $name;
+    if ( !preg_match( '/^[A-Za-z0-9][A-Za-z0-9._@+|-]*$/', $name ) || strlen( $name ) > 63 ) {
+        return false;
+    }
+    $lower = strtolower( $name );
+    if ( in_array( $lower, [ 'root', 'mysql', 'mariadb.sys', 'us3php', 'gfac', 'lims3_admin', 'limsadmin', 'grants', 'superuser',
+                             'new_us3user', 'us3_notice', 'public' ], true ) ) {
+        return false;
+    }
+    return !preg_match( '/_(web|sec|user)$/', $lower ) && !is_system_user( $name );
+}
+
 ## A database/table identifier cannot be bound as a prepared-statement
 ## placeholder the way a value can, so code that has to interpolate one
 ## into SQL (SHOW TABLES IN, a dbname.table prefix, ...) checks it against
@@ -1467,7 +1481,14 @@ function read_overlay_contract( $path ) {
     if ( !is_string( $path ) || !is_file( $path ) || strpos( (string) file_get_contents( $path ), "'schema_version'" ) === false ) {
         return null;
     }
-    return require $path;
+    ## A fresh interpreter sees changes between migrations and isolates any
+    ## variables a hand-edited overlay defines, as config_vars() does.
+    $code = 'ob_start(); $data = require_once $argv[1]; ob_end_clean(); echo json_encode( $data, JSON_THROW_ON_ERROR );';
+    list( $out, , $rc ) = capture( escapeshellarg( PHP_BINARY ) . ' -r ' . escapeshellarg( $code ) . ' -- ' . escapeshellarg( $path ) );
+    if ( $rc !== 0 ) {
+        throw new RuntimeException( "Could not load the overlay at $path" );
+    }
+    return json_decode( $out, true, 512, JSON_THROW_ON_ERROR );
 }
 
 ## Writes an instance's overlay file (schema_version, instance and values).
@@ -1533,8 +1554,11 @@ function token_consumer_functions() {
 ## Routine names of one type ( PROCEDURE or FUNCTION ) in an instance database.
 function instance_routine_names( $conn, $db, $type ) {
     $names = [];
-    $res   = mysqli_query( $conn, "SELECT ROUTINE_NAME FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = '"
-                                  . mysqli_real_escape_string( $conn, $db ) . "' AND ROUTINE_TYPE = '$type'" );
+    $stmt = mysqli_prepare( $conn, 'SELECT ROUTINE_NAME FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = ? AND ROUTINE_TYPE = ?' );
+    if ( !$stmt || !mysqli_stmt_bind_param( $stmt, 'ss', $db, $type ) || !mysqli_stmt_execute( $stmt ) ) {
+        return [];
+    }
+    $res = mysqli_stmt_get_result( $stmt );
     while ( $res && ( $row = mysqli_fetch_row( $res ) ) ) {
         $names[] = $row[ 0 ];
     }

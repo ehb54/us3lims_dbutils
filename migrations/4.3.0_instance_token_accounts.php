@@ -28,7 +28,7 @@ return [
         ## 1. The tables and triggers, from the release's own file (safe to load again)
         $missing = [];
         foreach ( session_token_tables() as $table ) {
-            $res = mysqli_query( $conn, "SHOW TABLES LIKE '$table'" );
+            $res = schema_query( $conn, 'SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?', $table );
             if ( !$res || mysqli_num_rows( $res ) === 0 ) {
                 $missing[] = $table;
             }
@@ -95,7 +95,11 @@ return [
         }
         mysqli_query( $conn, 'CREATE TABLE IF NOT EXISTS _dbutils_token_accounts ( checksum CHAR(64) NOT NULL )' );
         mysqli_query( $conn, 'DELETE FROM _dbutils_token_accounts' );
-        mysqli_query( $conn, "INSERT INTO _dbutils_token_accounts ( checksum ) VALUES ( '$want' )" );
+        $stmt = mysqli_prepare( $conn, 'INSERT INTO _dbutils_token_accounts ( checksum ) VALUES ( ? )' );
+        if ( !$stmt || !mysqli_stmt_bind_param( $stmt, 's', $want ) || !mysqli_stmt_execute( $stmt ) ) {
+            report( 'FAIL', "$label ($db): could not record the account migration checksum" );
+            return;
+        }
         $changes++;
         report( 'done', "$label ($db): made the token accounts {$names['issuer']} and {$names['consumer']}" );
         token_overlay_step( $label, $db, $cfg, $context, true );

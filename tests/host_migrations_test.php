@@ -49,7 +49,7 @@ mkdir( "$work/www/common", 0700, true );
 ## ---- web credential file
 $ini = "$work/home/lims/.us3lims.ini";
 file_put_contents( $ini, "[gfac]\nuser = \"gfac\"\npassword = \"gfacpw\"\n[newus3]\npassword = \"newpw\"\n[globalstats]\nuser = \"stats\"\npassword = \"statspw\"\n[grants]\npassword = \"HOSTONLY\"\n[root]\npassword = \"ROOTONLY\"\n" );
-chmod( $ini, 0644 );
+chmod( $ini, 0600 );
 $web = "$work/home/lims/.us3lims-web.ini";
 $ctx = [ 'us3_home' => "$work/home", 'wwwpath' => "$work/www", 'web_group' => 'nogroupx' ];
 
@@ -59,7 +59,7 @@ check( !is_file( $web ) && strpos( report_text(), '[todo]' ) !== false, 'web cre
 $bin = "$work/bin";
 mkdir( $bin );
 file_put_contents( "$bin/restorecon", "#!/bin/sh\necho \"$*\" >> $work/restorecon.log\n" );
-chmod( "$bin/restorecon", 0755 );
+chmod( "$bin/restorecon", 0700 );
 $path0 = getenv( 'PATH' );
 putenv( "PATH=$bin:$path0" );
 run_it( 'host_web_credentials', true, $ctx );
@@ -72,7 +72,7 @@ check( isset( $parsed[ 'gfac' ][ 'password' ] ) && $parsed[ 'gfac' ][ 'password'
        && isset( $parsed[ 'globalstats' ][ 'password' ] ) && $parsed[ 'globalstats' ][ 'password' ] === 'statspw', 'web credentials: gfac and globalstats are copied', $text );
 check( strpos( $text, 'HOSTONLY' ) === false && strpos( $text, 'ROOTONLY' ) === false && !isset( $parsed[ 'grants' ] ) && !isset( $parsed[ 'root' ] ),
        'web credentials: the grants and root sections stay out of the web file', $text );
-check( ( fileperms( $ini ) & 0777 ) === 0644, 'web credentials: the host file is left as it was (a documented operator step)' );
+check( ( fileperms( $ini ) & 0777 ) === 0600, 'web credentials: the host file is left as it was (a documented operator step)' );
 if ( function_exists( 'posix_geteuid' ) && posix_geteuid() === 0 ) {
     chown( $ini, 4242 );
     unlink( $web );
@@ -103,11 +103,15 @@ if ( !$root || !$sql_dir ) {
     exit( $failures ? 1 : 0 );
 }
 $mk = function ( $db, $levels ) use ( $root ) {
-    mysqli_query( $root, "DROP DATABASE IF EXISTS $db" );
-    mysqli_query( $root, "CREATE DATABASE $db" );
-    mysqli_query( $root, "CREATE TABLE $db.people ( personID INT AUTO_INCREMENT PRIMARY KEY, email VARCHAR(63), userlevel INT )" );
+    sql_identifier_or_die( $db );
+    must( $root, "DROP DATABASE IF EXISTS `$db`" );
+    must( $root, "CREATE DATABASE `$db`" );
+    must( $root, "CREATE TABLE `$db`.people ( personID INT AUTO_INCREMENT PRIMARY KEY, email VARCHAR(63), userlevel INT )" );
+    mysqli_select_db( $root, $db );
+    $stmt = mysqli_prepare( $root, 'INSERT INTO people ( email, userlevel ) VALUES ( ?, ? )' );
+    mysqli_stmt_bind_param( $stmt, 'si', $email, $level );
     foreach ( $levels as $email => $level ) {
-        mysqli_query( $root, "INSERT INTO $db.people ( email, userlevel ) VALUES ( '$email', $level )" );
+        mysqli_stmt_execute( $stmt );
     }
 };
 $mk( 'uslims3_hm1', [ 'Op@Example.org' => 5, 'user@example.org' => 1, 'admin@example.org' => 4 ] );
@@ -161,18 +165,15 @@ check( strpos( (string) file_get_contents( $gc ), 'host_operators' ) === false &
        'operator list: an instance that cannot be read stops the write, so the list is never partial', report_text() );
 
 foreach ( [ 'uslims3_hm1', 'uslims3_hm2' ] as $d ) {
-    mysqli_query( $root, "DROP DATABASE IF EXISTS $d" );
+    must( $root, "DROP DATABASE IF EXISTS `$d`" );
 }
 
 ## ---- uslims_permissions.php: a name that could reach a service account is skipped
-$src = (string) file_get_contents( "$repo/uslims_permissions.php" );
-preg_match( '/function pam_name_usable\(.*?\n}\n/s', $src, $m );
 $system_user_list = [ 'root' ];
 function is_system_user( $user ) {
     global $system_user_list;
     return in_array( $user, $system_user_list ) || preg_match( '/_(sec|user)$/', $user );
 }
-eval( $m[ 0 ] ?? '' );
 foreach ( [ 'u102', 'jane.doe@uni.edu', 'a_b-c+d|e' ] as $ok ) {
     check( function_exists( 'pam_name_usable' ) && pam_name_usable( $ok ), "permissions: '$ok' is a usable PAM name" );
 }

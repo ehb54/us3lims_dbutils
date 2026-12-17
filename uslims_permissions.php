@@ -837,20 +837,6 @@ if ( $time_zone_grants ) {
 
 check_pam();
 
-## A name a person's PAM account may have: the same shape as the LIMS accepts (us3_pam_name_ok), and no service account.
-function pam_name_usable( $name ) {
-    $name = (string) $name;
-    if ( !preg_match( '/^[A-Za-z0-9][A-Za-z0-9._@+|-]*$/', $name ) || strlen( $name ) > 63 ) {
-        return false;
-    }
-    $lower = strtolower( $name );
-    if ( in_array( $lower, [ 'root', 'mysql', 'mariadb.sys', 'us3php', 'gfac', 'lims3_admin', 'limsadmin', 'grants', 'superuser',
-                             'new_us3user', 'us3_notice', 'public' ], true ) ) {
-        return false;
-    }
-    return !preg_match( '/_(web|sec|user)$/', $lower ) && !is_system_user( $name );
-}
-
 function do_user_delete( $user ) {
     global $db_handle;
     return db_obj_result( $db_handle, "DROP USER '$user'" );

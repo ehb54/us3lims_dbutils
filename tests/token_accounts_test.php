@@ -65,11 +65,13 @@ register_shutdown_function( function () use ( $root, &$made, $tag ) {
     @unlink( sys_get_temp_dir() . "/$tag-home/.my.cnf" );
     @rmdir( sys_get_temp_dir() . "/$tag-home" );
     foreach ( $made[ 'dbs' ] as $d ) {
-        mysqli_query( $root, "DROP DATABASE IF EXISTS `$d`" );
+        sql_identifier_or_die( $d );
+        must( $root, "DROP DATABASE IF EXISTS `$d`" );
     }
     foreach ( $made[ 'users' ] as $u ) {
         foreach ( [ 'localhost', '%' ] as $host ) {
-            mysqli_query( $root, "DROP USER IF EXISTS '$u'@'$host'" );
+            sql_identifier_or_die( $u );
+            must( $root, "DROP USER IF EXISTS '$u'@'$host'" );
         }
     }
 } );
@@ -177,13 +179,13 @@ check( is_array( $mismatch ) && !preg_grep( '/authSession/', $mismatch ), 'the s
 $reports = [];
 $migration[ 'run' ]( $conn, $up, false, $context );
 check( count( reports_with( 'todo' ) ) === 2, 'a dry run lists the tables and the accounts as todo', report_text() );
-$gone = mysqli_query( $root, "SHOW TABLES FROM `$up` LIKE 'authSession%'" );
+$gone = mysqli_query( $conn, "SHOW TABLES LIKE 'authSession%'" );
 check( mysqli_num_rows( $gone ) === 0, 'and creates nothing' );
 
 $reports = [];
 $migration[ 'run' ]( $conn, $up, true, $context );
 check( !reports_with( 'FAIL' ), 'applying reports no failure', report_text() );
-check( mysqli_num_rows( mysqli_query( $root, "SHOW TABLES FROM `$up` LIKE 'authSession%'" ) ) === 2, 'the session tables exist' );
+check( mysqli_num_rows( mysqli_query( $conn, "SHOW TABLES LIKE 'authSession%'" ) ) === 2, 'the session tables exist' );
 check_accounts( $up, "{$tag}u_own", 'upgrade' );
 
 $reports = [];
@@ -205,11 +207,12 @@ check_accounts( $up, "{$tag}u_own", 'unregistered consumer' );
 
 ## The overlay gets the accounts' credentials: written once, mode 0640, matching what the accounts accept, never reported
 $ovdir = sys_get_temp_dir() . "/$tag-overlay";
-@mkdir( $ovdir );
+mkdir( $ovdir, 0700 );
 $overlay = "$ovdir/$up.php";
 file_put_contents( $overlay, "<?php\nreturn " . var_export( [ 'schema_version' => 1, 'instance' => $up,
     'values' => [ 'dbname' => $up, 'dbusername' => "{$tag}u_own", 'dbpasswd' => TEST_OWNER_PASSWORD ] ], true ) . ";\n" );
-chmod( $overlay, 0644 );
+## Exercise the migration from a group-writable file in the private fixture.
+chmod( $overlay, 0660 );
 $ctx = $context + [ 'instance_path' => $overlay ];
 must( $conn, "UPDATE _dbutils_token_accounts SET checksum = 'stale'" );
 $reports = [];

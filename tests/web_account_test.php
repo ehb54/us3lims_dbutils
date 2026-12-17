@@ -88,7 +88,7 @@ if ( $web ) {
     check( denied( $web, 'SELECT * FROM authSession' ), 'it cannot read the sign-in table' );
     check( denied( $web, 'CREATE TABLE zz ( a INT )' ), 'it cannot change the schema' );
     check( mysqli_query( $web, "UPDATE people SET phone = '1' WHERE personID = 2" ) !== false, 'it updates a contact field' );
-    $opened = mysqli_fetch_row( mysqli_query( $web, "CALL account_session_open( '" . str_repeat( 'a', 64 ) . "', 'a@example.org', MD5( 'pw' ) )" ) );
+    $opened = mysqli_fetch_row( mysqli_query( $web, "CALL account_session_open( REPEAT( 'a', 64 ), 'a@example.org', MD5( 'pw' ) )" ) );
     check( $opened && (int) $opened[ 0 ] === 0, 'it opens a sign-in through the procedure', var_export( $opened, true ) );
     mysqli_close( $web );
 }
@@ -146,7 +146,7 @@ $reports = [];
 $access[ 'run' ]( $conn, $db, true, $context );
 check( !reports_with( 'FAIL' ) && count( reports_with( 'done' ) ) === 1, 'applying creates them', report_text() );
 foreach ( instance_shared_tables( $context[ 'sql_dir' ] ) as $t ) {
-    check( mysqli_num_rows( mysqli_query( $root, "SHOW TABLES FROM $db LIKE '$t'" ) ) === 1, "$t exists" );
+    check( mysqli_num_rows( schema_query( $conn, 'SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?', $t ) ) === 1, "$t exists" );
 }
 $n = mysqli_fetch_row( mysqli_query( $root, "SELECT COUNT(*) FROM $db.access_policy_baseline" ) );
 check( (int) $n[ 0 ] === 12, 'the policy baseline is filled', (string) $n[ 0 ] );
