@@ -556,15 +556,15 @@ function export_pilot( $root, $db, $dir, $since, $owner, array $about, &$why = n
         $ids = array_keys( $ids );
         sort( $ids );
         foreach ( array_chunk( $ids, 500 ) as $chunk ) {
-            $rows = mysqli_query( $root,
-                "SELECT r.HPCAnalysisRequestID AS request_id, r.method, UNIX_TIMESTAMP(r.submitTime) AS submit_epoch,"
+            $sql  = "SELECT r.HPCAnalysisRequestID AS request_id, r.method, UNIX_TIMESTAMP(r.submitTime) AS submit_epoch,"
               . " s.HPCAnalysisResultID AS result_id, s.CPUTime, s.CPUCount, s.queueStatus,"
               . " IFNULL(s.lastMessage, '') LIKE '%FAILED%' AS failed,"
               . " UNIX_TIMESTAMP(s.startTime) AS start_epoch, UNIX_TIMESTAMP(s.endTime) AS end_epoch"
               . " FROM `$us3_db`.HPCAnalysisRequest r"
               . " LEFT JOIN `$us3_db`.HPCAnalysisResult s ON s.HPCAnalysisRequestID = r.HPCAnalysisRequestID"
               . " WHERE r.HPCAnalysisRequestID IN (" . implode( ',', $chunk ) . ")"
-              . " ORDER BY r.HPCAnalysisRequestID, s.HPCAnalysisResultID" ); // NOSONAR names checked by ra_sql_name and the ids are ints
+              . " ORDER BY r.HPCAnalysisRequestID, s.HPCAnalysisResultID";
+            $rows = mysqli_query( $root, $sql ); // NOSONAR names checked by ra_sql_name and the ids are ints
             if ( !$rows ) {
                 fclose( $out );
                 $why = "could not read the outcomes in $us3_db: " . mysqli_error( $root );
