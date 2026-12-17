@@ -331,6 +331,9 @@ if ( get_yn_answer( "create dbinstances" ) ) {
     ,"delete from $db.rotor"
     ,"delete from $db.rotorCalibration"
         ];
+        if ( imported_policy_has_rows( $charset_files[ $db ] ) ) {
+            $querys[] = "delete from $db.access_policy_baseline";
+        }
         foreach ( $querys as $q ) {
     # echo "query: $q\n";
             $res = mysqli_query( $db_handle, $q );

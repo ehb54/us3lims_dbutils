@@ -155,6 +155,9 @@ function upgrade( $db, $apply ) {
     $conn = instance_link( $db );
     migration( 'instance_row_versions' )( $conn, $db, $apply, context( $db, $GLOBALS[ 'backup_dir' ] ) );
     if ( !reports_with( 'FAIL' ) ) {
+        migration( 'instance_access_tables' )( $conn, $db, $apply, context( $db, $GLOBALS[ 'backup_dir' ] ) );
+    }
+    if ( !reports_with( 'FAIL' ) ) {
         migration( 'instance_procedures' )( $conn, $db, $apply, context( $db, $GLOBALS[ 'backup_dir' ] ) );
     }
     mysqli_close( $conn );
@@ -165,12 +168,12 @@ function schema_shape( $db ) {
     global $root;
     $shape = [];
     foreach ( rows( $root, "SELECT TABLE_NAME t, COLUMN_NAME c, ORDINAL_POSITION p, COLUMN_TYPE ty, IS_NULLABLE n, COLUMN_DEFAULT d, EXTRA e
-                            FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = '$db' AND TABLE_NAME NOT LIKE '\\_dbutils%' AND TABLE_NAME NOT IN ( 'access_entitlement', 'access_group', 'access_group_member', 'access_policy_baseline', 'access_policy_revision', 'access_policy_override', 'protocol_run_grant', 'run_delegation', 'component_reuse_grant', 'access_audit', 'access_accepted_run', 'access_run_import' )
+                            FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = '$db' AND TABLE_NAME NOT LIKE '\\_dbutils%'
                             ORDER BY t, p" ) as $r ) {
         $shape[] = "column {$r['t']}.{$r['p']} {$r['c']} {$r['ty']} null={$r['n']} default={$r['d']} {$r['e']}";
     }
     foreach ( rows( $root, "SELECT TABLE_NAME t, INDEX_NAME i, NON_UNIQUE u, GROUP_CONCAT( COLUMN_NAME ORDER BY SEQ_IN_INDEX ) c
-                            FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = '$db' AND TABLE_NAME NOT LIKE '\\_dbutils%' AND TABLE_NAME NOT IN ( 'access_entitlement', 'access_group', 'access_group_member', 'access_policy_baseline', 'access_policy_revision', 'access_policy_override', 'protocol_run_grant', 'run_delegation', 'component_reuse_grant', 'access_audit', 'access_accepted_run', 'access_run_import' )
+                            FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = '$db' AND TABLE_NAME NOT LIKE '\\_dbutils%'
                             GROUP BY t, i, u ORDER BY t, i" ) as $r ) {
         $shape[] = "index {$r['t']}.{$r['i']} unique=" . ( $r[ 'u' ] ? 0 : 1 ) . " ({$r['c']})";
     }
@@ -381,6 +384,14 @@ load( $sql_dir, 'rv_import', 'us3_procedures.sql' );
 check( prepare_imported_instance_schema( $root, 'rv_import' ), "prepare_imported_instance_schema" );
 foreach ( [ 'abstractCenterpiece', 'abstractRotor', 'bufferComponent', 'editedData', 'lab', 'rotor', 'rotorCalibration' ] as $t ) {
     must( $root, "DELETE FROM rv_import.$t" );
+}
+require_once "$repo/charset.php";
+$record = '/var/tmp/rv_policy.json';
+file_put_contents( $record, json_encode( [ 'tables' => [] ] ) );
+check( !imported_policy_has_rows( $record ), 'older dumps keep the shipped baseline' );
+file_put_contents( $record, json_encode( [ 'tables' => charset_fingerprints( $root, 'rv_up' ) ] ) );
+if ( imported_policy_has_rows( $record ) ) {
+    must( $root, "DELETE FROM rv_import.access_policy_baseline" );
 }
 sh( "mysql --no-defaults -S $sock -u root rv_import < /var/tmp/rv_up.sql" );
 load( $sql_dir, 'rv_import', 'us3_counter_reset.sql' );

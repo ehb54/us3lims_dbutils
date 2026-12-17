@@ -1693,10 +1693,27 @@ function apply_token_accounts( $root, $db, $dbuser, $instance_password ) {
 
 ## The tables the web account migration adds in place, which the schema check leaves to it.
 function web_account_added_objects() {
-    return access_tables();
+    return array_merge( access_tables(), desktop_import_tables() );
 }
 
-## The access administration tables (us3_sql us3.sql), created in place by instance_access_tables, in dependency order.
+## A fresh schema seeds the policy baseline. Clear that seed only when the data
+## dump contains its own rows. Older exports need the release defaults.
+function imported_policy_has_rows( $record_file ) {
+    $record = json_decode( (string) file_get_contents( $record_file ), true );
+    return ( $record[ 'tables' ][ 'access_policy_baseline' ][ 'rows' ] ?? 0 ) > 0;
+}
+
+## Published files read by the desktop. Earlier releases have no importer.
+function desktop_import_tables() {
+    return [ 'optimaArtifact', 'optimaArtifactFile', 'optimaArtifactChunk' ];
+}
+
+function instance_shared_tables( $sql_dir ) {
+    return is_file( "$sql_dir/us3_optima_import_procs.sql" )
+         ? array_merge( access_tables(), desktop_import_tables() ) : access_tables();
+}
+
+## The shared access tables (us3_sql us3.sql), created in place by instance_access_tables, in dependency order.
 function access_tables() {
     return [ 'access_entitlement', 'access_group', 'access_group_member', 'access_policy_baseline', 'access_policy_revision',
              'access_policy_override', 'protocol_run_grant', 'run_delegation', 'component_reuse_grant', 'access_audit', 'access_accepted_run', 'access_run_import' ];

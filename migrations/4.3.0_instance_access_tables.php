@@ -1,12 +1,12 @@
 <?php
-## Creates the access administration tables (entitlement, groups, policy revisions, shares, audit) in an
+## Creates the shared access and desktop import tables in an
 ## instance upgraded in place, from us3_sql's us3.sql, and fills the policy baseline. The procedures that use
 ## them are loaded by instance_procedures. An instance rebuilt by stage2 already has them from us3.sql.
 return [
     'id'            => 'instance_access_tables',
     'since_version' => '4.3.0',
     'scope'         => 'instance',
-    'description'   => "Creates the access administration tables in each instance database.",
+    'description'   => "Creates the shared access and desktop import tables in each instance database.",
     'run'           => function ( $conn, $db, $apply, $context ) {
         global $changes;
 
@@ -17,7 +17,7 @@ return [
         }
 
         $missing = [];
-        foreach ( access_tables() as $table ) {
+        foreach ( instance_shared_tables( $sql_dir ) as $table ) {
             $res = mysqli_query( $conn, "SHOW TABLES LIKE '$table'" );
             if ( !$res || mysqli_num_rows( $res ) === 0 ) {
                 $missing[] = $table;
@@ -30,10 +30,10 @@ return [
             $baseline_empty = (int) $row[ 0 ] === 0;
         }
         if ( !$missing && !$baseline_empty ) {
-            report( 'ok', "$label ($db): has the access administration tables" );
+            report( 'ok', "$label ($db): has the shared access and desktop import tables" );
             return;
         }
-        report( 'todo', "$label ($db): create the access administration tables"
+        report( 'todo', "$label ($db): create the shared access and desktop import tables"
                       . ( $missing ? ': ' . implode( ', ', $missing ) : ' (fill the policy baseline)' ) );
         if ( !$apply ) {
             return;
@@ -64,6 +64,6 @@ return [
             }
         }
         $changes++;
-        report( 'done', "$label ($db): created the access administration tables" );
+        report( 'done', "$label ($db): created the shared access and desktop import tables" );
     },
 ];

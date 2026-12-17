@@ -179,7 +179,7 @@ foreach ( discover_migrations() as $m ) {
 }
 check( $access !== null, 'the access tables migration is discovered' );
 must( $root, "SET FOREIGN_KEY_CHECKS = 0" );
-foreach ( array_reverse( access_tables() ) as $t ) {
+foreach ( array_reverse( instance_shared_tables( $context[ 'sql_dir' ] ) ) as $t ) {
     must( $root, "DROP TABLE IF EXISTS $db.$t" );
 }
 must( $root, "SET FOREIGN_KEY_CHECKS = 1" );
@@ -189,7 +189,7 @@ check( count( reports_with( 'todo' ) ) === 1, 'a dry run lists the missing acces
 $reports = [];
 $access[ 'run' ]( $conn, $db, true, $context );
 check( !reports_with( 'FAIL' ) && count( reports_with( 'done' ) ) === 1, 'applying creates them', report_text() );
-foreach ( access_tables() as $t ) {
+foreach ( instance_shared_tables( $context[ 'sql_dir' ] ) as $t ) {
     check( mysqli_num_rows( mysqli_query( $root, "SHOW TABLES FROM $db LIKE '$t'" ) ) === 1, "$t exists" );
 }
 $n = mysqli_fetch_row( mysqli_query( $root, "SELECT COUNT(*) FROM $db.access_policy_baseline" ) );
