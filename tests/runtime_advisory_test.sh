@@ -122,9 +122,9 @@ has $OUT "us3iab-node0 is scored as 'us3iab-node0', which has no cluster code" "
     && ok "the dry run changed nothing" || bad "the dry run changed something"
 
 # The staging checks.
-chmod 0777 $STAGE
-ra --enable $STAGE --apply; exits $? 1 "--enable from a world-writable directory"
-has $OUT "is writable by its group or by others" "a world-writable staging directory is refused"
+chmod 0775 $STAGE
+ra --enable $STAGE --apply; exits $? 1 "--enable from a group-writable directory"
+has $OUT "is writable by its group or by others" "a group-writable staging directory is refused"
 chmod 0700 $STAGE
 mkdir -m 0700 $WWW/stage && cp -p $STAGE/*.json $WWW/stage/
 ra --enable $WWW/stage --apply; exits $? 1 "--enable from inside the web root"
