@@ -150,9 +150,9 @@ Steps
     gfac.analysis.HPCAnalysisRequestID, listing any row from before it; then, in each dbinstance, using the running
     config.php (or overlay) it already connects with: migrates people_audit.created_at to
     UTC if not already done (idempotent, so a host dbupgrade/stage1+stage2 already migrated
-    is reported 'ok' here), creates the dispatch tables (us3_dispatch.sql), checks that it has
-    every table, column and enum value us3.sql defines (FAIL otherwise: an in-place upgrade
-    doesn't change the schema, so dbupgrade's stage1 and stage2 rebuild it), and then loads the
+    is reported 'ok' here), creates the dispatch tables and Optima chromatic profile history,
+    checks every table, column and enum value us3.sql defines (other schema differences
+    require a rebuild with dbupgrade's stage1 and stage2), and then loads the
     release's stored procedures (us3_procedures.sql) when they are not this release's
 10: runs dbinst's tools/check_installation.php and reports what it finds as notes, except a
     backup copy of a credential file that step 7 did not list, which is a FAIL

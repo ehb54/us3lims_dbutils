@@ -1559,7 +1559,8 @@ function lims_cron_line_program( $line, $system, &$account = null, $commented = 
 
 ## Tables in $db_tables that $schema_tables lacks and an export may leave out.
 function schema_extra_tables( array $db_tables, array $schema_tables ) {
-    return array_values( array_diff( $db_tables, $schema_tables, dbutils_owned_tables(), dispatch_tables_newer_than_schema_revs() ) );
+    return array_values( array_diff( $db_tables, $schema_tables, dbutils_owned_tables(),
+                                      dispatch_tables_newer_than_schema_revs(), [ 'instrumentChromaticProfile' ] ) );
 }
 
 ## Runs $sql with $schema bound to its one ? placeholder; the result set, or false.
