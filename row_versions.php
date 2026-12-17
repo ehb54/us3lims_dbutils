@@ -727,7 +727,7 @@ function prepare_instance_data_load( $conn, $db, $record_file ) {
         $tables[] = 'access_policy_baseline';
     }
     foreach ( $tables as $table ) {
-        if ( !mysqli_query( $conn, "DELETE FROM `$db`.`$table`" ) ) {
+        if ( rv_rows( $conn, "DELETE FROM `$db`.`$table`" ) === null ) {
             return [ false, "clearing $table: " . mysqli_error( $conn ) ];
         }
     }
@@ -741,7 +741,7 @@ function prepare_instance_data_load( $conn, $db, $record_file ) {
 ## refuse updates once installed. Record the result with the instance account.
 function finish_instance_data_load( $db, $sql_dir, $mysql, $dbhost, $dbuser, $dbpasswd ) {
     global $db_handle;
-    $cmd = "cd " . escapeshellarg( $sql_dir ) . " && $mysql < us3_procedures.sql";
+    $cmd = "cd " . shell_word( $sql_dir ) . " && $mysql < us3_procedures.sql";
     echo "running: $cmd\n";
     $res = run_cmd( $cmd );
     if ( trim( $res ) !== '' ) {
