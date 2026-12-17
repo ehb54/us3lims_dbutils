@@ -167,6 +167,7 @@ done
 grep -q "^\$global_runtime_advisory_enabled = true;   // the pilot's switch" $GC && ok "the switch is changed where it stands" || { bad "the switch line:"; grep -n runtime_advisory $GC; }
 grep -q "^\$after = 'kept';" $GC && ok "the rest of global_config.php is kept" || bad "global_config.php lost a line"
 grep -q "action=enable switch=on" /var/lib/uslims_runtime_advisory/history.log && ok "the change is logged" || bad "no log line"
+[ "$(stat -c %a /var/lib/uslims_runtime_advisory/history.log)" = 600 ] && ok "the log is readable by root only" || bad "history.log is $(stat -c %a /var/lib/uslims_runtime_advisory/history.log)"
 ls -d /var/lib/uslims_runtime_advisory/backup-*/global_config.php > /dev/null 2>&1 && ok "global_config.php is backed up" || bad "no backup"
 ra --enable $STAGE --apply; exits $? 0 "a second --enable --apply"
 
@@ -259,6 +260,12 @@ ra --export $WWW/pilot-export; exits $? 1 "--export into the web root"
 has $OUT "is inside the web root" "an export is never in the web root"
 ra --export /root/later --since 2099-01-01; exits $? 0 "--export --since"
 [ "$(wc -l < /root/later/records.tsv)" = 1 ] && ok "--since leaves out earlier records" || bad "--since: $(wc -l < /root/later/records.tsv) lines"
+ra --export /root/early --since 2000-01-01; exits $? 0 "--export --since an early date"
+[ "$(wc -l < /root/early/records.tsv)" = 4 ] && ok "--since keeps later records" || bad "--since 2000-01-01: $(wc -l < /root/early/records.tsv) lines"
+sed -i "s/^\$gDB .*/\$gDB     = 'gfac\`x';/" ~us3/lims/bin/listen-config.php
+ra --export /root/badname; exits $? 1 "--export with a gfac database name that is not plain"
+has $OUT "which is not a plain database name" "a gfac database name that is not plain is refused"
+sed -i "s/^\$gDB .*/\$gDB     = 'gfac';/" ~us3/lims/bin/listen-config.php
 ra --export /root/x --apply; exits $? 3 "--export --apply"
 
 # --remove: off first, then the models go; the table stays unless --drop-table, which exports first.

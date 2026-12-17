@@ -394,8 +394,8 @@ function ra_tsv_line( array $values ) {
     }, $values ) ) . "\n";
 }
 
-## Whether $name can be an instance database to read outcomes from (it is quoted into SQL). Pure.
-function ra_instance_db_name( $name ) {
+## Whether $name is a plain database or table name, safe to quote into SQL. Pure.
+function ra_sql_name( $name ) {
     return is_string( $name ) && preg_match( '/^[A-Za-z0-9_]{1,64}$/', $name ) === 1;
 }
 

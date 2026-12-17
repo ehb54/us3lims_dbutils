@@ -351,6 +351,10 @@ function gfac_link( $listen, &$db = null, &$why = null ) {
         return null;
     }
     $db   = $cfg[ 'gDB' ] ?? 'gfac';
+    if ( !ra_sql_name( $db ) ) {
+        $why = "$listen names the gfac database '$db', which is not a plain database name";
+        return null;
+    }
     $link = @mysqli_connect( $cfg[ 'dbhost' ] ?? 'localhost', $cfg[ 'guser' ] ?? 'gfac', $cfg[ 'gpasswd' ] ?? '', $db );
     if ( !$link ) {
         $why = "cannot connect to the $db database: " . mysqli_connect_error();
@@ -358,6 +362,25 @@ function gfac_link( $listen, &$db = null, &$why = null ) {
     }
     $why = '';
     return $link;
+}
+
+## query_rows() with $values bound to the statement's ? placeholders, as strings.
+function bound_rows( $link, $sql, array $values ) {
+    $stmt = mysqli_prepare( $link, $sql );
+    if ( !$stmt || !mysqli_stmt_bind_param( $stmt, str_repeat( 's', count( $values ) ), ...$values )
+         || !mysqli_stmt_execute( $stmt ) || !( $result = mysqli_stmt_get_result( $stmt ) ) ) {
+        return null;
+    }
+    return mysqli_fetch_all( $result );
+}
+
+## The gfac database listen-config.php names, refused unless it is a plain name.
+function gfac_db_name( $listen ) {
+    $gdb = ( config_vars( $listen ) ?: [] )[ 'gDB' ] ?? 'gfac';
+    if ( !ra_sql_name( $gdb ) ) {
+        refuse( "$listen names the gfac database '$gdb', which is not a plain database name" );
+    }
+    return $gdb;
 }
 
 function query_rows( $link, $sql ) {
@@ -475,6 +498,10 @@ function export_dir_problem( $dir, $www, array $owners, $owner ) {
 ## Write the pilot's records and outcomes into $dir (made already) with root's $root login, owned by
 ## $owner. The manifest, or null with $why.
 function export_pilot( $root, $db, $dir, $since, $owner, array $about, &$why = null, $table = 'runtime_prediction' ) {
+    if ( !ra_sql_name( $db ) || !ra_sql_name( $table ) ) {
+        $why = "$db.$table is not a plain database and table name";
+        return null;
+    }
     $files = [ 'records' => "$dir/records.tsv", 'outcomes' => "$dir/outcomes.tsv" ];
     $out   = fopen( $files[ 'records' ], 'x' );
     if ( $out === false ) {
@@ -482,11 +509,13 @@ function export_pilot( $root, $db, $dir, $since, $owner, array $about, &$why = n
         return null;
     }
     chmod( $files[ 'records' ], 0600 );
-    $where  = $since === null ? '' : " WHERE decided_at >= '" . mysqli_real_escape_string( $root, $since ) . "'";
-    $result = mysqli_query( $root, "SELECT * FROM `$db`.`$table`$where ORDER BY id", MYSQLI_USE_RESULT );
+    $where  = $since === null ? '' : ' WHERE decided_at >= ?';
+    $stmt   = mysqli_prepare( $root, "SELECT * FROM `$db`.`$table`$where ORDER BY id" ); // NOSONAR names checked by ra_sql_name
+    $result = $stmt && ( $since === null || mysqli_stmt_bind_param( $stmt, 's', $since ) ) && mysqli_stmt_execute( $stmt )
+              ? mysqli_stmt_get_result( $stmt ) : false;
     if ( !$result ) {
         fclose( $out );
-        $why = "could not read $db.runtime_prediction: " . mysqli_error( $root );
+        $why = "could not read $db.runtime_prediction: " . ( $stmt ? mysqli_stmt_error( $stmt ) : mysqli_error( $root ) );
         return null;
     }
     fwrite( $out, ra_tsv_line( array_column( mysqli_fetch_fields( $result ), 'name' ) ) );
@@ -519,8 +548,7 @@ function export_pilot( $root, $db, $dir, $since, $owner, array $about, &$why = n
     $no_request  = 0;
     ksort( $keys );
     foreach ( $keys as $us3_db => $ids ) {
-        $exists = ra_instance_db_name( $us3_db ) ? query_rows( $root, "SELECT 1 FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = '"
-                                                                     . mysqli_real_escape_string( $root, $us3_db ) . "'" ) : [];
+        $exists = ra_sql_name( $us3_db ) ? bound_rows( $root, "SELECT 1 FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ?", [ $us3_db ] ) : [];
         if ( !$exists ) {
             $missing_dbs[] = $us3_db;
             continue;
@@ -536,7 +564,7 @@ function export_pilot( $root, $db, $dir, $since, $owner, array $about, &$why = n
               . " FROM `$us3_db`.HPCAnalysisRequest r"
               . " LEFT JOIN `$us3_db`.HPCAnalysisResult s ON s.HPCAnalysisRequestID = r.HPCAnalysisRequestID"
               . " WHERE r.HPCAnalysisRequestID IN (" . implode( ',', $chunk ) . ")"
-              . " ORDER BY r.HPCAnalysisRequestID, s.HPCAnalysisResultID" );
+              . " ORDER BY r.HPCAnalysisRequestID, s.HPCAnalysisResultID" ); // NOSONAR names checked by ra_sql_name and the ids are ints
             if ( !$rows ) {
                 fclose( $out );
                 $why = "could not read the outcomes in $us3_db: " . mysqli_error( $root );
@@ -782,8 +810,8 @@ if ( $action === 'export' ) {
     if ( $root === null ) {
         refuse( "the records can't be read: $why (--db-config names MariaDB root's login)" );
     }
-    $gdb = ( config_vars( $listen ) ?: [] )[ 'gDB' ] ?? 'gfac';
-    if ( !query_rows( $root, "SHOW TABLES IN `$gdb` LIKE 'runtime_prediction'" ) ) {
+    $gdb = gfac_db_name( $listen );
+    if ( !query_rows( $root, "SHOW TABLES IN `$gdb` LIKE 'runtime_prediction'" ) ) { // NOSONAR names checked by ra_sql_name
         refuse( "$gdb.runtime_prediction does not exist: there is nothing to export" );
     }
     $problem = export_dir_problem( $export_dir, $www, $stage_owners, $owner );
@@ -833,7 +861,7 @@ if ( $action === 'remove' ) {
     }
     $drop = false;
     $root = null;
-    $gdb  = ( config_vars( $listen ) ?: [] )[ 'gDB' ] ?? 'gfac';
+    $gdb  = gfac_db_name( $listen );
     if ( $drop_table ) {
         if ( $overrides ) {
             refuse( "an instance cluster_config.php names an advisory setting, so its instances may still record;"
@@ -845,7 +873,7 @@ if ( $action === 'remove' ) {
         }
         $there = query_rows( $root, "SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = '"
                                     . mysqli_real_escape_string( $root, $gdb ) . "' AND TABLE_NAME = 'runtime_prediction'" );
-        $count = $there ? query_rows( $root, "SELECT COUNT(*) FROM `$gdb`.runtime_prediction" ) : null;
+        $count = $there ? query_rows( $root, "SELECT COUNT(*) FROM `$gdb`.runtime_prediction" ) : null; // NOSONAR names checked by ra_sql_name
         if ( $there === null || ( $there && $count === null ) ) {
             refuse( "$gdb.runtime_prediction can't be checked: " . mysqli_error( $root ) );
         } elseif ( !$there ) {
@@ -1180,7 +1208,7 @@ $new_log = !file_exists( $history );
 if ( file_put_contents( $history, "$line\n", FILE_APPEND | LOCK_EX ) === false ) {
     rep( 'note', "the change is made, but could not be added to $history" );
 } elseif ( $new_log ) {
-    chmod( $history, 0644 );
+    chmod( $history, 0600 );
 }
 $state[ 'switch' ][ 'on' ] = $want_on;
 
@@ -1191,26 +1219,25 @@ if ( $plan[ 'drop' ] ) {
     $aside = 'runtime_prediction_removed_' . gmdate( 'Ymd_His' );
     $edir  = "$backup/export";
     $why   = '';
-    if ( !mysqli_query( $root, "RENAME TABLE `$gdb`.runtime_prediction TO `$gdb`.`$aside`" ) ) {
+    if ( !mysqli_query( $root, "RENAME TABLE `$gdb`.runtime_prediction TO `$gdb`.`$aside`" ) ) { // NOSONAR names checked by ra_sql_name
         $why = "could not rename $gdb.runtime_prediction aside: " . mysqli_error( $root );
     } elseif ( !@mkdir( $edir, 0700 ) ) {
         $why = "could not make $edir";
     } else {
         $manifest = export_pilot( $root, $gdb, $edir, null, $euid, export_about(), $why, $aside );
-        $count    = $manifest === null ? null : query_rows( $root, "SELECT COUNT(*) FROM `$gdb`.`$aside`" );
+        $count    = $manifest === null ? null : query_rows( $root, "SELECT COUNT(*) FROM `$gdb`.`$aside`" ); // NOSONAR names checked by ra_sql_name
         if ( $manifest === null ) {
             $why = "the records could not be exported: $why";
         } elseif ( $count === null || (int) $count[ 0 ][ 0 ] !== $manifest[ 'records' ][ 'rows' ] ) {
             $why = "the export holds {$manifest['records']['rows']} records but the table "
                  . ( $count === null ? "can't be counted" : "holds {$count[0][0]}" );
-        } elseif ( !mysqli_query( $root, "DROP TABLE `$gdb`.`$aside`" ) ) {
+        } elseif ( !mysqli_query( $root, "DROP TABLE `$gdb`.`$aside`" ) ) { // NOSONAR names checked by ra_sql_name
             $why = "could not drop it: " . mysqli_error( $root );
         }
     }
     if ( $why !== '' ) {
-        $back = query_rows( $root, "SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = '"
-                                   . mysqli_real_escape_string( $root, $gdb ) . "' AND TABLE_NAME = '$aside'" )
-                && mysqli_query( $root, "RENAME TABLE `$gdb`.`$aside` TO `$gdb`.runtime_prediction" );
+        $back = bound_rows( $root, "SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?", [ $gdb, $aside ] )
+                && mysqli_query( $root, "RENAME TABLE `$gdb`.`$aside` TO `$gdb`.runtime_prediction" ); // NOSONAR names checked by ra_sql_name
         rep( 'FAIL', "$why; the table was not dropped" . ( $back ? '' : " and is $gdb.$aside" )
                      . ". The switch is off and the models are removed" );
         file_put_contents( "$backup/run.log", "$line\n" . json_encode( $reports, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES ) . "\n" );
