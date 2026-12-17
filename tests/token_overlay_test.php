@@ -52,7 +52,7 @@ $write( array_merge( $base, $partial ) );
 $reports = [];
 token_overlay_step( 'x', $db, $cfg, $context, true );
 check( statuses() === [ 'todo', 'done' ], 'a missing value is added' );
-$after = include $path;
+$after = read_overlay_contract( $path );
 check( array_intersect_key( $after[ 'values' ], $want ) == $want, 'and the overlay then holds every value' );
 
 exec( 'rm -rf ' . escapeshellarg( $dir ) );

@@ -12,6 +12,10 @@
 ## A database-level GRANT does not need the database to exist, and DROP DATABASE keeps it. So
 ## both scripts apply these before they drop or create anything, and stop there if one fails.
 
+## The instance's own account also gets SELECT on mysql.time_zone_name: uslims_upgrade.php's
+## step 9 loads the stored procedures with it, so it defines them, and timestamp2UTC() reads that
+## table with its definer's privileges (time_zone_grants.php, ultrascan-tickets#1447).
+##
 ## $meta: the instance's newus3.metadata row (dbuser, dbpasswd, secure_user, secure_pw).
 ## Per grant: the statement, with {db}, {user} and {pw} standing for the database, the account's
 ## user name and its password, then that user name and password. apply_instance_grants() fills
@@ -20,6 +24,8 @@ function instance_grants( $meta, $us3phppw, $gfacpw ) {
     return [
         [ "GRANT ALL ON {db}.* TO {user}@'localhost' IDENTIFIED BY {pw}", $meta->dbuser, $meta->dbpasswd ]
         ,[ "GRANT ALL ON {db}.* TO {user}@'%' IDENTIFIED BY {pw}", $meta->dbuser, $meta->dbpasswd ]
+        ,[ "GRANT SELECT ON mysql.time_zone_name TO {user}@'localhost' IDENTIFIED BY {pw}", $meta->dbuser, $meta->dbpasswd ]
+        ,[ "GRANT SELECT ON mysql.time_zone_name TO {user}@'%' IDENTIFIED BY {pw}", $meta->dbuser, $meta->dbpasswd ]
         ,[ "GRANT EXECUTE ON {db}.* TO {user}@'%' IDENTIFIED BY {pw} REQUIRE SSL", $meta->secure_user, $meta->secure_pw ]
         ,[ "GRANT ALL ON {db}.* TO {user}@'localhost' IDENTIFIED BY {pw}", 'us3php', $us3phppw ]
         ,[ "GRANT SELECT,INSERT,UPDATE ON {db}.* TO {user}@'localhost' IDENTIFIED BY {pw}", 'gfac', $gfacpw ]

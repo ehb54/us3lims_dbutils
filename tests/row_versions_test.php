@@ -19,55 +19,15 @@ $failures = 0;
 $changes  = 0;
 $reports  = [];
 
-function check( $ok, $what, $detail = "" ) {
-    global $failures;
-    echo ( $ok ? "ok   " : "FAIL " ) . $what . "\n";
-    if ( !$ok ) {
-        $failures++;
-        if ( $detail != "" ) {
-            echo "       " . str_replace( "\n", "\n       ", rtrim( $detail ) ) . "\n";
-        }
-    }
-}
+require_once __DIR__ . '/migration_helpers.php';
 
-## The migrations report through these, as uslims_upgrade.php's do.
-function report( $status, $msg ) {
-    global $reports;
-    $reports[] = [ $status, $msg ];
-}
-function reason( $text ) {
-    return trim( (string) $text );
-}
-function reports_with( $status ) {
-    global $reports;
-    return array_values( array_filter( $reports, function ( $r ) use ( $status ) { return $r[ 0 ] === $status; } ) );
-}
-function report_text() {
-    global $reports;
-    return implode( "\n", array_map( function ( $r ) { return "[{$r[0]}] {$r[1]}"; }, $reports ) );
-}
 
-function must( $h, $sql ) {
-    $r = mysqli_query( $h, $sql );
-    if ( !$r ) {
-        echo "SETUP FAILED: " . substr( $sql, 0, 300 ) . ": " . mysqli_error( $h ) . "\n";
-        exit( 2 );
-    }
-    return $r;
-}
 function value( $h, $sql ) {
     $row = mysqli_fetch_row( must( $h, $sql ) );
     return $row ? $row[ 0 ] : null;
 }
 function rows( $h, $sql ) {
     return mysqli_fetch_all( must( $h, $sql ), MYSQLI_ASSOC );
-}
-function sh( $cmd ) {
-    exec( "( $cmd ) 2>&1", $out, $rc );
-    if ( $rc !== 0 ) {
-        echo "SETUP FAILED: $cmd\n" . implode( "\n", $out ) . "\n";
-        exit( 2 );
-    }
 }
 function load( $dir, $db, $file ) {
     global $sock;
@@ -95,6 +55,7 @@ function old_instance( $db ) {
     load( $base_dir, $db, 'us3_procedures.sql' );
     must( $root, "CREATE USER IF NOT EXISTS '{$db}_user'@'%' IDENTIFIED BY 'pw'" );
     must( $root, "GRANT ALL ON $db.* TO '{$db}_user'@'%'" );
+    must( $root, "GRANT SELECT ON mysql.time_zone_name TO '{$db}_user'@'%'" );
     $d = $db;
     foreach ( [
         "INSERT INTO $d.people ( personID, personGUID, email, password, activated, userlevel, gmpReviewerRole, userNamePAM )
@@ -364,6 +325,7 @@ check( schema_shape( 'rv_resume' ) === $fresh, "the resumed instance matches the
 ## ------------------------------------------------------------------ an instance built from the new us3.sql
 must( $root, "CREATE USER IF NOT EXISTS 'rv_fresh_user'@'%' IDENTIFIED BY 'pw'" );
 must( $root, "GRANT ALL ON rv_fresh.* TO 'rv_fresh_user'@'%'" );
+must( $root, "GRANT SELECT ON mysql.time_zone_name TO 'rv_fresh_user'@'%'" );
 $reports = [];
 $changes = 0;
 $conn = instance_link( 'rv_fresh' );

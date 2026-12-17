@@ -14,27 +14,7 @@ require_once "$repo/migrations.php";
 $failures = 0;
 $changes  = 0;
 $reports  = [];
-function check( $ok, $what, $detail = "" ) {
-    global $failures;
-    echo ( $ok ? "ok   " : "FAIL " ) . $what . "\n";
-    if ( !$ok ) {
-        $failures++;
-        if ( $detail != "" ) {
-            echo "       " . str_replace( "\n", "\n       ", rtrim( $detail ) ) . "\n";
-        }
-    }
-}
-function report( $status, $msg ) {
-    global $reports;
-    $reports[] = [ $status, $msg ];
-}
-function reason( $text ) {
-    return trim( (string) $text );
-}
-function report_text() {
-    global $reports;
-    return implode( "\n", array_map( function ( $r ) { return "[{$r[0]}] {$r[1]}"; }, $reports ) );
-}
+require_once __DIR__ . '/migration_helpers.php';
 function confirm( $question ) {
     return true;
 }
@@ -134,7 +114,7 @@ $mk( 'uslims3_hm1', [ 'Op@Example.org' => 5, 'user@example.org' => 1, 'admin@exa
 $mk( 'uslims3_hm2', [ 'op@example.org' => 5, 'second@example.org' => 5 ] );
 $cfgs = [];
 foreach ( [ 'uslims3_hm1', 'uslims3_hm2' ] as $d ) {
-    $cfgs[ $d ] = [ 'dbhost' => $host . ( $port ? '' : '' ), 'dbusername' => $user, 'dbpasswd' => $pass, 'dbname' => $d ];
+    $cfgs[ $d ] = [ 'dbhost' => $host, 'dbusername' => $user, 'dbpasswd' => $pass, 'dbname' => $d ];
 }
 if ( $port ) {
     ini_set( 'mysqli.default_port', (string) $port );

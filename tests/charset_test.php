@@ -248,11 +248,12 @@ $src = function ( $f ) use ( $repo ) { return file_get_contents( "$repo/$f" ); }
 $before = function ( $text, $a, $b ) { $i = strpos( $text, $a ); $j = strpos( $text, $b ); return $i !== false && $j !== false && $i < $j; };
 foreach ( [ 'dbupgrade/stage2_import_dbinsts.php', 'dbmigrate/stage3_import_databases.php' ] as $f ) {
     $t = $src( $f );
+    $finish = $src( 'row_versions.php' );
     check( $before( $t, 'charset_records_missing', 'preflight_instance_imports' )
            && $before( $t, '-u root --default-character-set=utf8mb4 $db"', 'charset_import_finish' )
-           && $before( $t, 'charset_import_finish', 'row_version_import_complete( $db_handle' )
-           && $before( $t, 'charset_import_finish', 'us3_procedures.sql' )
-           && $before( $t, 'us3_procedures.sql', 'row_version_import_complete( $db_handle' )
+           && $before( $t, 'charset_import_finish', 'finish_instance_data_load(' )
+           && $before( $finish, 'function finish_instance_data_load(', ' < us3_procedures.sql' )
+           && $before( $finish, ' < us3_procedures.sql', 'row_version_import_complete( $db_handle' )
            && strpos( $t, 'charset_preflight_lengths( $charset_files )' ) !== false
            && strpos( $t, 'CHARACTER SET utf8mb4 COLLATE " . charset_target_collation()' ) !== false,
            "$f: record and lengths checked before anything is dropped, repair after the utf8mb4 load and before the routines and triggers" );

@@ -18,52 +18,8 @@ $failures = 0;
 $changes  = 0;
 $reports  = [];
 
-function check( $ok, $what, $detail = "" ) {
-    global $failures;
-    echo ( $ok ? "ok   " : "FAIL " ) . $what . "\n";
-    if ( !$ok ) {
-        $failures++;
-        if ( $detail != "" ) {
-            echo "       " . str_replace( "\n", "\n       ", rtrim( $detail ) ) . "\n";
-        }
-    }
-}
-function report( $status, $msg ) {
-    global $reports;
-    $reports[] = [ $status, $msg ];
-}
-function reason( $text ) {
-    return trim( (string) $text );
-}
-function reports_with( $status ) {
-    global $reports;
-    return array_values( array_filter( $reports, function ( $r ) use ( $status ) { return $r[ 0 ] === $status; } ) );
-}
-function report_text() {
-    global $reports;
-    return implode( "\n", array_map( function ( $r ) { return "[{$r[0]}] {$r[1]}"; }, $reports ) );
-}
-## uslims_upgrade.php's own writer keeps a backup; the test needs only the write.
-function write_file( $path, $contents ) {
-    global $changes;
-    file_put_contents( $path, $contents );
-    $changes++;
-}
-function must( $h, $sql ) {
-    $r = mysqli_query( $h, $sql );
-    if ( !$r ) {
-        echo "SETUP FAILED: " . substr( $sql, 0, 300 ) . ": " . mysqli_error( $h ) . "\n";
-        exit( 2 );
-    }
-    return $r;
-}
-function sh( $cmd ) {
-    exec( "( $cmd ) 2>&1", $out, $rc );
-    if ( $rc !== 0 ) {
-        echo "SETUP FAILED: $cmd\n" . implode( "\n", $out ) . "\n";
-        exit( 2 );
-    }
-}
+require_once __DIR__ . '/migration_helpers.php';
+define( 'TEST_OWNER_PASSWORD', bin2hex( random_bytes( 16 ) ) );
 function denied( $h, $sql ) {
     try {
         return !mysqli_query( $h, $sql ) && in_array( mysqli_errno( $h ), [ 1142, 1143, 1044 ], true );
@@ -84,7 +40,7 @@ must( $root, "CREATE DATABASE $db" );
 foreach ( [ 'us3.sql', 'us3_procedures.sql', 'us3_counter_reset.sql', 'us3_row_version_triggers.sql' ] as $file ) {
     sh( "cd " . escapeshellarg( $sql_dir ) . " && mysql --no-defaults -S $sock -u root $db < $file" );
 }
-must( $root, "CREATE USER IF NOT EXISTS 'webacct_owner'@'%' IDENTIFIED BY 'owner-pw'" );
+must( $root, "CREATE USER IF NOT EXISTS 'webacct_owner'@'%' IDENTIFIED BY '" . TEST_OWNER_PASSWORD . "'" );
 must( $root, "GRANT ALL ON $db.* TO 'webacct_owner'@'%'" );
 must( $root, "INSERT INTO $db.people ( personID, personGUID, email, password, activated, userlevel, gmpReviewerRole, userNamePAM )
               VALUES ( 2, UUID(), 'a@example.org', MD5( 'pw' ), 1, 4, 'NONE', 'a' )" );
@@ -93,12 +49,12 @@ $overlay_dir = sys_get_temp_dir() . '/webacct-overlay';
 @mkdir( $overlay_dir );
 $overlay = "$overlay_dir/$db.php";
 $values  = [ 'org_site' => 'x/' . $db, 'admin' => 'A', 'admin_phone' => '', 'admin_email' => 'a@example.org',
-             'dbusername' => 'webacct_owner', 'dbpasswd' => 'owner-pw', 'dbname' => $db, 'dbhost' => '127.0.0.1',
+             'dbusername' => 'webacct_owner', 'dbpasswd' => TEST_OWNER_PASSWORD, 'dbname' => $db, 'dbhost' => '127.0.0.1',
              'secure_user' => '', 'secure_pw' => '', 'last_update' => '2026/12/10', 'copyright_date' => '2026' ];
 file_put_contents( $overlay, "<?php\nreturn " . var_export( [ 'schema_version' => 1, 'instance' => $db, 'values' => $values ], true ) . ";\n" );
 
-$cfg  = [ 'dbhost' => '127.0.0.1', 'dbusername' => 'webacct_owner', 'dbpasswd' => 'owner-pw', 'dbname' => $db ];
-$conn = mysqli_connect( '127.0.0.1', 'webacct_owner', 'owner-pw', $db );
+$cfg  = [ 'dbhost' => '127.0.0.1', 'dbusername' => 'webacct_owner', 'dbpasswd' => TEST_OWNER_PASSWORD, 'dbname' => $db ];
+$conn = mysqli_connect( '127.0.0.1', 'webacct_owner', TEST_OWNER_PASSWORD, $db );
 $context = [ 'label' => $db, 'cfg' => $cfg, 'sql_dir' => $sql_dir, 'sql_missing' => [], 'instance_path' => $overlay ];
 putenv( 'DBPW=' );   // the throwaway server's root has no password
 $migration = null;
@@ -121,7 +77,7 @@ $reports = [];
 $migration[ 'run' ]( $conn, $db, true, $context );
 check( !reports_with( 'FAIL' ), 'applying reports no failure', report_text() );
 
-$web_pw = web_account_password( $db, 'owner-pw' );
+$web_pw = web_account_password( $db, TEST_OWNER_PASSWORD );
 $web    = @mysqli_connect( '127.0.0.1', 'webacct_owner_web', $web_pw, $db );
 check( (bool) $web, 'the web account connects with the derived password' );
 if ( $web ) {
@@ -137,11 +93,11 @@ if ( $web ) {
     mysqli_close( $web );
 }
 
-$contract = include $overlay;
+$contract = read_overlay_contract( $overlay );
 check( ( $contract[ 'values' ][ 'web_dbusername' ] ?? '' ) === 'webacct_owner_web'
        && ( $contract[ 'values' ][ 'web_dbpasswd' ] ?? '' ) === $web_pw,
        'the overlay names the web account', var_export( $contract[ 'values' ], true ) );
-check( ( $contract[ 'values' ][ 'dbusername' ] ?? '' ) === 'webacct_owner' && ( $contract[ 'values' ][ 'dbpasswd' ] ?? '' ) === 'owner-pw',
+check( ( $contract[ 'values' ][ 'dbusername' ] ?? '' ) === 'webacct_owner' && ( $contract[ 'values' ][ 'dbpasswd' ] ?? '' ) === TEST_OWNER_PASSWORD,
        'and keeps the owner for the tools' );
 
 ## A rerun finds nothing to do

@@ -21,51 +21,8 @@ $failures = 0;
 $changes  = 0;
 $reports  = [];
 
-function check( $ok, $what, $detail = "" ) {
-    global $failures;
-    echo ( $ok ? "ok   " : "FAIL " ) . $what . "\n";
-    if ( !$ok ) {
-        $failures++;
-        if ( $detail != "" ) {
-            echo "       " . str_replace( "\n", "\n       ", rtrim( $detail ) ) . "\n";
-        }
-    }
-}
-function report( $status, $msg ) {
-    global $reports;
-    $reports[] = [ $status, $msg ];
-}
-function reason( $text ) {
-    return trim( (string) $text );
-}
-function reports_with( $status ) {
-    global $reports;
-    return array_values( array_filter( $reports, function ( $r ) use ( $status ) { return $r[ 0 ] === $status; } ) );
-}
-function report_text() {
-    global $reports;
-    return implode( "\n", array_map( function ( $r ) { return "[{$r[0]}] {$r[1]}"; }, $reports ) );
-}
-function write_file( $path, $contents ) {
-    global $changes;
-    file_put_contents( $path, $contents );
-    $changes++;
-}
-function must( $h, $sql ) {
-    $r = mysqli_query( $h, $sql );
-    if ( !$r ) {
-        echo "SETUP FAILED: " . substr( $sql, 0, 300 ) . ": " . mysqli_error( $h ) . "\n";
-        exit( 2 );
-    }
-    return $r;
-}
-function sh( $cmd ) {
-    exec( "( $cmd ) 2>&1", $out, $rc );
-    if ( $rc !== 0 ) {
-        echo "SETUP FAILED: $cmd\n" . implode( "\n", $out ) . "\n";
-        exit( 2 );
-    }
-}
+require_once __DIR__ . '/migration_helpers.php';
+define( 'TEST_OWNER_PASSWORD', bin2hex( random_bytes( 16 ) ) );
 ## The error number of a statement, 0 when it ran
 function errno_of( $h, $sql ) {
     try {
@@ -132,7 +89,7 @@ function make_instance( $name, $drop_tokens ) {
         sh( 'cd ' . escapeshellarg( $sql_dir ) . " && MYSQL_PWD=" . escapeshellarg( $rootpw )
             . " mysql --no-defaults -h127.0.0.1 -P$port -uroot $db < $file" );
     }
-    must( $root, "CREATE USER IF NOT EXISTS '{$name}_own'@'%' IDENTIFIED BY 'owner-pw'" );
+    must( $root, "CREATE USER IF NOT EXISTS '{$name}_own'@'%' IDENTIFIED BY '" . TEST_OWNER_PASSWORD . "'" );
     must( $root, "GRANT ALL ON `$db`.* TO '{$name}_own'@'%'" );
     must( $root, "INSERT INTO `$db`.people ( personID, personGUID, email, password, activated, userlevel, gmpReviewerRole, userNamePAM, account_enabled )
                   VALUES ( 2, '$GUID', 'a@example.org', MD5( 'pw' ), 1, 4, 'NONE', 'a', 1 )" );
@@ -149,8 +106,8 @@ function make_instance( $name, $drop_tokens ) {
 function check_accounts( $db, $owner, $label ) {
     global $root, $port, $GUID;
     $names = token_account_names( $owner );
-    $iss_pw = token_account_password( 'issuer', $db, 'owner-pw' );
-    $con_pw = token_account_password( 'consumer', $db, 'owner-pw' );
+    $iss_pw = token_account_password( 'issuer', $db, TEST_OWNER_PASSWORD );
+    $con_pw = token_account_password( 'consumer', $db, TEST_OWNER_PASSWORD );
     $reg = mysqli_fetch_all( must( $root, "SELECT dbUser FROM `$db`.authSessionIssuer" ), MYSQLI_NUM );
     check( $reg === [ [ $names[ 'issuer' ] ] ], "$label: only the issuer is registered", var_export( $reg, true ) );
 
@@ -183,18 +140,18 @@ function check_accounts( $db, $owner, $label ) {
 
 ## Fresh install: the tables came with us3.sql; stage2 applies the accounts
 $fresh = make_instance( "{$tag}f", false );
-$err   = apply_token_accounts( $root, $fresh, "{$tag}f_own", 'owner-pw' );
+$err   = apply_token_accounts( $root, $fresh, "{$tag}f_own", TEST_OWNER_PASSWORD );
 check( $err === '', 'fresh: the accounts are made', $err );
 check_accounts( $fresh, "{$tag}f_own", 'fresh' );
-$err = apply_token_accounts( $root, $fresh, "{$tag}f_own", 'owner-pw' );
+$err = apply_token_accounts( $root, $fresh, "{$tag}f_own", TEST_OWNER_PASSWORD );
 check( $err === '', 'fresh: a rerun succeeds', $err );
 check_accounts( $fresh, "{$tag}f_own", 'fresh rerun' );
-check( strpos( apply_token_accounts( $root, $fresh, "{$tag}f_own", 'owner-pw' ), 'pw' ) === false, 'fresh: no error text carries a password' );
+check( strpos( apply_token_accounts( $root, $fresh, "{$tag}f_own", TEST_OWNER_PASSWORD ), 'pw' ) === false, 'fresh: no error text carries a password' );
 
 ## Upgrade in place: an instance without the tables
 $up   = make_instance( "{$tag}u", true );
-$conn = mysqli_connect( '127.0.0.1', "{$tag}u_own", 'owner-pw', $up, $port );
-$cfg  = [ 'dbhost' => '127.0.0.1', 'dbusername' => "{$tag}u_own", 'dbpasswd' => 'owner-pw', 'dbname' => $up ];
+$conn = mysqli_connect( '127.0.0.1', "{$tag}u_own", TEST_OWNER_PASSWORD, $up, $port );
+$cfg  = [ 'dbhost' => '127.0.0.1', 'dbusername' => "{$tag}u_own", 'dbpasswd' => TEST_OWNER_PASSWORD, 'dbname' => $up ];
 $context = [ 'label' => $up, 'cfg' => $cfg, 'sql_dir' => $sql_dir, 'sql_missing' => [] ];
 putenv( 'DBPW=' . $rootpw );
 if ( getenv( 'TOKEN_SKIP_SSL' ) ) {
@@ -251,25 +208,25 @@ $ovdir = sys_get_temp_dir() . "/$tag-overlay";
 @mkdir( $ovdir );
 $overlay = "$ovdir/$up.php";
 file_put_contents( $overlay, "<?php\nreturn " . var_export( [ 'schema_version' => 1, 'instance' => $up,
-    'values' => [ 'dbname' => $up, 'dbusername' => "{$tag}u_own", 'dbpasswd' => 'owner-pw' ] ], true ) . ";\n" );
+    'values' => [ 'dbname' => $up, 'dbusername' => "{$tag}u_own", 'dbpasswd' => TEST_OWNER_PASSWORD ] ], true ) . ";\n" );
 chmod( $overlay, 0644 );
 $ctx = $context + [ 'instance_path' => $overlay ];
 must( $conn, "UPDATE _dbutils_token_accounts SET checksum = 'stale'" );
 $reports = [];
 $migration[ 'run' ]( $conn, $up, false, $ctx );
-$dry = ( include $overlay )[ 'values' ];
+$dry = read_overlay_contract( $overlay )[ 'values' ];
 check( !isset( $dry[ 'token_save_password' ] ), 'a dry run leaves the overlay alone' );
 $reports = [];
 $migration[ 'run' ]( $conn, $up, true, $ctx );
-$ov = ( include $overlay )[ 'values' ];
-$want = token_overlay_values( $up, "{$tag}u_own", 'owner-pw' );
-check( array_intersect_key( $ov, $want ) === $want && $ov[ 'dbpasswd' ] === 'owner-pw', 'the overlay has the four values and keeps the rest', var_export( array_keys( $ov ), true ) );
+$ov = read_overlay_contract( $overlay )[ 'values' ];
+$want = token_overlay_values( $up, "{$tag}u_own", TEST_OWNER_PASSWORD );
+check( array_intersect_key( $ov, $want ) === $want && $ov[ 'dbpasswd' ] === TEST_OWNER_PASSWORD, 'the overlay has the four values and keeps the rest', var_export( array_keys( $ov ), true ) );
 check( ( fileperms( $overlay ) & 0777 ) === 0640, 'the overlay is mode 0640', decoct( fileperms( $overlay ) & 0777 ) );
 $a = @mysqli_connect( '127.0.0.1', $ov[ 'lims_token_issuer_user' ], $ov[ 'lims_token_issuer_password' ], $up, $port );
 $b = @mysqli_connect( '127.0.0.1', $ov[ 'token_save_user' ], $ov[ 'token_save_password' ], $up, $port );
 check( (bool) $a && (bool) $b, 'the credentials in the overlay connect to the accounts' );
 check( strpos( report_text(), $want[ 'token_save_password' ] ) === false && strpos( report_text(), $want[ 'lims_token_issuer_password' ] ) === false
-       && strpos( report_text(), 'owner-pw' ) === false, 'the report carries no password' );
+       && strpos( report_text(), TEST_OWNER_PASSWORD ) === false, 'the report carries no password' );
 $before = file_get_contents( $overlay );
 $reports = [];
 $migration[ 'run' ]( $conn, $up, true, $ctx );
@@ -277,7 +234,7 @@ check( file_get_contents( $overlay ) === $before && !reports_with( 'todo' ), 'a 
 unlink( $overlay );
 file_put_contents( "$ovdir/legacy.php", "<?php\n\$dbname = 'x';\n" );
 $reports = [];
-$migration[ 'run' ]( $conn, $up, true, $ctx + [ 'instance_path' => "$ovdir/legacy.php" ] );
+$migration[ 'run' ]( $conn, $up, true, array_merge( $ctx, [ 'instance_path' => "$ovdir/legacy.php" ] ) );
 check( !reports_with( 'FAIL' ) && strpos( report_text(), 'not a base+overlay' ) !== false, 'a legacy configuration gets a note', report_text() );
 @unlink( "$ovdir/legacy.php" );
 @rmdir( $ovdir );

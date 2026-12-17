@@ -322,32 +322,8 @@ if ( get_yn_answer( "create dbinstances" ) ) {
                 echo "command returns: $res\n";
             }
         }
-        $querys = [
-    "delete from $db.abstractCenterpiece"
-    ,"delete from $db.abstractRotor"
-    ,"delete from $db.bufferComponent"
-    ,"delete from $db.editedData"
-    ,"delete from $db.lab"
-    ,"delete from $db.rotor"
-    ,"delete from $db.rotorCalibration"
-        ];
-        if ( imported_policy_has_rows( $charset_files[ $db ] ) ) {
-            $querys[] = "delete from $db.access_policy_baseline";
-        }
-        foreach ( $querys as $q ) {
-    # echo "query: $q\n";
-            $res = mysqli_query( $db_handle, $q );
-            if ( !$res ) {
-                error_exit( "db query failed : $q\ndb query error: " . mysqli_error($db_handle) );
-            }
-        }
-
-        ## The data-only dump carries rows for objects us3.sql does not define.
-        if ( !prepare_imported_instance_schema( $db_handle, $db ) ) {
-            error_exit( "could not prepare $db for import: " . mysqli_error( $db_handle ) );
-        }
-        ## An older dump's data may break keys this release's us3.sql has; they are put back after it.
-        list( $relaxed, $why ) = row_version_import_relax( $db_handle, $db );
+        check_db();
+        list( $relaxed, $why ) = prepare_instance_data_load( $db_handle, $db, $charset_files[ $db ] );
         if ( !$relaxed ) {
             error_exit( "could not prepare $db for import: $why" );
         }
@@ -372,22 +348,8 @@ if ( get_yn_answer( "create dbinstances" ) ) {
             $charset_failures[ $db ] = $charset_problems;
         }
 
-        ## The routines and their triggers after the repair, which the GMP evidence triggers would refuse
-        $c = "cd $limsdbpath && mysql --defaults-file=$cwd/my.cnf -u root $db < us3_procedures.sql";
-        echo "running: $c\n";
-        $res = run_cmd( $c );
-        if ( trim( $res ) != '' ) {
-            echo "command returns: $res\n";
-        }
-
-        ## The repairs, the counter reset and the triggers, then the routines and triggers recorded as
-        ## loaded, as the instance account, which reads them as uslims_upgrade.php's check does
-        check_db();
-        $inst_link = @mysqli_connect( $dbhost, $dbuser, $dbpasswd, $db );
-        $error = row_version_import_complete( $db_handle, $db, $limsdbpath, "mysql --defaults-file=$cwd/my.cnf -u root $db", $inst_link );
-        if ( $inst_link ) {
-            mysqli_close( $inst_link );
-        }
+        $error = finish_instance_data_load( $db, $limsdbpath, "mysql --defaults-file=$cwd/my.cnf -u root $db",
+                                            $dbhost, $dbuser, $dbpasswd );
         ## The old database is already gone, so the import carries on with this instance's
         ## remaining steps and the other instances, and lists what is left at the end
         if ( $error !== '' ) {

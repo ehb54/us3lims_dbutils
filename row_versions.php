@@ -717,3 +717,43 @@ function row_version_import_complete( $conn, $db, $sql_dir, $mysql, $instance_li
     }
     return '';
 }
+
+## Both importers seed a new instance before loading its data. Old dumps can
+## contain duplicate links and solution GUIDs. Restore those keys after import.
+function prepare_instance_data_load( $conn, $db, $record_file ) {
+    sql_identifier_or_die( $db );
+    $tables = [ 'abstractCenterpiece', 'abstractRotor', 'bufferComponent', 'editedData', 'lab', 'rotor', 'rotorCalibration' ];
+    if ( imported_policy_has_rows( $record_file ) ) {
+        $tables[] = 'access_policy_baseline';
+    }
+    foreach ( $tables as $table ) {
+        if ( !mysqli_query( $conn, "DELETE FROM `$db`.`$table`" ) ) {
+            return [ false, "clearing $table: " . mysqli_error( $conn ) ];
+        }
+    }
+    if ( !prepare_imported_instance_schema( $conn, $db ) ) {
+        return [ false, mysqli_error( $conn ) ];
+    }
+    return row_version_import_relax( $conn, $db );
+}
+
+## Load the procedures only after text repairs. The GMP evidence triggers
+## refuse updates once installed. Record the result with the instance account.
+function finish_instance_data_load( $db, $sql_dir, $mysql, $dbhost, $dbuser, $dbpasswd ) {
+    global $db_handle;
+    $cmd = "cd " . escapeshellarg( $sql_dir ) . " && $mysql < us3_procedures.sql";
+    echo "running: $cmd\n";
+    $res = run_cmd( $cmd );
+    if ( trim( $res ) !== '' ) {
+        echo "command returns: $res\n";
+    }
+    check_db();
+    $link = @mysqli_connect( $dbhost, $dbuser, $dbpasswd, $db );
+    try {
+        return row_version_import_complete( $db_handle, $db, $sql_dir, $mysql, $link );
+    } finally {
+        if ( $link ) {
+            mysqli_close( $link );
+        }
+    }
+}

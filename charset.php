@@ -69,8 +69,41 @@ function charset_bound_query( $conn, $sql, array $values, &$error = null ) {
     return $res ?: true;
 }
 
+## Lets a caller watch the long reads here (dbupgrade's stages show their progress): $fn( $db, $table, $what )
+## as each of them starts ($what: text, keys, fingerprint, length, repair), then $fn() about once a second while
+## a statement runs. null stops it. Unwatched, every statement runs as it always has.
+function charset_watch( ?callable $fn ) {
+    $GLOBALS[ 'charset_watcher' ] = $fn;
+}
+
+function charset_watching( $db, $table, $what ) {
+    if ( !empty( $GLOBALS[ 'charset_watcher' ] ) ) {
+        call_user_func( $GLOBALS[ 'charset_watcher' ], $db, $table, $what );
+    }
+}
+
+## mysqli_query(). While a watcher is set, the same statement runs asynchronously, so that the watcher runs
+## meanwhile; its result, or its error (mysqli_error()), is the same.
+function charset_query( $conn, $sql ) {
+    $fn = empty( $GLOBALS[ 'charset_watcher' ] ) ? null : $GLOBALS[ 'charset_watcher' ];
+    if ( !$fn ) {
+        return mysqli_query( $conn, $sql );
+    }
+    if ( !mysqli_query( $conn, $sql, MYSQLI_ASYNC ) ) {
+        return false;
+    }
+    do {
+        $read = $error = $reject = [ $conn ];
+        $ready = mysqli_poll( $read, $error, $reject, 1 );
+        if ( $ready === 0 && !$reject ) {
+            call_user_func( $fn );
+        }
+    } while ( $ready === 0 && !$reject );
+    return mysqli_reap_async_query( $conn );
+}
+
 function charset_rows( $conn, $sql ) {
-    $res = mysqli_query( $conn, $sql );
+    $res = charset_query( $conn, $sql );
     if ( !$res ) {
         throw new RuntimeException( mysqli_error( $conn ) . " in: " . substr( $sql, 0, 200 ) );
     }
@@ -145,6 +178,9 @@ function charset_encoding_check( $conn, $db, $samples = 3 ) {
         foreach ( $cols as $c ) {
             $t   = "$d." . charset_ident( $c[ 'TABLE_NAME' ] );
             $col = charset_ident( $c[ 'COLUMN_NAME' ] );
+            if ( in_array( $c[ 'CHARACTER_SET_NAME' ], [ 'latin1', 'utf8mb4' ], true ) ) {
+                charset_watching( $db, $c[ 'TABLE_NAME' ], 'text' );
+            }
             if ( $c[ 'CHARACTER_SET_NAME' ] === 'latin1' ) {
                 $b  = "CAST( $col AS BINARY )";
                 $hi = charset_non_ascii( $b );
@@ -245,6 +281,7 @@ function charset_collisions( $conn, $db, array $repair, $target = null, $samples
             if ( $repaired !== $loaded ) {
                 $variants[ 'after the repair' ] = $repaired;
             }
+            charset_watching( $db, $t, 'keys' );
             foreach ( $variants as $when => $exprs ) {
                 $groups = charset_rows( $conn, "SELECT COUNT(*) AS n, GROUP_CONCAT( CONCAT_WS( ' | ', " . implode( ', ', array_map( function ( $p ) {
                         return "CONVERT( $p USING utf8mb4 )"; }, $plain ) ) . " ) SEPARATOR '  ~  ' ) AS vals"
@@ -350,6 +387,7 @@ function charset_fingerprints( $conn, $db, array $repair = [], $expected = null,
                 $out[ $t ] = [ 'missing' => isset( $by[ $t ] ) ? $missing : [ $t ], 'columns' => $cols ];
                 continue;
             }
+            charset_watching( $db, $t, 'fingerprint' );
             $exprs = array_map( function ( $cn ) use ( $by, $t, $repair ) {
                 return charset_value_expr( $by[ $t ][ $cn ], in_array( "$t.$cn", $repair, true ) );
             }, $cols );
@@ -418,7 +456,8 @@ function charset_repair( $conn, $db, array $repair ) {
             $sql = "UPDATE " . charset_ident( $db ) . "." . charset_ident( $t ) . " SET $col = CONVERT( $l1b USING utf8mb4 )$keep"
                  . " WHERE CAST( CONVERT( CONVERT( $col USING latin1 ) USING utf8mb4 ) AS BINARY ) = CAST( $col AS BINARY )"
                  . " AND " . charset_non_ascii( $l1b ) . " AND " . charset_valid_utf8( $l1b );
-            if ( !mysqli_query( $conn, $sql ) ) {
+            charset_watching( $db, $t, 'repair' );
+            if ( !charset_query( $conn, $sql ) ) {
                 $problems[] = "$tc: " . mysqli_error( $conn );
                 continue;
             }
@@ -656,6 +695,7 @@ function charset_loaded_lengths( $conn, $db, array $tables ) {
     list( $out, $err ) = charset_with_session( $conn, function () use ( $conn, $db, $by ) {
         $out = [];
         foreach ( $by as $t => $cols ) {
+            charset_watching( $db, $t, 'length' );
             $sel = [];
             foreach ( $cols as $i => $cn ) {
                 $v = "CONVERT( " . charset_ident( $cn ) . " USING utf8mb4 )";
@@ -757,4 +797,128 @@ function charset_keep_by_db( array $specs ) {
         $out[ $p[ 0 ] ][] = "{$p[1]}.{$p[2]}";
     }
     return $out;
+}
+
+## ------------------------------------------------------------------ the server's default (uslims_charset.php --server-default)
+
+## The drop-in that sets the server's default, and its text: the file README.md's "Upgrading a host" step 8
+## had the operator write by hand, the same one us3lims-roles keeps with lims_db_charset_standard: true.
+function charset_server_default_file() {
+    return '/etc/my.cnf.d/server-charset.cnf';
+}
+function charset_server_default_text() {
+    return "[mysqld]\ncharacter-set-server = utf8mb4\ncollation-server     = " . charset_target_collation() . "\n";
+}
+
+## The option files MariaDB's server reads, starting from $roots, as
+## [ file, group, option, value, line ] per option the server reads, in the order it reads them:
+## !include files and each !includedir's *.cnf, sorted by name, where the line stands. $text gives a
+## file's text in place of what is on disk ($text[ path ] === null: the file is not there), so a change
+## can be judged before it is written. Option names are read as the server does: '_' as '-', a 'loose-'
+## prefix dropped. The groups are the server's: [mysqld], [server], [mariadb], [mariadbd],
+## [client-server], [galera], and a version's own ([mariadb-10.11]) only for $version, the server's
+## major.minor (every version's when null). Pure but for reading the files and directories.
+function mariadb_server_options( array $roots, array $text = [], $version = null ) {
+    $versioned = $version === null ? '[0-9.]+' : preg_quote( (string) $version, '/' );
+    $groups = '/^(mysqld|server|mariadb|mariadbd|client-server|galera|(?:mysqld|mariadb|mariadbd)-' . $versioned . ')$/';
+    $out  = [];
+    $seen = [];
+    $read = function ( $file ) use ( &$read, &$out, &$seen, $text, $groups ) {
+        if ( isset( $seen[ $file ] ) ) {
+            return;
+        }
+        $seen[ $file ] = true;
+        $body = array_key_exists( $file, $text ) ? $text[ $file ] : ( is_file( $file ) ? @file_get_contents( $file ) : null );
+        if ( $body === null || $body === false ) {
+            return;
+        }
+        $group = '';
+        foreach ( preg_split( '/\r?\n/', (string) $body ) as $n => $line ) {
+            $line = trim( $line );
+            if ( preg_match( '/^!include\s+(\S.*)$/', $line, $m ) ) {
+                $read( trim( $m[ 1 ] ) );
+            } elseif ( preg_match( '/^!includedir\s+(\S.*)$/', $line, $m ) ) {
+                $dir   = rtrim( trim( $m[ 1 ] ), '/' );
+                $names = is_dir( $dir ) ? ( @scandir( $dir ) ?: [] ) : [];
+                foreach ( array_keys( $text ) as $path ) {
+                    if ( dirname( $path ) === $dir && $text[ $path ] !== null ) {
+                        $names[] = basename( $path );
+                    }
+                }
+                $names = array_unique( $names );
+                sort( $names, SORT_STRING );
+                foreach ( $names as $name ) {
+                    if ( substr( $name, -4 ) === '.cnf' ) {
+                        $read( "$dir/$name" );
+                    }
+                }
+            } elseif ( preg_match( '/^\[\s*([^\]]+?)\s*\]/', $line, $m ) ) {
+                $group = strtolower( $m[ 1 ] );
+            } elseif ( $line !== '' && $line[ 0 ] !== '#' && $line[ 0 ] !== ';'
+                       && preg_match( $groups, $group )
+                       && preg_match( '/^([A-Za-z0-9_-]+)\s*(?:=\s*(.*?))?\s*$/', $line, $m ) ) {
+                $option = preg_replace( '/^loose-/', '', str_replace( '_', '-', strtolower( $m[ 1 ] ) ) );
+                $value  = trim( (string) ( $m[ 2 ] ?? '' ), "\"' \t" );
+                $out[] = [ 'file' => $file, 'group' => $group, 'option' => $option, 'value' => $value, 'line' => $n + 1 ];
+            }
+        }
+    };
+    foreach ( $roots as $root ) {
+        $read( $root );
+    }
+    return $out;
+}
+
+## The major.minor of a server's VERSION() ("10.11.6-MariaDB-log" -> "10.11"), or null. Pure.
+function mariadb_major_minor( $version ) {
+    return preg_match( '/^(\d+\.\d+)/', (string) $version, $m ) ? $m[ 1 ] : null;
+}
+
+## The option files a server on this host reads first: /etc/my.cnf (EL) and /etc/mysql/my.cnf (Debian).
+function mariadb_option_roots() {
+    return [ '/etc/my.cnf', '/etc/mysql/my.cnf' ];
+}
+
+## Of mariadb_server_options() $options, the last setting of each of the server's default character set
+## and collation, as the server takes them: [ 'character-set-server' => setting or null, 'collation-server' => ... ]. Pure.
+function charset_server_default_settings( array $options ) {
+    $last = [ 'character-set-server' => null, 'collation-server' => null ];
+    foreach ( $options as $o ) {
+        if ( array_key_exists( $o[ 'option' ], $last ) ) {
+            $last[ $o[ 'option' ] ] = $o;
+        }
+    }
+    return $last;
+}
+
+## Why $options, read with the drop-in $dropin in place, would not give the server utf8mb4 with the
+## standard collation as its default: the drop-in not read at all, or a setting read after it that
+## differs, by file and line. Empty when the server would take the standard. Pure.
+function charset_server_default_overrides( array $options, $dropin ) {
+    if ( !in_array( $dropin, array_column( $options, 'file' ), true ) ) {
+        return [ "the server does not read $dropin: no option file has an !includedir of " . dirname( $dropin ) ];
+    }
+    $problems = [];
+    foreach ( charset_server_default_settings( $options ) as $option => $o ) {
+        $want = $option === 'character-set-server' ? 'utf8mb4' : charset_target_collation();
+        if ( $o !== null && strtolower( $o[ 'value' ] ) !== $want ) {
+            $problems[] = "{$o['file']} line {$o['line']} ([{$o['group']}]) sets $option = {$o['value']}, and the server reads it after $dropin";
+        }
+    }
+    return $problems;
+}
+
+## The last --character-set-server and --collation-server in "my_print_defaults --mysqld" $output, as MariaDB
+## itself reads its option files: [ option => value or null ]. Pure.
+function charset_print_defaults_values( $output ) {
+    $last = [ 'character-set-server' => null, 'collation-server' => null ];
+    foreach ( preg_split( '/\r?\n/', (string) $output ) as $line ) {
+        if ( preg_match( '/^--(?:loose-)?([A-Za-z_-]+)=(.*)$/', trim( $line ), $m ) ) {
+            $option = str_replace( '_', '-', strtolower( $m[ 1 ] ) );
+            if ( array_key_exists( $option, $last ) ) {
+                $last[ $option ] = trim( $m[ 2 ] );
+            }
+        }
+    }
+    return $last;
 }

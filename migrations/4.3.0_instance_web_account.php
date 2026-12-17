@@ -96,10 +96,7 @@ return [
 
         ## 2. The overlay entries, once the account exists: legacy config.php files cannot carry them
         $path = $context[ 'instance_path' ] ?? null;
-        $contract = null;
-        if ( is_string( $path ) && is_file( $path ) && strpos( (string) file_get_contents( $path ), "'schema_version'" ) !== false ) {
-            $contract = ( function ( $file ) { return include $file; } )( $path );
-        }
+        $contract = read_overlay_contract( $path );
         if ( !is_array( $contract ) || !isset( $contract[ 'values' ] ) ) {
             report( 'note', "$label ($db): its configuration is not a base+overlay one, so the pages keep connecting as"
                           . " {$cfg['dbusername']}; migrate it with dbinst's tools/migrate_instance_config.php to use the web account" );
