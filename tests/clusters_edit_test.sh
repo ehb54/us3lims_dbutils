@@ -203,7 +203,19 @@ want=$(php -r 'include $argv[1]; $e = $cluster_details["us3iab-node0"]; $e["maxp
 [ "$(rc)" = 0 ] && [ "$(entry us3iab-node0)" = "$want" ] && ok "--edit --apply: the entry reads with the keys set" || { bad "--edit: $(entry us3iab-node0)"; cat $work/out; }
 for e in over quiet; do [ "$(entry $e)" = "$(php -r 'include $argv[1]; echo json_encode( $cluster_details[ $argv[2] ] );' $work/gc.php $e)" ] || bad "$e changed"; done; ok "the other entries read as before"
 has $work/out "done: $gc: set maxproc, tier in 'us3iab-node0'" "it says what it set"
-has $work/out "cluster_status.php:  stub run by us3" "an active entry's edit runs cluster_status.php"
+hasnt $work/out "stub run by" "an active entry's edit of keys cluster_status.php doesn't read doesn't run it"
+has $work/out "cluster_status.php wasn't run (it doesn't read maxproc, tier); to run it: sudo -u us3 php /home/us3/lims/bin/cluster_status.php" "it says why, with the command to run it"
+tool --edit us3iab-node0 --set prediction_cluster_name=x
+has $work/out "make the changes above; cluster_status.php won't run (it doesn't read prediction_cluster_name)" "and so does the dry run"
+tool --edit us3iab-node0 --set maxproc=12 --set login=us3@node0 --apply
+has $work/out "cluster_status.php:  stub run by us3" "an active entry's edit of a key it reads (login) runs cluster_status.php"
+tool --edit us3iab-node0 --set login=us3@node0 --set ppn=4 --apply
+hasnt $work/out "stub run by" "a key it reads that already has the value doesn't count"
+has $work/out "(it doesn't read ppn)" "only the changed key is named"
+tool --edit quiet --set active=true --apply
+has $work/out "cluster_status.php:  stub run by us3" "an edit that turns an entry on runs it"
+reset
+tool --edit us3iab-node0 --set maxproc=12 --set tier=local --apply
 grep -q "Users can submit" $work/out && bad "--edit printed the add/activate advice" || ok "--edit prints no add/activate advice"
 tool --edit us3iab-node0 --set maxproc=12
 has $work/out "'us3iab-node0' already has maxproc 12" "a key already at that value is said so"
@@ -481,7 +493,13 @@ has $work/out "set status_script in 'anvil', 'expanse'" "--edit repeated is one 
 tool --edit anvil,expanse --set maxtime=60 --apply
 [ "$(rc)" = 0 ] && [ "$(php -r 'include $argv[1]; echo $cluster_details["anvil"]["maxtime"], $cluster_details["expanse"]["maxtime"];' $gc)" = 6060 ] \
     && ok "--edit a,b --set sets the key in each" || { bad "--edit a,b --set: exit $(rc)"; cat $work/out; }
-[ "$(runs)" = 1 ] && ok "and an active one among them runs cluster_status.php once" || bad "ran $(runs) times"
+[ "$(runs)" = 0 ] && ok "and, as cluster_status.php doesn't read maxtime, doesn't run it" || bad "ran $(runs) times"
+tool --edit anvil,anvil-bigmem --set queue=other --apply
+[ "$(runs)" = 1 ] && ok "a key it reads runs it once for both" || { bad "ran $(runs) times"; cat $work/out; }
+nat_reset
+tool --edit us3iab-node0,anvil --set maxtime=60 --set queue=batch
+has $work/out "and to run cluster_status.php as us3 for the entry's status row" "one entry of the list with a changed key it reads is enough (us3iab-node0 already has the queue)"
+hasnt $work/out "won't run" "and the other's keys don't keep it from running"
 
 # A list is all or nothing: one entry that can't be changed, and none is.
 nat_reset

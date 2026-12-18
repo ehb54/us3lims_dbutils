@@ -70,7 +70,9 @@ Options
 --in-lists            : also add or turn on (--deactivate: turn off) the entries in the instances'
                         cluster_config.php lists, uslims3_newlims's among them
                         After --add, --edit or --activate --apply leaves an entry it changed active,
-                        gridctl's cluster_status.php runs as us3, once, so they get status rows at once
+                        gridctl's cluster_status.php runs as us3, once, so they get status rows at once;
+                        after --edit, only when a changed key is one it reads (queue, login, ...), as
+                        others (maxproc, prediction_cluster_name, ...) can't change a status row
 --skip-cluster-status : don't run cluster_status.php after --apply; the command to run it is printed. It
                         takes no cluster name and asks every active cluster, so it is slow with remote
                         ones. Until it runs (from cron, every 12 minutes on a host the roles built), a
@@ -1570,15 +1572,26 @@ function list_change_what( array $done ) {
     return implode( '; ', $what );
 }
 
+## The keys of a cluster's entry that its gfac.cluster_status row depends on. gridctl's cluster_status.php
+## reads the first five: whether to probe the entry, and the command to run. common's remote_exec reads
+## the rest, and 'localhost', to reach the cluster; it refuses an entry with one of the last five, which
+## it no longer supports. Pure.
+function cluster_status_keys() {
+    return [ 'active', 'clusters', 'queue', 'status_script', 'localhost',
+             'name', 'login', 'sshport', 'ssh_host_key_policy', 'remote_exec_overrides',
+             'ssh_connect_timeout', 'ssh_command_timeout', 'ssh_copy_timeout', 'ssh_retries', 'ssh_retry_wait' ];
+}
+
 ## The changes --add, --edit, --activate, --deactivate or --set-from-template alone ('settings') make:
 ## global_config.php's, then (--in-lists) each instance list's, one change per file however many entries
-## it touches, with $active set to the entries they change that are active after them. $names: the
-## entries to edit, activate or deactivate (--add: the one new entry). $set_template: with --edit, the
-## keys copied from the template's entry ($source, or the one of each entry's own name); for 'settings',
-## the settings copied from the template. When any one change can't be made it exits with the reason,
-## and nothing is changed.
+## it touches. $active is set to the entries they change that are active after them and whose status rows
+## that can alter; $unread to the keys changed in the other active ones, which cluster_status.php doesn't
+## read. $names: the entries to edit, activate or deactivate (--add: the one new entry). $set_template:
+## with --edit, the keys copied from the template's entry ($source, or the one of each entry's own name);
+## for 'settings', the settings copied from the template. When any one change can't be made it exits with
+## the reason, and nothing is changed.
 function plan_cluster_edit( $wwwpath, $action, array $names, $source, $from_template, array $set, array $set_template,
-                            $in_lists, &$active = null ) {
+                            $in_lists, &$active = null, &$unread = null ) {
     $gc_file  = "$wwwpath/common/global_config.php";
     $tpl_file = "$wwwpath/common/global_config.php.template";
     $gc_text = @file_get_contents( $gc_file );
@@ -1590,6 +1603,7 @@ function plan_cluster_edit( $wwwpath, $action, array $names, $source, $from_temp
     $changes  = [];
     $expected = $gc_vars;
     $active   = [];
+    $unread   = [];
 
     if ( $action === 'settings' ) {
         $template = read_settings( $tpl_file, $why );
@@ -1716,7 +1730,11 @@ function plan_cluster_edit( $wwwpath, $action, array $names, $source, $from_temp
             if ( $keys ) {
                 $parts[] = [ 'name' => $name, 'keys' => $keys, 'copied' => array_values( array_intersect( $keys, $set_template ) ) ];
                 if ( !empty( $expected[ 'cluster_details' ][ $name ][ 'active' ] ) ) {
-                    $active[] = $name;
+                    if ( array_intersect( $keys, cluster_status_keys() ) ) {
+                        $active[] = $name;
+                    } else {
+                        $unread = array_values( array_unique( array_merge( $unread, $keys ) ) );
+                    }
                 }
             }
         }
@@ -1816,7 +1834,7 @@ function planned_change_diff( array $change ) {
 ## --add, --edit, --activate, --deactivate, --set-from-template: show the changes, and with --apply make
 ## them: every file backed up before any is written, each read back after; if one fails, every file
 ## written is put back, so a run changes all of them or none. cluster_status.php then runs once, when an
-## entry it changed is active and $skip_status is false. Exits.
+## entry it changed is active and the change can alter its status row, unless $skip_status. Exits.
 function run_cluster_edit( $wwwpath, $us3lims, $action, array $names, $source, $from_template, array $set, array $set_template,
                            $in_lists, $skip_status, $apply, $argv ) {
     foreach ( $names as $name ) {
@@ -1824,7 +1842,8 @@ function run_cluster_edit( $wwwpath, $us3lims, $action, array $names, $source, $
             error_exit( "'$name' is not a cluster name: use letters, digits, '.', '_' and '-' only" );
         }
     }
-    $changes = plan_cluster_edit( $wwwpath, $action, $names, $source, $from_template, $set, $set_template, $in_lists, $active );
+    $changes = plan_cluster_edit( $wwwpath, $action, $names, $source, $from_template, $set, $set_template, $in_lists,
+                                  $active, $unread );
     foreach ( $changes as $change ) {
         $problem = config_text_problem( $change[ 'new' ], $change[ 'expected' ], $change[ 'var' ], $change[ 'file' ] );
         if ( $problem !== '' ) {
@@ -1848,9 +1867,10 @@ function run_cluster_edit( $wwwpath, $us3lims, $action, array $names, $source, $
         echo "\nnote: us3lims-roles' config-lims-lims copies a fixed $newlims_list on every play that sets"
            . " submit_localonly or submit_remoteonly, which drops this change\n";
     }
-    $no_status = $skip_status ? '--skip-cluster-status' : '';   ## why cluster_status.php won't run, '' when it will
+    ## Why cluster_status.php won't run, '' when it will.
+    $no_status = $skip_status ? '--skip-cluster-status' : ( $active ? '' : "it doesn't read " . implode( ', ', $unread ) );
     if ( !$apply ) {
-        if ( !$active ) {
+        if ( !$active && !$unread ) {
             $then = '';
         } elseif ( $no_status !== '' ) {
             $then = "; cluster_status.php won't run ($no_status)";
@@ -1914,7 +1934,7 @@ function run_cluster_edit( $wwwpath, $us3lims, $action, array $names, $source, $
         echo "done: {$change['file']}: {$change['what']} (original in {$saved[$n]})\n";
     }
     echo "log: $log\n";
-    if ( $active ) {
+    if ( $active || $unread ) {
         run_cluster_status( $us3lims, $no_status );
     }
     $advise = $action === 'add' ? $names : ( $action === 'activate' ? $active : [] );
