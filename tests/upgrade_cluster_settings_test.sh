@@ -21,14 +21,13 @@ $util_backup_dir = __DIR__ . '/backups';
 $apply = in_array('--apply', $argv, true);
 $convert_http = in_array('--convert-http', $argv, true);
 $assume_yes = true;
-$advisory_off = false;
 $remove_retired = in_array('--remove-retired', $argv, true);
 $single_tenant = null;
 $web_user = 'us3';
 $local_cluster = $convert_http ? 'us3iab-node0' : 'node';
 if (in_array('--no-local-cluster', $argv, true)) { $local_cluster = null; }
 if ($convert_http) { $single_tenant = true; }
-$site_admin_email = $advisory_source = $cluster_values_file = null;
+$site_admin_email = $cluster_values_file = null;
 $old_listen = ['admin_email' => 'admin@example.test'];
 $failures = $pending = $needs_input = $changes = 0;
 PHP

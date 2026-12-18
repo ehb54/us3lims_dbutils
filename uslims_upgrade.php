@@ -176,7 +176,7 @@ pre-upgrade-checkouts.txt; for each file, the oldest of them that names it decid
 except db_config.php, which the backout put back from pre-upgrade-db_config.php:
 
   1. a copy is the original: put global_config.php, listen-config.php,
-     dbinst-base.v1.php, runtime_advisory_<family>.json, known_hosts.<account>,
+     dbinst-base.v1.php, known_hosts.<account>,
      authorized_keys.<account>, crontab, cron.d_<name> (to /etc/cron.d/<name>), us3.crontab and
      lims-common-alias.conf back,
      and each config.<name> to the instance, webinfo or newinst config.php it came from,

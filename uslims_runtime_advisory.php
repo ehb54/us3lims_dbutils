@@ -26,13 +26,17 @@ nothing is restarted, and no queue has to drain.
                   (pearc27.readout_advisory): records.tsv (gfac.runtime_prediction), outcomes.tsv
                   (us3_db, request_id, cpu_time, CPUCount, result_completed and more, from each
                   instance's HPCAnalysisRequest and HPCAnalysisResult) and manifest.json (counts,
-                  sha256 of each file, the installed models). dir must be new or empty, outside the
-                  web root; it is made 0700 and given to the account that ran sudo. Changes nothing
-                  else, and needs no --apply. --since 'YYYY-MM-DD[ HH:MM:SS]' (UTC) limits the records.
+                  sha256 of each file, the installed models). Each instance database is named by a
+                  label (instance-1, ...) whose key stays on this host, in
+                  /var/lib/uslims_runtime_advisory/instance-labels.tsv. dir must be new or empty,
+                  outside the web root; it is made 0700 and given to the account that ran sudo.
+                  Changes nothing else, and needs no --apply. --since 'YYYY-MM-DD[ HH:MM:SS]' (UTC)
+                  limits the records.
 --remove        : take the pilot off this host: turn the switch off and remove the three models
                   (copies kept in the backup directory). The table and its records stay unless
                   --drop-table is given too: then every record is first exported into the backup
-                  directory's export/, and the table is dropped only if that export holds them all.
+                  directory's export/ (with the instance names, as it stays on this host), and the
+                  table is dropped only if that export, read back from disk, holds them all.
 --apply         : make the changes (as root); without it they are only reported
 --json          : print one JSON object instead of text
 --hours n       : the window --status counts records over, in hours up to now, UTC (default 24)
@@ -44,7 +48,9 @@ nothing is restarted, and no queue has to drain.
                   else www-data); the models get its primary group
 
 Exit status: 0 nothing to change (and --status, and an --export written), 2 changes made, or pending without --apply,
-1 refused or failed (a failed --apply puts back what it changed), 3 usage.
+1 refused or failed, 3 usage, 4 --status reported a FAIL. A failed --apply puts back the switch and the
+models it changed; a table it created or completed stays, and a failed --drop-table leaves the switch
+off, the models removed and the table in place.
 
 --apply copies what it replaces into /var/lib/uslims_runtime_advisory/backup-<time>-pid<pid>/
 and adds one line per change to /var/lib/uslims_runtime_advisory/history.log, which --status reads.
@@ -70,6 +76,15 @@ $db_config = __DIR__ . '/db_config.php';
 $export_dir = null;
 $since      = null;
 $drop_table = false;
+
+## The value given after option $opt, refused when it is missing or is another option.
+function opt_value( array &$args, $opt, $what ) {
+    $value = array_shift( $args );
+    if ( $value === null || $value === '' || $value[ 0 ] === '-' ) {
+        usage( "$opt needs $what" );
+    }
+    return (string) $value;
+}
 
 $args = array_slice( $argv, 1 );
 while ( $args ) {
@@ -100,9 +115,12 @@ while ( $args ) {
             }
             break;
         case '--since':
-            $since = (string) array_shift( $args );
-            if ( !preg_match( '/^\d{4}-\d{2}-\d{2}( \d{2}:\d{2}:\d{2})?$/', $since ) ) {
-                usage( "--since needs a UTC date, 'YYYY-MM-DD' or 'YYYY-MM-DD HH:MM:SS'" );
+            $since = opt_value( $args, '--since', "a UTC date, 'YYYY-MM-DD' or 'YYYY-MM-DD HH:MM:SS'" );
+            $full  = strlen( $since ) === 10 ? "$since 00:00:00" : $since;
+            $when  = preg_match( '/^\d{4}-\d{2}-\d{2}( \d{2}:\d{2}:\d{2})?$/', $since )
+                     ? DateTime::createFromFormat( '!Y-m-d H:i:s', $full, new DateTimeZone( 'UTC' ) ) : false;
+            if ( !$when || $when->format( 'Y-m-d H:i:s' ) !== $full ) {
+                usage( "--since needs a real UTC date, 'YYYY-MM-DD' or 'YYYY-MM-DD HH:MM:SS'" );
             }
             break;
         case '--drop-table':
@@ -115,29 +133,23 @@ while ( $args ) {
             $json = true;
             break;
         case '--hours':
-            $value = (string) array_shift( $args );
+            $value = opt_value( $args, '--hours', 'a whole number of hours' );
             if ( !ctype_digit( $value ) || (int) $value < 1 ) {
                 usage( "--hours needs a whole number of hours" );
             }
             $hours = (int) $value;
             break;
         case '--www':
-            $www = rtrim( (string) array_shift( $args ), '/' );
+            $www = rtrim( opt_value( $args, '--www', 'a directory' ), '/' );
             if ( $www === '' ) {
                 usage( "--www needs a directory" );
             }
             break;
         case '--db-config':
-            $db_config = (string) array_shift( $args );
-            if ( $db_config === '' ) {
-                usage( "--db-config needs a file" );
-            }
+            $db_config = opt_value( $args, '--db-config', 'a file' );
             break;
         case '--web-user':
-            $web_user = (string) array_shift( $args );
-            if ( $web_user === '' ) {
-                usage( "--web-user needs an account name" );
-            }
+            $web_user = opt_value( $args, '--web-user', 'an account name' );
             break;
         default:
             usage( "unknown option '$opt'" );
@@ -177,10 +189,11 @@ function has_status( $status ) {
     return in_array( $status, array_column( $reports, 'status' ), true );
 }
 
-## Ends the run: 'status', 'unchanged', 'pending', 'changed', 'refused' or 'failed'.
+## Ends the run: 'status', 'problems' (a --status that reported a FAIL), 'unchanged', 'pending',
+## 'changed', 'refused' or 'failed'.
 function finish( $result ) {
     global $json, $reports, $state, $action, $apply;
-    $codes = [ 'status' => 0, 'unchanged' => 0, 'pending' => 2, 'changed' => 2, 'refused' => 1, 'failed' => 1 ];
+    $codes = [ 'status' => 0, 'problems' => 4, 'unchanged' => 0, 'pending' => 2, 'changed' => 2, 'refused' => 1, 'failed' => 1 ];
     if ( $json ) {
         echo json_encode( [ 'action' => $action, 'apply' => $apply, 'result' => $result,
                             'reports' => $reports, 'state' => $state ],
@@ -364,19 +377,24 @@ function gfac_link( $listen, &$db = null, &$why = null ) {
     return $link;
 }
 
-## query_rows() with $values bound to the statement's ? placeholders, as strings.
-function bound_rows( $link, $sql, array $values ) {
+## query_rows() with $values bound to the statement's ? placeholders, as strings; null with $error.
+function bound_rows( $link, $sql, array $values, &$error = null ) {
     $stmt = mysqli_prepare( $link, $sql );
     if ( !$stmt || !mysqli_stmt_bind_param( $stmt, str_repeat( 's', count( $values ) ), ...$values )
          || !mysqli_stmt_execute( $stmt ) || !( $result = mysqli_stmt_get_result( $stmt ) ) ) {
+        $error = $stmt ? mysqli_stmt_error( $stmt ) : mysqli_error( $link );
         return null;
     }
     return mysqli_fetch_all( $result );
 }
 
-## The gfac database listen-config.php names, refused unless it is a plain name.
+## The gfac database listen-config.php names, refused when the file can't be read or the name isn't plain.
 function gfac_db_name( $listen ) {
-    $gdb = ( config_vars( $listen ) ?: [] )[ 'gDB' ] ?? 'gfac';
+    $cfg = is_file( $listen ) ? config_vars( $listen, $why ) : null;
+    if ( $cfg === null ) {
+        refuse( is_file( $listen ) ? "$listen could not be read: " . trim( $why ) : "$listen does not exist" );
+    }
+    $gdb = $cfg[ 'gDB' ] ?? 'gfac';
     if ( !ra_sql_name( $gdb ) ) {
         refuse( "$listen names the gfac database '$gdb', which is not a plain database name" );
     }
@@ -495,13 +513,42 @@ function export_dir_problem( $dir, $www, array $owners, $owner ) {
     return '';
 }
 
-## Write the pilot's records and outcomes into $dir (made already) with root's $root login, owned by
-## $owner. The manifest, or null with $why.
-function export_pilot( $root, $db, $dir, $since, $owner, array $about, &$why = null, $table = 'runtime_prediction' ) {
+## Writes $text to $fh, true only when all of it was written.
+function write_all( $fh, $text ) {
+    return @fwrite( $fh, $text ) === strlen( $text );
+}
+
+## The data rows of the TSV file $file as it is on disk (its lines, less the header), or -1.
+function tsv_rows_on_disk( $file ) {
+    $fh = @fopen( $file, 'r' );
+    if ( $fh === false ) {
+        return -1;
+    }
+    $lines = 0;
+    while ( !feof( $fh ) ) {
+        $chunk = fread( $fh, 1 << 20 );
+        if ( $chunk === false ) {
+            fclose( $fh );
+            return -1;
+        }
+        $lines += substr_count( $chunk, "\n" );
+    }
+    fclose( $fh );
+    return $lines - 1;
+}
+
+## Writes records.tsv, outcomes.tsv and manifest.json into $dir from $db.$table and the instances'
+## outcomes with root's $root login, owned by $owner. With $labels (instance name => label) each
+## instance is named by its label. Each file is read back from disk and must hold every row written.
+## The manifest, or null with $why.
+function export_pilot( $root, $db, $dir, $since, $owner, array $about, &$why = null, $table = 'runtime_prediction', $labels = null ) {
     if ( !ra_sql_name( $db ) || !ra_sql_name( $table ) ) {
         $why = "$db.$table is not a plain database and table name";
         return null;
     }
+    $name_of = function ( $us3_db ) use ( $labels ) {
+        return $labels === null ? $us3_db : ( $labels[ $us3_db ] ?? null );
+    };
     $files = [ 'records' => "$dir/records.tsv", 'outcomes' => "$dir/outcomes.tsv" ];
     $out   = fopen( $files[ 'records' ], 'x' );
     if ( $out === false ) {
@@ -518,21 +565,27 @@ function export_pilot( $root, $db, $dir, $since, $owner, array $about, &$why = n
         $why = "could not read $db.runtime_prediction: " . ( $stmt ? mysqli_stmt_error( $stmt ) : mysqli_error( $root ) );
         return null;
     }
-    fwrite( $out, ra_tsv_line( array_column( mysqli_fetch_fields( $result ), 'name' ) ) );
-    $records = 0;
-    $keys    = [];
+    $ok        = write_all( $out, ra_tsv_line( array_column( mysqli_fetch_fields( $result ), 'name' ) ) );
+    $records   = 0;
+    $keys      = [];
     $by_status = [];
-    while ( $row = mysqli_fetch_assoc( $result ) ) {
-        fwrite( $out, ra_tsv_line( array_values( $row ) ) );
-        $records++;
+    while ( $ok && ( $row = mysqli_fetch_assoc( $result ) ) ) {
         $keys[ $row[ 'us3_db' ] ][ (int) $row[ 'request_id' ] ] = true;
+        $row[ 'us3_db' ] = $name_of( $row[ 'us3_db' ] );
+        if ( $row[ 'us3_db' ] === null ) {
+            mysqli_free_result( $result );
+            fclose( $out );
+            $why = "a record of an instance with no label appeared while exporting; run the export again";
+            return null;
+        }
+        $ok = write_all( $out, ra_tsv_line( array_values( $row ) ) );
+        $records++;
         $by_status[ $row[ 'status' ] ] = ( $by_status[ $row[ 'status' ] ] ?? 0 ) + 1;
     }
-    $read_error = mysqli_error( $root );
     mysqli_free_result( $result );
-    fclose( $out );
-    if ( $read_error !== '' ) {
-        $why = "reading $db.runtime_prediction stopped: $read_error";
+    $ok = fclose( $out ) && $ok;
+    if ( !$ok || tsv_rows_on_disk( $files[ 'records' ] ) !== $records ) {
+        $why = "{$files['records']} was not written in full (is the file system full?)";
         return null;
     }
 
@@ -542,15 +595,20 @@ function export_pilot( $root, $db, $dir, $since, $owner, array $about, &$why = n
         return null;
     }
     chmod( $files[ 'outcomes' ], 0600 );
-    fwrite( $out, ra_tsv_line( array_keys( ra_outcome_row( '', 0, null, null, [] ) ) ) );
+    $ok = write_all( $out, ra_tsv_line( array_keys( ra_outcome_row( '', 0, null, null, [] ) ) ) );
     $outcomes = 0;
     $missing_dbs = [];
     $no_request  = 0;
     ksort( $keys );
     foreach ( $keys as $us3_db => $ids ) {
-        $exists = ra_sql_name( $us3_db ) ? bound_rows( $root, "SELECT 1 FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ?", [ $us3_db ] ) : [];
+        $exists = ra_sql_name( $us3_db ) ? bound_rows( $root, "SELECT 1 FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ?", [ $us3_db ], $error ) : [];
+        if ( $exists === null ) {
+            fclose( $out );
+            $why = "could not look for the instance database " . $name_of( $us3_db ) . ": $error";
+            return null;
+        }
         if ( !$exists ) {
-            $missing_dbs[] = $us3_db;
+            $missing_dbs[] = $name_of( $us3_db );
             continue;
         }
         $ids = array_keys( $ids );
@@ -567,7 +625,7 @@ function export_pilot( $root, $db, $dir, $since, $owner, array $about, &$why = n
             $rows = mysqli_query( $root, $sql ); // NOSONAR names checked by ra_sql_name and the ids are ints
             if ( !$rows ) {
                 fclose( $out );
-                $why = "could not read the outcomes in $us3_db: " . mysqli_error( $root );
+                $why = "could not read the outcomes in " . $name_of( $us3_db ) . ": " . mysqli_error( $root );
                 return null;
             }
             $requests = [];
@@ -583,29 +641,36 @@ function export_pilot( $root, $db, $dir, $since, $owner, array $about, &$why = n
             mysqli_free_result( $rows );
             $no_request += count( $chunk ) - count( $requests );
             foreach ( $requests as $id => $q ) {
-                fwrite( $out, ra_tsv_line( array_values( ra_outcome_row( $us3_db, $id, $q[ 'method' ], $q[ 'submit_epoch' ], $q[ 'results' ] ) ) ) );
+                $ok = $ok && write_all( $out, ra_tsv_line( array_values( ra_outcome_row( $name_of( $us3_db ), $id, $q[ 'method' ], $q[ 'submit_epoch' ], $q[ 'results' ] ) ) ) );
                 $outcomes++;
             }
         }
     }
-    fclose( $out );
+    $ok = fclose( $out ) && $ok;
+    if ( !$ok || tsv_rows_on_disk( $files[ 'outcomes' ] ) !== $outcomes ) {
+        $why = "{$files['outcomes']} was not written in full (is the file system full?)";
+        return null;
+    }
 
     $zone = query_rows( $root, "SELECT @@system_time_zone, @@time_zone" );
+    $found = array_values( array_diff( array_map( $name_of, array_keys( $keys ) ), $missing_dbs ) );
     $manifest = $about + [
         'exported_at'       => gmdate( 'Y-m-d\TH:i:s\Z' ),
         'since_utc'         => $since,
+        'instances'         => $labels === null ? 'database names' : 'labels; the key is on the host in /var/lib/uslims_runtime_advisory/instance-labels.tsv',
         'records'           => [ 'file' => 'records.tsv', 'rows' => $records, 'by_status' => $by_status,
                                  'sha256' => hash_file( 'sha256', $files[ 'records' ] ) ],
         'outcomes'          => [ 'file' => 'outcomes.tsv', 'rows' => $outcomes,
                                  'sha256' => hash_file( 'sha256', $files[ 'outcomes' ] ),
-                                 'databases' => array_values( array_diff( array_keys( $keys ), $missing_dbs ) ),
+                                 'databases' => $found,
                                  'databases_not_found' => $missing_dbs, 'requests_not_found' => $no_request,
                                  'epochs' => 'UNIX_TIMESTAMP() of the stored times, read in the server time zone '
                                              . ( $zone ? implode( ' / ', $zone[ 0 ] ) : 'unknown' ) ],
         'decided_at'        => 'UTC',
     ];
-    if ( file_put_contents( "$dir/manifest.json", json_encode( $manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES ) . "\n" ) === false ) {
-        $why = "could not write $dir/manifest.json";
+    $text = json_encode( $manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES ) . "\n";
+    if ( file_put_contents( "$dir/manifest.json", $text ) !== strlen( $text ) ) {
+        $why = "could not write $dir/manifest.json in full";
         return null;
     }
     chmod( "$dir/manifest.json", 0600 );
@@ -617,14 +682,75 @@ function export_pilot( $root, $db, $dir, $since, $owner, array $about, &$why = n
 
 ## What the export's manifest says about this host.
 function export_about() {
-    global $etc, $on_now;
+    global $etc, $state;
     $models = [];
     foreach ( ra_families() as $family ) {
         $path = "$etc/" . ra_file_name( $family );
         $models[ $family ] = is_file( $path ) ? hash_file( 'sha256', $path ) : null;
     }
-    return [ 'host' => php_uname( 'n' ), 'tool' => 'uslims_runtime_advisory.php', 'switch_on' => $on_now,
+    return [ 'host' => php_uname( 'n' ), 'tool' => 'uslims_runtime_advisory.php', 'switch_on' => $state[ 'switch' ][ 'on' ],
              'installed_models' => $models ];
+}
+
+## Flushes $file to disk.
+function fsync_file( $file ) {
+    $fh = @fopen( $file, 'r+' );
+    $ok = $fh !== false && fflush( $fh ) && ( !function_exists( 'fsync' ) || fsync( $fh ) );
+    if ( $fh !== false ) {
+        fclose( $fh );
+    }
+    return $ok;
+}
+
+## Makes root's state directory if needed and takes its lock, or refuses.
+function open_state( $state_dir ) {
+    if ( posix_geteuid() !== 0 ) {
+        refuse( "this must run as root, to use $state_dir" );
+    }
+    if ( !is_dir( $state_dir ) && !is_link( $state_dir ) ) {
+        @mkdir( $state_dir, 0755 );
+    }
+    clearstatcache();
+    $sd = is_link( $state_dir ) || !is_dir( $state_dir ) ? null : stat( $state_dir );
+    if ( $sd === null || $sd[ 'uid' ] !== 0 || ( $sd[ 'mode' ] & 0022 ) ) {
+        refuse( "$state_dir must be a directory of root's that no one else can write; nothing was changed" );
+    }
+    $lock = @fopen( "$state_dir/lock", 'c' );
+    if ( $lock === false || !flock( $lock, LOCK_EX | LOCK_NB ) ) {
+        refuse( "another uslims_runtime_advisory.php run holds $state_dir/lock" );
+    }
+    return $lock;
+}
+
+## The export's label for each instance database of $gdb's records, from the key in $state_dir, which
+## keeps every label already given; new instances are added to it. Null with $why.
+function instance_labels( $root, $gdb, $state_dir, &$why = null ) {
+    $file  = "$state_dir/instance-labels.tsv";
+    $names = query_rows( $root, "SELECT DISTINCT BINARY us3_db FROM `$gdb`.runtime_prediction" ); // NOSONAR names checked by ra_sql_name
+    if ( $names === null ) {
+        $why = "could not read the instances of $gdb.runtime_prediction: " . mysqli_error( $root );
+        return null;
+    }
+    $text = file_exists( $file ) ? @file_get_contents( $file ) : '';
+    $have = $text === '' ? [] : ( $text === false ? null : ra_labels_parse( $text ) );
+    if ( $have === null || ( $text === '' && file_exists( $file ) ) ) {
+        $why = "$file can't be read or is not a label key this tool wrote; labels must not change, so restore it from a backup";
+        return null;
+    }
+    $labels = ra_assign_labels( $have, array_column( $names, 0 ) );
+    if ( $labels !== $have ) {
+        $text = ra_labels_text( $labels );
+        $tmp  = "$file.tmp-" . getmypid();
+        $mask = umask( 077 );
+        $ok   = @file_put_contents( $tmp, $text ) === strlen( $text ) && fsync_file( $tmp );
+        umask( $mask );
+        if ( !$ok || !rename( $tmp, $file ) ) {
+            @unlink( $tmp );
+            $why = "could not write $file";
+            return null;
+        }
+    }
+    return $labels;
 }
 
 ## ------------------------------------------------------------- the host
@@ -642,8 +768,9 @@ if ( !$us3 ) {
 }
 $etc       = $us3[ 'dir' ] . '/lims/etc';
 $listen    = $us3[ 'dir' ] . '/lims/bin/listen-config.php';
-## Root's own record of each run: the lock, the history and the backups. Not in ~us3/lims/etc, which
-## us3 owns, so us3 can't plant links root would follow or change a backup.
+## Root's own record of each run: the lock, the history, the backups and the export's instance labels.
+## us3 is trusted (it owns this tool's checkout, which root runs); keeping these out of ~us3/lims/etc
+## keeps them out of us3's working files, so a mistake there can't change a backup or the history.
 $state_dir = '/var/lib/uslims_runtime_advisory';
 $history   = "$state_dir/history.log";
 $class_dir = "$www/common/class";
@@ -682,7 +809,7 @@ $on_now    = ra_switch_on( $gc_vars );
 $overrides = ra_overriding_files( ra_instance_config_files( $www ) );
 
 $state[ 'switch' ]    = [ 'file' => $gc_real, 'on' => $on_now, 'also_named_in' => $overrides,
-                          'last_change' => ra_last_history( $history ) ];
+                          'last_change' => ra_last_history( $history ), 'last_switch' => ra_last_history( $history, true ) ];
 $state[ 'artifact_setting' ] = isset( $gc_vars[ 'global_runtime_advisory_artifact' ] );
 
 $common_problem = ra_common_problem( $class_dir );
@@ -702,10 +829,13 @@ $code_of = function ( $identity ) {
 
 if ( $action === 'status' ) {
     rep( 'note', "the switch is " . ( $on_now ? 'on' : 'off' ) . " in $gc_real" );
-    rep( 'note', $state[ 'switch' ][ 'last_change' ] === null
+    rep( 'note', $state[ 'switch' ][ 'last_switch' ] === null
                  ? "no switch change is recorded in $history; a change made by hand or by an older"
                    . " uslims_upgrade.php --runtime-advisory is not recorded there"
-                 : "last change recorded: " . $state[ 'switch' ][ 'last_change' ] );
+                 : "the switch last changed: " . $state[ 'switch' ][ 'last_switch' ] );
+    if ( $state[ 'switch' ][ 'last_change' ] !== null && $state[ 'switch' ][ 'last_change' ] !== $state[ 'switch' ][ 'last_switch' ] ) {
+        rep( 'note', "last run recorded: " . $state[ 'switch' ][ 'last_change' ] );
+    }
     foreach ( $overrides as $file ) {
         rep( 'FAIL', "$file names an advisory setting, and dbinst loads it after global_config.php, so it can"
                      . " override the switch for its instances" );
@@ -799,7 +929,7 @@ if ( $action === 'status' ) {
                 return $models[ $family ] === null ? null : $models[ $family ]->knows_cluster_code( $code );
             } ) );
     }
-    finish( 'status' );
+    finish( has_status( 'FAIL' ) ? 'problems' : 'status' );
 }
 
 ## ------------------------------------------------------------- --export
@@ -818,7 +948,12 @@ if ( $action === 'export' ) {
     if ( $problem !== '' ) {
         refuse( $problem );
     }
-    $manifest = export_pilot( $root, $gdb, $export_dir, $since, $owner, export_about(), $why );
+    $lock   = open_state( $state_dir );
+    $labels = instance_labels( $root, $gdb, $state_dir, $why );
+    if ( $labels === null ) {
+        refuse( $why );
+    }
+    $manifest = export_pilot( $root, $gdb, $export_dir, $since, $owner, export_about(), $why, 'runtime_prediction', $labels );
     if ( $manifest === null ) {
         refuse( "$why; the files written so far are in $export_dir" );
     }
@@ -828,6 +963,7 @@ if ( $action === 'export' ) {
                  . ( $manifest[ 'outcomes' ][ 'requests_not_found' ] ? ", {$manifest['outcomes']['requests_not_found']} not found" : '' )
                  . ( $manifest[ 'outcomes' ][ 'databases_not_found' ] ? "; no database " . implode( ', ', $manifest[ 'outcomes' ][ 'databases_not_found' ] ) : '' ) );
     rep( 'note', "$export_dir/manifest.json has each file's sha256 and the installed models'; the files are 0600, keep them private" );
+    rep( 'note', "instances are named by labels; the key is $state_dir/instance-labels.tsv, which stays on this host" );
     finish( 'unchanged' );
 }
 
@@ -871,8 +1007,7 @@ if ( $action === 'remove' ) {
         if ( $root === null ) {
             refuse( "the table can't be exported and dropped: $why (--db-config names MariaDB root's login)" );
         }
-        $there = query_rows( $root, "SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = '"
-                                    . mysqli_real_escape_string( $root, $gdb ) . "' AND TABLE_NAME = 'runtime_prediction'" );
+        $there = bound_rows( $root, "SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'runtime_prediction'", [ $gdb ] );
         $count = $there ? query_rows( $root, "SELECT COUNT(*) FROM `$gdb`.runtime_prediction" ) : null; // NOSONAR names checked by ra_sql_name
         if ( $there === null || ( $there && $count === null ) ) {
             refuse( "$gdb.runtime_prediction can't be checked: " . mysqli_error( $root ) );
@@ -1046,18 +1181,7 @@ if ( !$apply ) {
     finish( 'pending' );
 }
 
-if ( !is_dir( $state_dir ) && !is_link( $state_dir ) ) {
-    @mkdir( $state_dir, 0755 );
-}
-clearstatcache();
-$sd = is_link( $state_dir ) || !is_dir( $state_dir ) ? null : stat( $state_dir );
-if ( $sd === null || $sd[ 'uid' ] !== 0 || ( $sd[ 'mode' ] & 0022 ) ) {
-    refuse( "$state_dir must be a directory of root's that no one else can write; nothing was changed" );
-}
-$lock = @fopen( "$state_dir/lock", 'c' );
-if ( $lock === false || !flock( $lock, LOCK_EX | LOCK_NB ) ) {
-    refuse( "another uslims_runtime_advisory.php run holds $state_dir/lock" );
-}
+$lock = open_state( $state_dir );
 if ( (string) @file_get_contents( $gc_real ) !== $gc_text ) {
     refuse( "$gc_real changed while this ran; nothing was changed. Rerun" );
 }
@@ -1072,7 +1196,9 @@ if ( !copy( $gc_real, "$backup/global_config.php" ) || !chmod( "$backup/global_c
 }
 
 ## What has been changed, newest last, so a failure can put it back.
-$undo = [];
+$undo       = [];
+$table_done = null;
+$switched   = false;
 function put_back( array $undo ) {
     global $gc_real;
     $left = [];
@@ -1098,18 +1224,21 @@ function put_back( array $undo ) {
 }
 
 function fail_and_put_back( $msg ) {
-    global $undo, $backup;
+    global $undo, $backup, $table_done, $db;
     $left = put_back( $undo );
     rep( 'FAIL', $msg );
     rep( $left ? 'FAIL' : 'note', $left ? "could NOT put back: " . implode( ', ', $left ) . "; restore from $backup by hand"
-                                         : "everything this run changed was put back" );
+                                         : "the switch and the models this run changed were put back" );
+    if ( $table_done !== null ) {
+        rep( 'note', "$db.runtime_prediction, which this run {$table_done}, stays; it records nothing while the switch is off" );
+    }
     file_put_contents( "$backup/run.log", json_encode( $GLOBALS[ 'reports' ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES ) . "\n" );
     finish( 'failed' );
 }
 
 ## Turn the switch to what the action wants, or fail and put back.
 function apply_switch() {
-    global $plan, $action, $gc_real, $gc_text, $on_now, $undo, $backup;
+    global $plan, $action, $gc_real, $gc_text, $on_now, $undo, $backup, $switched;
     if ( $plan[ 'switch' ] === null ) {
         return;
     }
@@ -1121,6 +1250,7 @@ function apply_switch() {
     if ( !$ok ) {
         fail_and_put_back( $why );
     }
+    $switched = true;
     rep( 'done', "the runtime advisory is " . ( $want_on ? 'on' : 'off' ) . " in $gc_real (read back in a new process;"
                  . " original in $backup/global_config.php)" );
 }
@@ -1145,7 +1275,8 @@ if ( $plan[ 'table' ] !== null ) {
     if ( $missing ) {
         refuse( "$db.runtime_prediction still lacks " . implode( ', ', $missing ) . "; nothing else was changed" );
     }
-    rep( 'done', $plan[ 'table' ] === 'create' ? "$db.runtime_prediction created" : "$db.runtime_prediction completed" );
+    $table_done = $plan[ 'table' ] === 'create' ? 'created' : 'completed';
+    rep( 'done', "$db.runtime_prediction $table_done" );
 }
 
 $pins = ra_pins();
@@ -1203,7 +1334,7 @@ foreach ( ra_families() as $family ) {
     $shas[ $family ] = is_file( $path ) ? hash_file( 'sha256', $path ) : null;
 }
 $want_on = $action === 'enable';
-$line = ra_history_line( time(), str_replace( ' ', '_', $who ), $action, $want_on ? 'on' : 'off', $shas );
+$line = ra_history_line( time(), str_replace( ' ', '_', $who ), $action, $want_on ? 'on' : 'off', $shas, $switched );
 $new_log = !file_exists( $history );
 if ( file_put_contents( $history, "$line\n", FILE_APPEND | LOCK_EX ) === false ) {
     rep( 'note', "the change is made, but could not be added to $history" );
@@ -1219,7 +1350,8 @@ if ( $plan[ 'drop' ] ) {
     $aside = 'runtime_prediction_removed_' . gmdate( 'Ymd_His' );
     $edir  = "$backup/export";
     $why   = '';
-    if ( !mysqli_query( $root, "RENAME TABLE `$gdb`.runtime_prediction TO `$gdb`.`$aside`" ) ) { // NOSONAR names checked by ra_sql_name
+    $aside_made = mysqli_query( $root, "RENAME TABLE `$gdb`.runtime_prediction TO `$gdb`.`$aside`" ); // NOSONAR names checked by ra_sql_name
+    if ( !$aside_made ) {
         $why = "could not rename $gdb.runtime_prediction aside: " . mysqli_error( $root );
     } elseif ( !@mkdir( $edir, 0700 ) ) {
         $why = "could not make $edir";
@@ -1231,12 +1363,14 @@ if ( $plan[ 'drop' ] ) {
         } elseif ( $count === null || (int) $count[ 0 ][ 0 ] !== $manifest[ 'records' ][ 'rows' ] ) {
             $why = "the export holds {$manifest['records']['rows']} records but the table "
                  . ( $count === null ? "can't be counted" : "holds {$count[0][0]}" );
+        } elseif ( hash_file( 'sha256', "$edir/records.tsv" ) !== $manifest[ 'records' ][ 'sha256' ] ) {
+            $why = "$edir/records.tsv changed after it was written";
         } elseif ( !mysqli_query( $root, "DROP TABLE `$gdb`.`$aside`" ) ) { // NOSONAR names checked by ra_sql_name
             $why = "could not drop it: " . mysqli_error( $root );
         }
     }
     if ( $why !== '' ) {
-        $back = bound_rows( $root, "SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?", [ $gdb, $aside ] )
+        $back = !$aside_made || bound_rows( $root, "SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?", [ $gdb, $aside ] )
                 && mysqli_query( $root, "RENAME TABLE `$gdb`.`$aside` TO `$gdb`.runtime_prediction" ); // NOSONAR names checked by ra_sql_name
         rep( 'FAIL', "$why; the table was not dropped" . ( $back ? '' : " and is $gdb.$aside" )
                      . ". The switch is off and the models are removed" );

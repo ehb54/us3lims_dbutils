@@ -166,7 +166,7 @@ done
 [ "$(stat -c '%U:%G %a' $GC)" = "apache:apache 640" ] && ok "global_config.php keeps its owner and mode" || bad "global_config.php is $(stat -c '%U:%G %a' $GC)"
 grep -q "^\$global_runtime_advisory_enabled = true;   // the pilot's switch" $GC && ok "the switch is changed where it stands" || { bad "the switch line:"; grep -n runtime_advisory $GC; }
 grep -q "^\$after = 'kept';" $GC && ok "the rest of global_config.php is kept" || bad "global_config.php lost a line"
-grep -q "action=enable switch=on" /var/lib/uslims_runtime_advisory/history.log && ok "the change is logged" || bad "no log line"
+grep -q "action=enable switch=on switched=yes" /var/lib/uslims_runtime_advisory/history.log && ok "the change is logged" || bad "no log line"
 [ "$(stat -c %a /var/lib/uslims_runtime_advisory/history.log)" = 600 ] && ok "the log is readable by root only" || bad "history.log is $(stat -c %a /var/lib/uslims_runtime_advisory/history.log)"
 ls -d /var/lib/uslims_runtime_advisory/backup-*/global_config.php > /dev/null 2>&1 && ok "global_config.php is backed up" || bad "no backup"
 ra --enable $STAGE --apply; exits $? 0 "a second --enable --apply"
@@ -185,10 +185,14 @@ sql "INSERT INTO gfac.runtime_prediction (record_schema, artifact_sha256, adapte
 ra --status; exits $? 0 "--status after setup"
 has $OUT "has every column the record writer uses" "--status checks the table's columns"
 has $OUT "records in the last 24 h (UTC): ok 1; 2 in all" "--status counts records in the window"
-has $OUT "last change recorded:" "--status shows the last logged change"
+has $OUT "the switch last changed: " "--status says when the switch last changed"
 ra --status --json; exits $? 0 "--status --json"
 php -r '$j = json_decode( file_get_contents( "/var/tmp/ra.out" ), true ); exit( $j["state"]["switch"]["on"] === true && $j["state"]["models"]["GA"]["frozen"] === true ? 0 : 1 );' \
     && ok "--json reports the switch and models" || bad "--json: $(head -c 300 $OUT)"
+mv ~us3/lims/etc/runtime_advisory_GA.json /root/ga-model.json
+ra --status; exits $? 4 "--status with a model missing while the switch is on"
+has $OUT "[FAIL] $(echo ~us3)/lims/etc/runtime_advisory_GA.json is not installed" "the missing model is a FAIL"
+mv /root/ga-model.json ~us3/lims/etc/runtime_advisory_GA.json
 
 # A model that differs while the advisory is on is never replaced.
 echo '{}' > ~us3/lims/etc/runtime_advisory_GA.json
@@ -247,13 +251,31 @@ SUDO_UID=$(id -u usadmin) ra --export $EXP; exits $? 0 "--export"
 grep -q "	tab here	" $EXP/records.tsv && ok "a tab in a value does not split it" || bad "the tab in reason was kept"
 head -1 $EXP/outcomes.tsv | grep -q "^us3_db	request_id	cpu_time	CPUCount	result_completed	queue_status	result_count" \
     && ok "outcomes.tsv has the readout's columns" || { bad "outcomes.tsv header:"; head -1 $EXP/outcomes.tsv; }
-grep -q "^uslims3_demo	1	120.5	16	1	completed	2	GA	" $EXP/outcomes.tsv \
+grep -q "^instance-1	1	120.5	16	1	completed	2	GA	" $EXP/outcomes.tsv \
     && ok "the latest result is the outcome" || { bad "outcomes.tsv:"; cat $EXP/outcomes.tsv; }
 php -r '$m = json_decode( file_get_contents( "'$EXP'/manifest.json" ), true );
         exit( $m["records"]["rows"] === 3 && $m["outcomes"]["rows"] === 1 && $m["outcomes"]["requests_not_found"] === 1
-              && $m["outcomes"]["databases_not_found"] === [ "uslims3_gone" ]
+              && $m["outcomes"]["databases_not_found"] === [ "instance-2" ]
               && $m["records"]["sha256"] === hash_file( "sha256", "'$EXP'/records.tsv" ) ? 0 : 1 );' \
     && ok "the manifest counts what was and wasn't found" || { bad "manifest:"; cat $EXP/manifest.json; }
+! grep -q uslims3_ $EXP/records.tsv $EXP/outcomes.tsv $EXP/manifest.json && ok "the export names no instance database" \
+    || { bad "an instance name is in the export:"; grep -l uslims3_ $EXP/*; }
+KEY=/var/lib/uslims_runtime_advisory/instance-labels.tsv
+[ "$(stat -c %a $KEY)" = 600 ] && [ "$(cat $KEY)" = "$(printf 'instance-1\tuslims3_demo\ninstance-2\tuslims3_gone')" ] \
+    && ok "the label key stays on the host, root-only" || { bad "label key ($(stat -c %a $KEY)):"; cat $KEY; }
+sql "INSERT INTO gfac.runtime_prediction (record_schema, artifact_sha256, adapter_version, us3_db, request_id, decided_at, family, destination, status)
+         VALUES (1, '$GA_SHA', 'test', 'uslims3_alpha', 7, UTC_TIMESTAMP(), 'GA', 'ls6', 'unsupported')"
+ra --export /root/again; exits $? 0 "a second --export"
+grep -q "^instance-3	uslims3_alpha$" $KEY && grep -q "^instance-1	uslims3_demo$" $KEY && grep -q "	instance-3	" /root/again/records.tsv \
+    && ok "labels are kept, and a new instance gets the next" || { bad "label key:"; cat $KEY; }
+sql "DELETE FROM gfac.runtime_prediction WHERE us3_db = 'uslims3_alpha'"
+cp -p $KEY /root/key.tsv
+: > $KEY
+ra --export /root/emptykey; exits $? 1 "--export with an empty label key"
+has $OUT "labels must not change" "an empty label key is refused, not restarted"
+printf 'instance-1\tuslims3_demo\ninstance-1\tuslims3_gone\n' > $KEY
+ra --export /root/dupkey; exits $? 1 "--export with a label given twice"
+cp -p /root/key.tsv $KEY
 SUDO_UID=$(id -u usadmin) ra --export $EXP; exits $? 1 "--export into a full directory"
 has $OUT "is not empty" "an export never overwrites one"
 ra --export $WWW/pilot-export; exits $? 1 "--export into the web root"
@@ -267,6 +289,12 @@ ra --export /root/badname; exits $? 1 "--export with a gfac database name that i
 has $OUT "which is not a plain database name" "a gfac database name that is not plain is refused"
 sed -i "s/^\$gDB .*/\$gDB     = 'gfac';/" ~us3/lims/bin/listen-config.php
 ra --export /root/x --apply; exits $? 3 "--export --apply"
+ra --status --db-config --apply; exits $? 3 "--db-config followed by an option"
+ra --export /root/x --since 2026-13-45; exits $? 3 "--since with a date that does not exist"
+mv ~us3/lims/bin/listen-config.php /root/listen-config.php
+ra --export /root/nolisten; exits $? 1 "--export without listen-config.php"
+has $OUT "listen-config.php does not exist" "the gfac database is not guessed"
+mv /root/listen-config.php ~us3/lims/bin/listen-config.php
 
 # --remove: off first, then the models go; the table stays unless --drop-table, which exports first.
 ra --enable $STAGE --apply > /dev/null
@@ -282,10 +310,23 @@ echo '<?php $global_runtime_advisory_enabled = false;' > $WWW/uslims3/uslims3_de
 ra --remove --drop-table --apply; exits $? 1 "--remove --drop-table with an instance override"
 [ -n "$(table)" ] && ok "the table is kept while an instance can still record" || bad "the table was dropped"
 echo '<?php $cluster_list = [];' > $WWW/uslims3/uslims3_demo/cluster_config.php
+sql "INSERT INTO gfac.runtime_prediction (record_schema, artifact_sha256, adapter_version, us3_db, request_id, decided_at, family, destination, status, features)
+         SELECT 1, '$GA_SHA', 'test', 'uslims3_bulk', seq, UTC_TIMESTAMP(), 'GA', 'ls6', 'unsupported', REPEAT('x', 5000) FROM gfac.seq_1_to_2000"
+( trap '' XFSZ; ulimit -f 1024; ra --export /root/short ); exits $? 1 "--export when records.tsv can't be written in full"
+has $OUT "records.tsv was not written in full" "a short export fails"
+( trap '' XFSZ; ulimit -f 1024; ra --remove --drop-table --apply ); exits $? 1 "--remove --drop-table when the export can't be written in full"
+[ -n "$(table)" ] && [ "$(sql 'SELECT COUNT(*) FROM gfac.runtime_prediction')" -gt 2000 ] \
+    && ok "the table is kept after a short export" || bad "the table was dropped after a short export"
+has $OUT "records.tsv was not written in full" "the drop names the short export"
+sql "DELETE FROM gfac.runtime_prediction WHERE us3_db = 'uslims3_bulk'"
+ra --enable $STAGE --apply > /dev/null
 ra --remove --drop-table --apply; exits $? 2 "--remove --drop-table --apply"
 [ -z "$(table)" ] && ok "--drop-table drops the table" || bad "the table is still there"
 DUMP=$(ls -d /var/lib/uslims_runtime_advisory/backup-*/export | tail -1)
 [ "$(wc -l < $DUMP/records.tsv)" = 4 ] && ok "every record was exported before the drop" || bad "the export before the drop has $(wc -l < $DUMP/records.tsv) lines"
+grep -q "	uslims3_demo	" $DUMP/records.tsv && ok "the export kept on the host names the instances" || bad "the backup export has no instance names"
+php -r 'exit( json_decode( file_get_contents( "'$DUMP'/manifest.json" ), true )["switch_on"] === false ? 0 : 1 );' \
+    && ok "the drop's manifest has the switch off" || bad "the drop's manifest: $(grep switch_on $DUMP/manifest.json)"
 tail -1 /var/lib/uslims_runtime_advisory/history.log | grep -q "action=drop-table switch=off .* table=dropped" && ok "the drop is logged" || bad "log: $(tail -1 /var/lib/uslims_runtime_advisory/history.log)"
 ra --status; exits $? 0 "--status after removal"
 has $OUT "gfac.runtime_prediction does not exist" "--status reports the table gone"

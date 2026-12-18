@@ -372,18 +372,23 @@ function ra_coverage( array $cluster_details, callable $code, callable $knows ) 
     return $rows;
 }
 
-## One history line: UTC time, who, what. Pure.
-function ra_history_line( $time, $user, $action, $switch, array $models ) {
-    $parts = [ gmdate( 'Y-m-d\TH:i:s\Z', $time ), "user=$user", "action=$action", "switch=$switch" ];
+## One history line: UTC time, who, what, the switch after the run and whether the run changed it. Pure.
+function ra_history_line( $time, $user, $action, $switch, array $models, $switched = false ) {
+    $parts = [ gmdate( 'Y-m-d\TH:i:s\Z', $time ), "user=$user", "action=$action", "switch=$switch",
+               'switched=' . ( $switched ? 'yes' : 'no' ) ];
     foreach ( $models as $family => $sha ) {
         $parts[] = "$family=" . ( $sha === null ? '-' : substr( $sha, 0, 12 ) );
     }
     return implode( ' ', $parts );
 }
 
-## The last line of history file $file, or null when there is none.
-function ra_last_history( $file ) {
+## The last line of history file $file, or with $switched the last that changed the switch; null when
+## there is none.
+function ra_last_history( $file, $switched = false ) {
     $lines = is_file( $file ) ? file( $file, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES ) : false;
+    if ( $lines && $switched ) {
+        $lines = array_values( preg_grep( '/ switched=yes /', $lines ) );
+    }
     return $lines ? (string) end( $lines ) : null;
 }
 
@@ -392,6 +397,44 @@ function ra_tsv_line( array $values ) {
     return implode( "\t", array_map( function ( $v ) {
         return $v === null ? 'NULL' : str_replace( [ "\t", "\r", "\n" ], ' ', (string) $v );
     }, $values ) ) . "\n";
+}
+
+## The export's instance labels: $labels (name => label, as the key on the host holds them) with each
+## name of $names it lacks given the next number after the highest, in name order. Pure.
+function ra_assign_labels( array $labels, array $names ) {
+    $new = array_values( array_diff( array_unique( $names ), array_keys( $labels ) ) );
+    sort( $new );
+    $n = 0;
+    foreach ( $labels as $label ) {
+        $n = max( $n, (int) substr( $label, strlen( 'instance-' ) ) );
+    }
+    foreach ( $new as $name ) {
+        $labels[ $name ] = 'instance-' . ( ++$n );
+    }
+    return $labels;
+}
+
+## The label key's text, one "label<TAB>name" line each, and back. Pure.
+function ra_labels_text( array $labels ) {
+    $text = '';
+    foreach ( $labels as $name => $label ) {
+        $text .= "$label\t$name\n";
+    }
+    return $text;
+}
+
+## Null when $text is not a key this tool wrote: empty, a malformed line, or a label or name twice.
+function ra_labels_parse( $text ) {
+    $labels = [];
+    foreach ( preg_split( '/\n/', (string) $text, -1, PREG_SPLIT_NO_EMPTY ) as $line ) {
+        $f = explode( "\t", $line );
+        if ( count( $f ) !== 2 || !preg_match( '/^instance-[1-9]\d*$/', $f[ 0 ] )
+             || isset( $labels[ $f[ 1 ] ] ) || in_array( $f[ 0 ], $labels, true ) ) {
+            return null;
+        }
+        $labels[ $f[ 1 ] ] = $f[ 0 ];
+    }
+    return $labels ?: null;
 }
 
 ## Whether $name is a plain database or table name, safe to quote into SQL. Pure.
