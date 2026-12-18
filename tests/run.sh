@@ -8,7 +8,8 @@
 # uslims_db_binary_backup.php's progress (progress.php), dbupgrade stage2's --skip-db end to end, dbupgrade's
 # stage1 and stage2 progress (progress_db.php), uslims_upgrade.php's step 1 claims and processes and step 4
 # host keys, uslims_charset.php --server-default, uslims_git_info.php --checkout-in-place, and the backups of
-# credential files in the web root (uslims_webroot_backups.php, uslims_upgrade.php steps 7 and 10), in
+# credential files in the web root (uslims_webroot_backups.php, uslims_upgrade.php steps 7 and 10), and
+# uslims_runtime_advisory.php, in
 # throwaway containers:
 #   el8:  OL8,  MariaDB 10.3,  PHP 7.4
 #   el10: OL10, MariaDB 10.11, PHP 8.3
@@ -53,6 +54,15 @@ if [ -f "$US3_SQL_DIR/us3.sql" ]; then
 else
     echo "note: no us3_sql at $US3_SQL_DIR; tests/charset_test.php, tests/stage2_skip_db_test.sh and tests/dbupgrade_progress_test.sh are skipped"
 fi
+# The runtime advisory test (tests/runtime_advisory_test.sh) needs a common checkout with class/prediction
+# (COMMON_DIR, default the stack's common beside this checkout).
+COMMON_DIR=${COMMON_DIR:-$PWD/../common}
+COMMON_MOUNTS=()
+if [ -f "$COMMON_DIR/class/prediction/runtime_model.php" ]; then
+    COMMON_MOUNTS=(-v "$(cd "$COMMON_DIR" && pwd)":/common:ro)
+else
+    echo "note: no common with class/prediction at $COMMON_DIR; tests/runtime_advisory_test.sh is skipped"
+fi
 for p in "$@"; do
     [ -f tests/containers/$p/Containerfile ] || { echo "unknown platform '$p' (el8, el10)"; exit 2; }
     img=us3lims-dbutils-tests:$p
@@ -81,6 +91,7 @@ for p in "$@"; do
     $ENGINE run --rm --security-opt label=disable --user root -v "$PWD":/repo:ro $img bash /repo/tests/charset_server_default_test.sh || rc=1
     $ENGINE run --rm --security-opt label=disable --user root -v "$PWD":/repo:ro $img bash /repo/tests/git_info_checkout_in_place_test.sh || rc=1
     $ENGINE run --rm --security-opt label=disable --user root -v "$PWD":/repo:ro $img bash /repo/tests/webroot_backups_test.sh || rc=1
+    $ENGINE run --rm --security-opt label=disable --user root -v "$PWD":/repo:ro "${COMMON_MOUNTS[@]}" $img bash /repo/tests/runtime_advisory_test.sh || rc=1
 done
 [ $rc = 0 ] && echo "all passed" || echo "FAILURES"
 exit $rc
