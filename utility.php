@@ -1601,18 +1601,17 @@ function people_audit_utc_migration_done( $db_handle, $db ) {
         return true; # nothing to convert, ever, until the table exists
     }
 
-    ## Read-only: --check and a busy host ask this too. Without the flag column no row has been
-    ## flagged yet, so every dated row still needs converting.
+    ## Read-only: --check and a busy host ask this too. Without the flag column the migration is not
+    ## done, even with no rows: the column itself still has to be added (ultrascan-tickets#1485).
     $col = schema_query( $db_handle, "SELECT COUNT(*) AS n FROM information_schema.COLUMNS"
                         . " WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'people_audit' AND COLUMN_NAME = 'created_at_utc'", $db );
     $col_row = $col ? mysqli_fetch_assoc( $col ) : null;
-    if ( !$col_row ) {
-        return false; # can't even see the real signal; don't claim done
+    if ( !$col_row || (int) $col_row[ 'n' ] === 0 ) {
+        return false; # no flag column, or can't even see whether there is one; don't claim done
     }
-    $flag_clause = (int) $col_row[ 'n' ] > 0 ? " AND created_at_utc = 0" : "";
 
     $res = mysqli_query( $db_handle, "SELECT COUNT(*) AS n FROM $db.people_audit" // NOSONAR $db is validated above by sql_identifier_or_die(), not an untrusted value
-                        . " WHERE created_at != '0000-00-00 00:00:00'" . $flag_clause );
+                        . " WHERE created_at != '0000-00-00 00:00:00' AND created_at_utc = 0" );
     $row = $res ? mysqli_fetch_assoc( $res ) : null;
     return $row ? (int) $row[ 'n' ] === 0 : false;
 }
@@ -2035,6 +2034,29 @@ function migrate_people_audit_created_at_to_utc( $db_handle, $db, $writer_tz = n
         return true;
     }
 
+    # Created (or confirmed) here, before the conversion below, not after:
+    # mark_people_audit_utc_migration_done() creates this same table again
+    # at the end, but its own result was never checked there either, and an
+    # instance user lacking CREATE converted every row and then silently
+    # never recorded it -- indistinguishable from a run that never happened
+    # at all, so the next run shifted the now-already-UTC rows again.
+    # Checked up front instead: if the marker table cannot be created, the
+    # conversion is skipped entirely rather than left unrecorded. Low risk
+    # in practice (newinst/stage2 grant this account ALL), but a real gap.
+    # ensure_people_audit_utc_flag_column() is equally load-bearing here now
+    # (the UPDATEs below set it), so a failure there skips the same way.
+    # Before the nothing-pending return, so a table with no rows gets the
+    # column too (ultrascan-tickets#1485).
+    if ( !people_audit_utc_migration_done( $db_handle, $db )
+         && ( !create_people_audit_utc_migration_marker_table( $db_handle, $db )
+              || !ensure_people_audit_utc_flag_column( $db_handle, $db ) ) ) {
+        echo "WARNING: $db.people_audit: could not create or confirm the UTC migration"
+           . " marker table or the created_at_utc flag column (" . mysqli_error( $db_handle ) . ");"
+           . " nothing was converted, since this account could not then mark rows as done --"
+           . " grant it CREATE, ALTER and INSERT on $db.* and rerun.\n";
+        return false;
+    }
+
     # Content-driven, not timing-driven:
     # people_audit_utc_migration_done() now answers from the data itself
     # (created_at_utc per row), not from a side marker a restore can leave
@@ -2095,26 +2117,6 @@ function migrate_people_audit_created_at_to_utc( $db_handle, $db, $writer_tz = n
 
     $from_tz_esc = mysqli_real_escape_string( $db_handle, $from_tz );
     echo "Migrating $db.people_audit.created_at from '$from_tz' to UTC (rows not yet flagged created_at_utc)\n";
-
-    # Created (or confirmed) here, before the conversion below, not after:
-    # mark_people_audit_utc_migration_done() creates this same table again
-    # at the end, but its own result was never checked there either, and an
-    # instance user lacking CREATE converted every row and then silently
-    # never recorded it -- indistinguishable from a run that never happened
-    # at all, so the next run shifted the now-already-UTC rows again.
-    # Checked up front instead: if the marker table cannot be created, the
-    # conversion is skipped entirely rather than left unrecorded. Low risk
-    # in practice (newinst/stage2 grant this account ALL), but a real gap.
-    # ensure_people_audit_utc_flag_column() is equally load-bearing here now
-    # (the UPDATEs below set it), so a failure there skips the same way.
-    if ( !create_people_audit_utc_migration_marker_table( $db_handle, $db )
-         || !ensure_people_audit_utc_flag_column( $db_handle, $db ) ) {
-        echo "WARNING: $db.people_audit: could not create or confirm the UTC migration"
-           . " marker table or flag column (" . mysqli_error( $db_handle ) . "); skipping the"
-           . " conversion rather than convert rows this account cannot then mark as done --"
-           . " grant CREATE and rerun.\n";
-        return false;
-    }
 
     # One transaction for the conversion and its marker row, with no DDL inside it (DDL commits
     # implicitly); the marker table and flag column were created above.
