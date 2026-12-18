@@ -3,7 +3,7 @@
 # /us3_sql_base (a latin1 schema from before it). dbupgrade's stage1 and stage2 show the progress of their
 # long phases (progress_db.php). First tests/progress_db_test.php checks its parts against a throwaway server;
 # then both stages run on three latin1 instances, to a log and on a terminal. With the base's dbutils
-# (BASE_REF, from /repo's git; by default the revision before the one that added progress_db.php) they also
+# (BASE_REF, from /repo's git; by default the last access upgrade before progress was merged) they also
 # run on the same instances, and everything they write -- the output apart from the progress lines, the
 # package's files, the imported databases and the import's record counts -- must be the same.
 set -u
@@ -135,10 +135,12 @@ package() { # $1 dbutils copy, $2 output directory
 # the imported instances, routines and triggers included; the time stage2 records its people_audit
 # migration at is the run's own, so that table's rows are listed with it masked
 databases() { # $1 output file
-    local db m=_dbutils_people_audit_utc_migrated
+    local db m=_dbutils_people_audit_utc_migrated rv=_dbutils_row_versions
     for db in uslims3_alpha uslims3_beta uslims3_gamma; do
-        mysqldump --no-defaults -uroot -p"$PW" --skip-dump-date --routines --triggers --events --ignore-table=$db.$m $db
-        mysqldump --no-defaults -uroot -p"$PW" --skip-dump-date --no-data $db $m
+        mysqldump --no-defaults -uroot -p"$PW" --skip-dump-date --routines --triggers --events --ignore-table=$db.$m --ignore-table=$db.$rv $db
+        mysqldump --no-defaults -uroot -p"$PW" --skip-dump-date --no-data $db $m $rv
+        # Compare the completed steps, omitting only their per-run timestamps.
+        sql "SELECT step, doneAt IS NOT NULL FROM $db.$rv ORDER BY step"
         sql "SELECT * FROM $db.$m" | sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\t/(the run'"'"'s time)\t/'
     done | grep -v '^-- Dump completed' > "$1"
 }
@@ -180,20 +182,29 @@ has "$work/s2.log" "^repaired uslims3_gamma\.people\.fname: 1 rows$" "log: the U
 awk '/^starting: exporting uslims3_alpha to /{a=NR} /^  export 1\/3 uslims3_alpha 100\.0%/{b=NR} /^complete: exporting uslims3_alpha to /{c=NR}
      END { exit !( a && b > a && c > b ) }' "$work/s1.log" \
     && ok "log: an export's last line comes between its starting and complete lines" || bad "log: the export's line is out of place"
-diffs=$(grep -A2 '^diff export-testhost-uslims3_.*-record-counts.txt import-' "$work/s2.log" | grep -c '^[<>]')
-[ "$diffs" = 0 ] && ok "log: the record counts match" || bad "log: the record counts differ ($diffs lines)"
+# Compare every source count. The release adds empty tables and three
+# populated objects to the legacy schema (policy, issuer and version sequence).
+for name in alpha beta gamma; do
+    counts=testhost-uslims3_$name-record-counts.txt
+    awk '
+        NR == FNR { old[$1] = $2; next }
+        $1 in old { if (old[$1] != $2) bad=1; delete old[$1]; next }
+        $1 == "access_policy_baseline" && $2 == 12 { baseline++; next }
+        $1 == "authSessionIssuer" && $2 == 1 { issuer++; next }
+        $1 == "us3_row_version_seq" && $2 == 1 { seq++; next }
+        $2 != 0 { bad=1 }
+        END { exit (bad || length(old) || baseline != 1 || issuer != 1 || seq != 1) }
+    ' "$B"/dbupgrade/import-testhost-*/"export-$counts" "$B"/dbupgrade/import-testhost-*/"import-$counts" \
+        && ok "log: $name preserves the exported counts and has the release seeds" \
+        || bad "log: $name record counts differ"
+done
 package "$B" "$work/branch-package"
 databases "$work/branch-databases.sql"
 mkdir -p "$work/branch-counts" && cp "$B"/dbupgrade/import-testhost-*/import-testhost-*-record-counts.txt "$work/branch-counts/"
 
-# 2. The base's dbutils on the same instances: everything the stages write is the same. The base is fixed:
-# by default the revision before the one that added progress_db.php, so that it has no progress lines
-# whatever comes after it (84-2 in the review of ultrascan-tickets#1445). Without it in /repo's git (a
-# shallow clone) the comparison can't be made, and the test fails.
-if [ -z "${BASE_REF:-}" ]; then
-    added=$(git -c safe.directory='*' -C /repo log --format=%h --diff-filter=A -- progress_db.php 2>/dev/null | tail -1)
-    BASE_REF=${added:+$added^}
-fi
+# 2. Compare both runs with identical migration semantics. The parent of
+# progress_db.php predates row versions, shared tables and token accounts.
+BASE_REF=${BASE_REF:-502cfdf95177d8b26f55edbbf2d9a9966e41b941}
 if [ -n "$BASE_REF" ] && git -c safe.directory='*' -C /repo rev-parse -q --verify "$BASE_REF^{commit}" > /dev/null 2>&1; then
     mkdir -p "$work/base-src"
     git -c safe.directory='*' -C /repo archive "$BASE_REF" | tar -x -C "$work/base-src"
@@ -232,7 +243,7 @@ if [ -n "$BASE_REF" ] && git -c safe.directory='*' -C /repo rev-parse -q --verif
     diff -r "$work/base-counts" "$work/branch-counts" > /dev/null && ok "the import's record counts are the base's" \
         || bad "the import's record counts differ from the base's"
 else
-    bad "setup: no base to compare with: ${BASE_REF:-the revision before the one that added progress_db.php} is not in /repo's git (a shallow clone?); set BASE_REF to a revision of dbutils without the progress"
+    bad "setup: no base to compare with: ${BASE_REF:-the access upgrade before progress was merged} is not in /repo's git (a shallow clone?); set BASE_REF to a revision of dbutils without the progress"
 fi
 
 # 3. This branch on a terminal (script gives it a pty): each long phase is one line, redrawn in place.

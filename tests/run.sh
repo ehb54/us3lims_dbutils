@@ -1,6 +1,6 @@
 #!/bin/bash
 # Regression tests for the GRANTS export (grants_export.php), the instance grants
-# (instance_grants.php), uslims_upgrade.php's --apply log, uslims_permissions.php --gfac-grants and --time-zone-grants,
+# (instance_grants.php), row versions, uslims_upgrade.php's --apply log, uslims_permissions.php --gfac-grants and --time-zone-grants,
 # uslims_git_info.php's checkout ownership, uslims_clusters.php (reports and edits),
 # uslims_upgrade.php's dispatch heartbeat cron line and its --cron-off and --cron-on,
 # uslims_jobs.php's run directory, the instance inventory (utility.php's lims_instance_inventory() and the
@@ -21,6 +21,7 @@ cd "$(dirname "$0")/.."
 ENGINE=${ENGINE:-$(command -v docker >/dev/null 2>&1 && echo docker || echo podman)}
 [ $# -gt 0 ] || set -- el8 el10
 rc=0
+# The row-version test uses the same two revisions.
 # The character set test (tests/charset_test.php) and the dbupgrade progress test need us3_sql with the standard
 # (US3_SQL_DIR, default the stack's checkout) and a latin1 one (US3_SQL_BASE_REF in that checkout). The default
 # base is us3_sql's last latin1 commit: main just before ehb54/us3_sql#62 made it utf8mb4 (dfa9746, us3_sql
@@ -30,7 +31,7 @@ rc=0
 US3_SQL_DIR=${US3_SQL_DIR:-$PWD/../../../../../docker/mariadb/sql}
 US3_SQL_LATIN1_REF=dfa97464722758fa279a17d5a0badf1daf3c4b1a
 SQL_MOUNTS=()
-if [ -f "$US3_SQL_DIR/us3.sql" ]; then
+if [ -f "$US3_SQL_DIR/us3_row_version_tables.tsv" ]; then
     base=$(mktemp -d)
     prev=$(mktemp -d)
     trap 'rm -rf "$base" "$prev"' EXIT
@@ -52,7 +53,7 @@ if [ -f "$US3_SQL_DIR/us3.sql" ]; then
     chmod -R a+rX "$base" "$prev"
     SQL_MOUNTS=(-v "$(cd "$US3_SQL_DIR" && pwd)":/us3_sql:ro -v "$base":/us3_sql_base:ro -v "$prev":/us3_sql_prev:ro)
 else
-    echo "note: no us3_sql at $US3_SQL_DIR; tests/charset_test.php, tests/stage2_skip_db_test.sh and tests/dbupgrade_progress_test.sh are skipped"
+    echo "note: no row-version us3_sql at $US3_SQL_DIR; tests/row_versions_test.php, tests/charset_test.php, tests/stage2_skip_db_test.sh and tests/dbupgrade_progress_test.sh are skipped"
 fi
 # The runtime advisory test (tests/runtime_advisory_test.sh) needs a common checkout with class/prediction
 # (COMMON_DIR, default the stack's common beside this checkout).

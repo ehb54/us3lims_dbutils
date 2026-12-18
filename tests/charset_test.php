@@ -9,6 +9,7 @@
 
 $repo = dirname( __DIR__ );
 require_once "$repo/charset.php";
+require_once "$repo/row_versions.php";
 mysqli_report( MYSQLI_REPORT_OFF );
 
 $sock     = getenv( 'SRC_SOCK' );
@@ -182,16 +183,20 @@ check( strpos( $missing, "older release's dbutils" ) !== false && strpos( $missi
        && strpos( $missing, 'separate checkout of this release' ) !== false,
        "import: the refusal says to export with this release's dbutils, from a separate checkout on an older host", $missing );
 
-## The stages' order: us3.sql, the data, then (after the repair) us3_procedures.sql.
-function import_instance( $db, $dump ) {
+## The stages' order: us3.sql, the data, then (after the repair) us3_procedures.sql; $procedures_first is the old order.
+function import_instance( $db, $dump, $procedures_first = false ) {
     global $root, $sql_dir, $sock;
     must( $root, "DROP DATABASE IF EXISTS $db" );
     must( $root, "CREATE DATABASE $db CHARACTER SET utf8mb4 COLLATE " . charset_target_collation() );
     load( $sql_dir, $db, 'us3.sql' );
+    if ( $procedures_first ) {
+        load( $sql_dir, $db, 'us3_procedures.sql' );
+    }
     foreach ( [ 'abstractCenterpiece', 'abstractRotor', 'bufferComponent', 'editedData', 'lab', 'rotor', 'rotorCalibration' ] as $t ) {
         must( $root, "DELETE FROM $db.$t" );
     }
     prepare_imported_instance_schema( $root, $db );
+    row_version_import_relax( $root, $db );
     sh( "mysql --no-defaults -S $sock -u root --default-character-set=utf8mb4 $db < $dump" );
 }
 import_instance( 'cs_dst', $dump );
@@ -213,8 +218,18 @@ check( value( $root, "SELECT autoflowName FROM cs_dst.autoflowGMPReportEsignHist
        && value( $root, "SELECT autoflowName FROM cs_dst.autoflowGMPReportEsign" ) === 'run-Jürgen',
        "import: signed e-signature records repaired" );
 load( $sql_dir, 'cs_dst', 'us3_procedures.sql' );
+$error = row_version_import_complete( $root, 'cs_dst', $sql_dir, "mysql --no-defaults -S $sock -u root cs_dst", $root );
+check( $error === '', "import: row_version_import_complete after the repair", $error );
 check( value( $root, "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = 'cs_dst' AND CHARACTER_SET_NAME = 'latin1'" ) == 0,
        "import: no latin1 column left" );
+
+## With the routines loaded first, the evidence triggers refuse the repair of a signed record
+import_instance( 'cs_old_order', $dump, true );
+ob_start();
+$problems = charset_import_finish( $root, 'cs_old_order', $record );
+ob_end_clean();
+check( count( $problems ) > 0 && strpos( implode( "\n", $problems ), 'evidence' ) !== false,
+       "import: the old order (routines before the repair) is refused by the evidence triggers", implode( "\n", $problems ) );
 
 ## A row changed in the load is reported per table, alongside the counts
 import_instance( 'cs_bad', $dump );
@@ -233,12 +248,15 @@ $src = function ( $f ) use ( $repo ) { return file_get_contents( "$repo/$f" ); }
 $before = function ( $text, $a, $b ) { $i = strpos( $text, $a ); $j = strpos( $text, $b ); return $i !== false && $j !== false && $i < $j; };
 foreach ( [ 'dbupgrade/stage2_import_dbinsts.php', 'dbmigrate/stage3_import_databases.php' ] as $f ) {
     $t = $src( $f );
+    $finish = $src( 'row_versions.php' );
     check( $before( $t, 'charset_records_missing', 'preflight_instance_imports' )
            && $before( $t, '-u root --default-character-set=utf8mb4 $db"', 'charset_import_finish' )
-           && $before( $t, 'charset_import_finish', 'us3_procedures.sql' )
+           && $before( $t, 'charset_import_finish', 'finish_instance_data_load(' )
+           && $before( $finish, 'function finish_instance_data_load(', ' < us3_procedures.sql' )
+           && $before( $finish, ' < us3_procedures.sql', 'row_version_import_complete( $db_handle' )
            && strpos( $t, 'charset_preflight_lengths( $charset_files )' ) !== false
            && strpos( $t, 'CHARACTER SET utf8mb4 COLLATE " . charset_target_collation()' ) !== false,
-           "$f: record and lengths checked before anything is dropped, repair after the utf8mb4 load and before the routines" );
+           "$f: record and lengths checked before anything is dropped, repair after the utf8mb4 load and before the routines and triggers" );
 }
 foreach ( [ 'dbupgrade/stage1_export_dbinsts.php' => 'table_record_counts', 'dbmigrate/stage2_export_databases.php' => 'table_record_counts' ] as $f => $first ) {
     $t = $src( $f );
@@ -358,7 +376,7 @@ check( $rc1 !== 0 && column( $root, 'us3_notice', 'a', 'name' )[ 'CHARACTER_SET_
        "shared: a repair that failed after its conversion is finished by a rerun",
        "$out1\n$out2\n$out3\n" . value( $root, "SELECT name FROM us3_notice.a" ) );
 
-foreach ( [ 'cs_src', 'cs_dst', 'cs_bad', 'cs_len', 'cs_order', 'cs_keys', 'newus3', 'us3_notice' ] as $db ) {
+foreach ( [ 'cs_src', 'cs_dst', 'cs_bad', 'cs_old_order', 'cs_len', 'cs_order', 'cs_keys', 'newus3', 'us3_notice' ] as $db ) {
     must( $root, "DROP DATABASE IF EXISTS $db" );
 }
 echo $failures ? "$failures FAILED\n" : "all passed\n";
