@@ -90,6 +90,39 @@ echo "MariaDB $(sql 'SELECT VERSION()'), PHP $(php -r 'echo PHP_VERSION;')"
 
 config jobs jobs-pw
 listen host-a.example.org
+# --reqid prints the instance result and its job-tracking record. Give both
+# multiline output so the short and full reports exercise both row formats.
+sql "ALTER TABLE uslims3_Demo.HPCAnalysisRequest
+       ADD HPCAnalysisRequestGUID TEXT, ADD investigatorGUID TEXT, ADD submitterGUID TEXT,
+       ADD email TEXT, ADD experimentID INT, ADD requestXMLFile TEXT, ADD editXMLFilename TEXT,
+       ADD submitTime DATETIME, ADD analType TEXT;
+     UPDATE uslims3_Demo.HPCAnalysisRequest SET requestXMLFile = 'request';
+     ALTER TABLE uslims3_Demo.HPCAnalysisResult
+       ADD startTime DATETIME, ADD endTime DATETIME, ADD queueStatus TEXT, ADD lastMessage TEXT,
+       ADD updateTime DATETIME, ADD wallTime INT, ADD CPUTime INT, ADD CPUCount INT,
+       ADD mgroupcount INT, ADD max_rss INT, ADD calculatedData TEXT, ADD stderr TEXT, ADD stdout TEXT;
+     UPDATE uslims3_Demo.HPCAnalysisResult SET stdout = 'result-first\nresult-last', stderr = '';
+     CREATE DATABASE gfac;
+     CREATE TABLE gfac.analysis (id INT, gfacID TEXT, cluster TEXT, us3_db TEXT, autoflowAnalysisID INT,
+                                 stdout TEXT, stderr TEXT, status TEXT, queue_msg TEXT, time DATETIME);
+     INSERT INTO gfac.analysis VALUES (1, '9042', 'nat', 'uslims3_Demo', 1, '', 'track-first\ntrack-last', 'RUNNING', '', NOW());" || exit 1
+short=$work/short.out
+full=$work/full.out
+jobs "$short" --reqid 42 || bad "short report exited nonzero"
+jobs "$full" --reqid 42 --full || bad "full report exited nonzero"
+for report in "$short" "$full"; do
+    [ "$(grep -c '^Job ID                 9042$' "$report")" = 2 ] \
+        && ok "both records label the job ID" || bad "job labels in $report"
+    hasnt "$report" "Warning:" "report reads the expected columns"
+done
+has "$short" "stdout                 result-last" "short result shows the last line"
+has "$short" "stderr                 track-last" "short tracking record shows the last line"
+hasnt "$short" "first" "short output omits earlier lines"
+has "$full" "stdout                 result-first" "full result includes the first line"
+has "$full" "stderr                 track-first" "full tracking record includes the first line"
+has "$full" "result-last" "full result keeps subsequent lines"
+has "$full" "track-last" "full tracking record keeps subsequent lines"
+
 jobs /var/tmp/rundir42.out --reqid 42 --getrundir; rc=$?
 [ $rc = 0 ] && ok "--getrundir exits 0 for a job whose script names its directory" || bad "--getrundir exited $rc"
 has /var/tmp/rundir42.out "us3@nat.example.org:$shared/ultrascan/host-a.example.org/uslims3_Demo-000042" \
@@ -141,24 +174,6 @@ jobs /var/tmp/copy-placeholder.out --reqid 42 --copyrun nat-test; rc=$?
     || bad "--copyrun exited 0 while \$host_name was the template's placeholder"
 has /var/tmp/copy-placeholder.out "listen-config.php's \$host_name ('CHANGE-ME.example.org') is not this host's name" \
     "--copyrun says \$host_name is not set"
-
-# Exercise the shared formatter independently of the run directory fixture's minimal SQL schema.
-{
-    echo '<?php'
-    awk '/^function echoline\(/,/^}/' /repo/utility.php
-    awk '/^function job_report_row\(/,/^}/' /repo/uslims_jobs.php
-    cat <<'PHP'
-$row = [ 'gfacID' => 'A-42', 'stdout' => "one\ntwo\n", 'jobfile' => "a\nb", 'lastMessage' => "x\ny" ];
-$fields = [ 'gfacID', 'stdout', 'jobfile', 'lastMessage' ];
-$prefix = str_repeat( '-', 80 ) . "\nJob ID                 A-42\n";
-$tail = "lastMessage            x\ny\n";
-if ( job_report_row( $row, $fields, false ) !== $prefix . "stdout                 two\njobfile                b\n" . $tail
-     || job_report_row( $row, $fields, true ) !== $prefix . "stdout                 one\ntwo\n\njobfile                a\nb\n" . $tail ) {
-    exit(1);
-}
-PHP
-} > "$work/report.php"
-php "$work/report.php" && ok "short and full job reports keep labels, spacing and multiline values" || bad "job report formatting"
 
 echo "jobs_getrun_test: $( [ $fail = 0 ] && echo passed || echo FAILED )"
 exit $fail
