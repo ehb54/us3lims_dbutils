@@ -4,7 +4,7 @@
 # uslims_git_info.php's checkout ownership, uslims_clusters.php (reports and edits),
 # uslims_upgrade.php's dispatch heartbeat cron line and its --cron-off and --cron-on,
 # uslims_jobs.php's run directory, the instance inventory (utility.php's lims_instance_inventory() and the
-# tools that use it), the character set conversion (charset.php, uslims_charset.php),
+# tools that use it), the people_audit UTC migration, the character set conversion (charset.php, uslims_charset.php),
 # uslims_db_binary_backup.php's progress (progress.php), dbupgrade stage2's --skip-db end to end, dbupgrade's
 # stage1 and stage2 progress (progress_db.php), uslims_upgrade.php's step 1 claims and processes and step 4
 # host keys, uslims_charset.php --server-default, uslims_git_info.php --checkout-in-place, and the backups of
@@ -86,6 +86,7 @@ for p in "$@"; do
     $ENGINE run --rm --security-opt label=disable --user root -v "$PWD":/repo:ro "${SQL_MOUNTS[@]}" $img bash /repo/tests/stage2_skip_db_test.sh || rc=1
     $ENGINE run --rm --security-opt label=disable --user root -e BASE_REF="${BASE_REF:-}" -v "$PWD":/repo:ro "${SQL_MOUNTS[@]}" $img bash /repo/tests/dbupgrade_progress_test.sh || rc=1
     $ENGINE run --rm --security-opt label=disable --user root -v "$PWD":/repo:ro $img bash /repo/tests/inventory_test.sh || rc=1
+    $ENGINE run --rm --security-opt label=disable --user root -v "$PWD":/repo:ro $img bash /repo/tests/people_audit_utc_test.sh || rc=1
     $ENGINE run --rm --security-opt label=disable --user root -v "$PWD":/repo:ro $img bash /repo/tests/upgrade_preflight_test.sh || rc=1
     $ENGINE run --rm --security-opt label=disable --user root -v "$PWD":/repo:ro $img bash /repo/tests/upgrade_ssh_keys_test.sh || rc=1
     $ENGINE run --rm --security-opt label=disable --user root -v "$PWD":/repo:ro $img bash /repo/tests/charset_server_default_test.sh || rc=1
