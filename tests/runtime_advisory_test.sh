@@ -289,6 +289,9 @@ ra --export /root/badname; exits $? 1 "--export with a gfac database name that i
 has $OUT "which is not a plain database name" "a gfac database name that is not plain is refused"
 sed -i "s/^\$gDB .*/\$gDB     = 'gfac';/" ~us3/lims/bin/listen-config.php
 ra --export /root/x --apply; exits $? 3 "--export --apply"
+ra --export /root/named --names; exits $? 0 "--export --names"
+grep -q "^uslims3_demo	1	" /root/named/outcomes.tsv && ! grep -q "instance-" /root/named/records.tsv /root/named/outcomes.tsv && ok "--names keeps the database names" || { bad "--names export:"; cat /root/named/outcomes.tsv; }
+ra --status --names; exits $? 3 "--names without --export"
 ra --status --db-config --apply; exits $? 3 "--db-config followed by an option"
 ra --export /root/x --since 2026-13-45; exits $? 3 "--since with a date that does not exist"
 mv ~us3/lims/bin/listen-config.php /root/listen-config.php

@@ -28,7 +28,9 @@ nothing is restarted, and no queue has to drain.
                   instance's HPCAnalysisRequest and HPCAnalysisResult) and manifest.json (counts,
                   sha256 of each file, the installed models). Each instance database is named by a
                   label (instance-1, ...) whose key stays on this host, in
-                  /var/lib/uslims_runtime_advisory/instance-labels.tsv. dir must be new or empty,
+                  /var/lib/uslims_runtime_advisory/instance-labels.tsv; --names keeps the database
+                  names instead, for a readout that excludes test databases by name or joins a
+                  requests.tsv keyed by them. dir must be new or empty,
                   outside the web root; it is made 0700 and given to the account that ran sudo.
                   Changes nothing else, and needs no --apply. --since 'YYYY-MM-DD[ HH:MM:SS]' (UTC)
                   limits the records.
@@ -76,6 +78,7 @@ $db_config = __DIR__ . '/db_config.php';
 $export_dir = null;
 $since      = null;
 $drop_table = false;
+$names      = false;
 
 ## The value given after option $opt, refused when it is missing or is another option.
 function opt_value( array &$args, $opt, $what ) {
@@ -126,6 +129,9 @@ while ( $args ) {
         case '--drop-table':
             $drop_table = true;
             break;
+        case '--names':
+            $names = true;
+            break;
         case '--apply':
             $apply = true;
             break;
@@ -163,6 +169,9 @@ if ( ( $action === 'status' || $action === 'export' ) && $apply ) {
 }
 if ( $since !== null && $action !== 'export' ) {
     usage( "--since goes with --export" );
+}
+if ( $names && $action !== 'export' ) {
+    usage( "--names goes with --export" );
 }
 if ( $drop_table && $action !== 'remove' ) {
     usage( "--drop-table goes with --remove" );
@@ -949,8 +958,8 @@ if ( $action === 'export' ) {
         refuse( $problem );
     }
     $lock   = open_state( $state_dir );
-    $labels = instance_labels( $root, $gdb, $state_dir, $why );
-    if ( $labels === null ) {
+    $labels = $names ? null : instance_labels( $root, $gdb, $state_dir, $why );
+    if ( !$names && $labels === null ) {
         refuse( $why );
     }
     $manifest = export_pilot( $root, $gdb, $export_dir, $since, $owner, export_about(), $why, 'runtime_prediction', $labels );
@@ -963,7 +972,8 @@ if ( $action === 'export' ) {
                  . ( $manifest[ 'outcomes' ][ 'requests_not_found' ] ? ", {$manifest['outcomes']['requests_not_found']} not found" : '' )
                  . ( $manifest[ 'outcomes' ][ 'databases_not_found' ] ? "; no database " . implode( ', ', $manifest[ 'outcomes' ][ 'databases_not_found' ] ) : '' ) );
     rep( 'note', "$export_dir/manifest.json has each file's sha256 and the installed models'; the files are 0600, keep them private" );
-    rep( 'note', "instances are named by labels; the key is $state_dir/instance-labels.tsv, which stays on this host" );
+    rep( 'note', $names ? "instances are named by their database names (--names)"
+                        : "instances are named by labels; the key is $state_dir/instance-labels.tsv, which stays on this host" );
     finish( 'unchanged' );
 }
 
