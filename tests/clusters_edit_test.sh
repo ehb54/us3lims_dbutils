@@ -161,6 +161,35 @@ has $work/out "it exited 1; run it again as us3: sudo -u us3 php /home/us3/lims/
 [ "$(rc)" = 0 ] && ok "and the edit itself still succeeds" || bad "failing status: exit $(rc)"
 status_stub
 
+# --skip-cluster-status: the same change, with cluster_status.php not run and the command to run it printed.
+reset
+tool --activate quiet --skip-cluster-status
+has $work/out "add --apply to make the changes above; cluster_status.php won't run (--skip-cluster-status)" "--skip-cluster-status: the dry run says cluster_status.php won't run"
+hasnt $work/out "and to run cluster_status.php" "and not that it will"
+tool --activate quiet --skip-cluster-status --apply
+[ "$(rc)" = 0 ] && [ "$(entry quiet)" = '{"active":true,"queue":"batch"}' ] && ok "--activate --skip-cluster-status --apply makes the change" || { bad "--skip-cluster-status: exit $(rc), $(entry quiet)"; cat $work/out; }
+hasnt $work/out "stub run by" "and doesn't run cluster_status.php"
+has $work/out "cluster_status.php wasn't run (--skip-cluster-status); to run it: sudo -u us3 php /home/us3/lims/bin/cluster_status.php" "it prints the command to run it"
+tool --deactivate quiet --skip-cluster-status --apply
+[ "$(rc)" = 0 ] && ok "--deactivate takes it too" || { bad "--deactivate --skip-cluster-status: exit $(rc)"; cat $work/out; }
+hasnt $work/out "cluster_status.php" "and, as it never runs cluster_status.php, says nothing of it"
+mkdir ~us3/lims/bin/gridctl && mv ~us3/lims/bin/cluster_status.php ~us3/lims/bin/gridctl/
+tool --add skip1 --from us3iab-node0 --skip-cluster-status --apply
+hasnt $work/out "stub run by" "--add --skip-cluster-status doesn't run it"
+has $work/out "to run it: sudo -u us3 php /home/us3/lims/bin/gridctl/cluster_status.php" "the command names gridctl's own directory when it has one"
+rm -r ~us3/lims/bin/gridctl
+tool --edit us3iab-node0 --set queue=other --skip-cluster-status --apply
+has $work/out "no /home/us3/lims/bin/cluster_status.php, so no status row was written" "with no cluster_status.php, it says so rather than print a command that can't run"
+status_stub
+tool --skip-cluster-status
+has $work/out "--skip-cluster-status goes with --add, --edit, --activate and --deactivate only" "--skip-cluster-status alone is refused"
+tool --skip-cluster-status --compare
+has $work/out "--skip-cluster-status goes with --add, --edit, --activate and --deactivate only" "with --compare too"
+tool --set-from-template global_cluster_abandon_hours --skip-cluster-status
+has $work/out "--set-from-template without --edit copies settings, and goes with --apply only" "with settings too, which never run it"
+tool --slurm-memory-off --skip-cluster-status
+has $work/out "--slurm-memory-off goes with" "and with --slurm-memory-off"
+
 # --edit changes keys of an existing entry: one in place, a new one on a line of its own.
 reset
 tool --edit us3iab-node0 --set maxproc=12 --set tier=local

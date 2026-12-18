@@ -71,6 +71,10 @@ Options
                         cluster_config.php lists, uslims3_newlims's among them
                         After --add, --edit or --activate --apply leaves an entry it changed active,
                         gridctl's cluster_status.php runs as us3, once, so they get status rows at once
+--skip-cluster-status : don't run cluster_status.php after --apply; the command to run it is printed. It
+                        takes no cluster name and asks every active cluster, so it is slow with remote
+                        ones. Until it runs (from cron, every 12 minutes on a host the roles built), a
+                        cluster with no status row shows as down
 --slurm-memory-on     : turn this host's Slurm memory limits on, as us3lims-roles' upgrade-lims-slurm
                         does: ProctrackType=proctrack/cgroup, TaskPlugin with task/cgroup,
                         SelectTypeParameters with _Memory, DefMemPerCPU and the node's RealMemory in
@@ -125,6 +129,7 @@ $edit_set_template = [];   ## --set-from-template keys
 $compare_only = [];        ## --cluster: the entries --compare reports
 $compare_settings = [];    ## --setting: the settings --compare reports
 $in_lists   = false;
+$skip_status = false;      ## --skip-cluster-status
 $apply      = false;
 $slurm_switch = '';    ## on or off
 $real_memory = 0;
@@ -265,6 +270,11 @@ while( count( $u_argv ) && substr( $u_argv[ 0 ], 0, 1 ) == "-" ) {
             $in_lists = true;
             break;
         }
+        case "--skip-cluster-status": {
+            array_shift( $u_argv );
+            $skip_status = true;
+            break;
+        }
         case "--apply": {
             array_shift( $u_argv );
             $apply = true;
@@ -303,7 +313,7 @@ if ( ( $compare_only || $compare_settings ) && !$compare ) {
 ## --slurm-memory-on, --slurm-memory-off: on their own.
 if ( $slurm_switch !== '' ) {
     if ( $edit_action !== '' || $compare || $slurm_memory || $listing || $edit_from !== null || $edit_set
-         || $edit_set_template || $in_lists ) {
+         || $edit_set_template || $in_lists || $skip_status ) {
         error_exit( "\n--slurm-memory-$slurm_switch goes with --real-memory, --def-mem-per-cpu (on only) and --apply only\n\n$notes" );
     }
     if ( $slurm_switch === 'off' && ( $real_memory || $def_mem_per_cpu ) ) {
@@ -317,10 +327,10 @@ if ( $real_memory || $def_mem_per_cpu ) {
 
 ## --set-from-template without --edit: global_config.php's settings, the variables outside $cluster_details.
 if ( $edit_set_template && $edit_action === '' ) {
-    if ( $compare || $slurm_memory || $listing || $edit_from !== null || $edit_set || $in_lists ) {
+    if ( $compare || $slurm_memory || $listing || $edit_from !== null || $edit_set || $in_lists || $skip_status ) {
         error_exit( "\n--set-from-template without --edit copies settings, and goes with --apply only\n\n$notes" );
     }
-    run_cluster_edit( $wwwpath, $us3lims, 'settings', [], '', false, [], $edit_set_template, false, $apply, $argv );
+    run_cluster_edit( $wwwpath, $us3lims, 'settings', [], '', false, [], $edit_set_template, false, false, $apply, $argv );
 }
 
 ## --add, --edit, --activate, --deactivate: on their own, with what they need.
@@ -358,7 +368,10 @@ if ( $edit_action !== '' ) {
         error_exit( "\n--in-lists goes with --add, --activate and --deactivate: the lists hold only whether a cluster is on\n\n$notes" );
     }
     run_cluster_edit( $wwwpath, $us3lims, $edit_action, $edit_names, (string) $edit_from, $edit_from_template,
-                      $edit_set, $edit_set_template, $in_lists, $apply, $argv );
+                      $edit_set, $edit_set_template, $in_lists, $skip_status, $apply, $argv );
+}
+if ( $skip_status ) {
+    error_exit( "\n--skip-cluster-status goes with --add, --edit, --activate and --deactivate only\n\n$notes" );
 }
 if ( $edit_from !== null || $edit_set || $edit_set_template || $in_lists || $apply ) {
     error_exit( "\n--from, --from-template, --set, --set-from-template, --in-lists and --apply go with --add, --edit,"
@@ -1803,9 +1816,9 @@ function planned_change_diff( array $change ) {
 ## --add, --edit, --activate, --deactivate, --set-from-template: show the changes, and with --apply make
 ## them: every file backed up before any is written, each read back after; if one fails, every file
 ## written is put back, so a run changes all of them or none. cluster_status.php then runs once, when an
-## entry it changed is active. Exits.
+## entry it changed is active and $skip_status is false. Exits.
 function run_cluster_edit( $wwwpath, $us3lims, $action, array $names, $source, $from_template, array $set, array $set_template,
-                           $in_lists, $apply, $argv ) {
+                           $in_lists, $skip_status, $apply, $argv ) {
     foreach ( $names as $name ) {
         if ( !preg_match( '/^[A-Za-z0-9._-]+$/', $name ) ) {
             error_exit( "'$name' is not a cluster name: use letters, digits, '.', '_' and '-' only" );
@@ -1835,11 +1848,18 @@ function run_cluster_edit( $wwwpath, $us3lims, $action, array $names, $source, $
         echo "\nnote: us3lims-roles' config-lims-lims copies a fixed $newlims_list on every play that sets"
            . " submit_localonly or submit_remoteonly, which drops this change\n";
     }
+    $no_status = $skip_status ? '--skip-cluster-status' : '';   ## why cluster_status.php won't run, '' when it will
     if ( !$apply ) {
-        echo "\ndry run: nothing was changed; add --apply to make the changes above"
-           . ( !$active ? '' : ( count( $active ) > 1
-               ? ", and to run cluster_status.php as us3 once, for the status rows of " . quoted_names( $active )
-               : ", and to run cluster_status.php as us3 for the entry's status row" ) ) . "\n";
+        if ( !$active ) {
+            $then = '';
+        } elseif ( $no_status !== '' ) {
+            $then = "; cluster_status.php won't run ($no_status)";
+        } elseif ( count( $active ) > 1 ) {
+            $then = ", and to run cluster_status.php as us3 once, for the status rows of " . quoted_names( $active );
+        } else {
+            $then = ", and to run cluster_status.php as us3 for the entry's status row";
+        }
+        echo "\ndry run: nothing was changed; add --apply to make the changes above$then\n";
         exit( 0 );
     }
 
@@ -1895,7 +1915,7 @@ function run_cluster_edit( $wwwpath, $us3lims, $action, array $names, $source, $
     }
     echo "log: $log\n";
     if ( $active ) {
-        run_cluster_status( $us3lims );
+        run_cluster_status( $us3lims, $no_status );
     }
     $advise = $action === 'add' ? $names : ( $action === 'activate' ? $active : [] );
     if ( $advise ) {
@@ -1912,13 +1932,17 @@ function run_cluster_edit( $wwwpath, $us3lims, $action, array $names, $source, $
 ## cluster_status.php, run as us3 from gridctl's directory, so a cluster just added or turned on gets its
 ## gfac.cluster_status row at once rather than at the next cron run (every 12 minutes on a host the
 ## roles built); until then the web tier shows it as down. It ssh-es to remote clusters, so it runs
-## with us3's HOME. If it can't run, the command to run is printed.
-function run_cluster_status( $us3lims ) {
+## with us3's HOME. If it can't run, or isn't to ($skip says why), the command to run is printed.
+function run_cluster_status( $us3lims, $skip = '' ) {
     $bin = "$us3lims/bin";
     $dir = is_file( "$bin/gridctl/cluster_status.php" ) ? "$bin/gridctl" : $bin;
     $by_hand = "sudo -u us3 php $dir/cluster_status.php";
     if ( !is_file( "$dir/cluster_status.php" ) ) {
         echo "\nno $dir/cluster_status.php, so no status row was written; run it as us3 when gridctl is there\n";
+        return;
+    }
+    if ( $skip !== '' ) {
+        echo "\ncluster_status.php wasn't run ($skip); to run it: $by_hand\n";
         return;
     }
     $us3  = function_exists( 'posix_getpwnam' ) ? posix_getpwnam( 'us3' ) : false;
