@@ -1,5 +1,7 @@
 <?php
 
+const USLIMS_JOB_ID_LABEL = 'Job ID';
+
 # user defines
 
 $us3lims      = exec( "ls -d ~us3/lims" );
@@ -59,18 +61,18 @@ Options
 
 --db                 name  : select database to report (required for most options)
 --reqid              id    : provide information on the specific HPCAnalysisRequestID
---gfacid             id    : provide information on the specific gfacID
---onlygfac                 : just return the gfacid for a request id
+--gfacid             id    : provide information on the specific Job ID
+--onlygfac                 : just return the Job ID for a request id
 --full                     : display all field data (normally truncates multiline outputs to last line)
 --queue-messages           : include queue message detail
 --monitor                  : monitor the output (requires --gfacid)
---running                  : report on all running jobs (gfac.analysis & active jobmonitor.php)
+--running                  : report on all running jobs (job-tracking records & active jobmonitor.php)
 --busy                     : print "idle" and exit 0, or the work in flight and exit 1 (2 when it cannot be read):
-                             unfinished gfac.analysis rows, listed by id with what to do, live jobmonitors and
+                             unfinished job-tracking rows, listed by id with what to do, live jobmonitors and
                              unsettled dispatch requests, as uslims_upgrade.php's idle check counts them
 --restart                  : restart jobmonitors if needed (e.g. after a system reboot)
 --restart-only       n     : restart n jobmonitors if needed (typically for debugging purposes)
---close-job          id    : close the gfac.analysis row with this id, for a job no monitor can finish: marks its
+--close-job          id    : close the job-tracking row with this id, for a job no monitor can finish: marks its
                              result failed, fails its autoflow stage, removes the row, then tells its submitter, or
                              the site admin. Exits 3 if nobody was told. A job still at the cluster is not cancelled.
                              A completed job is refused, since --restart imports it, unless --reqid 0, which removes
@@ -290,7 +292,7 @@ if ( $busy_check ) {
     ## A login that fails is unreadable state (exit 2), as a failed query is.
     $db_handle = @mysqli_connect( $dbhost, $user, $passwd );
     if ( !$db_handle ) {
-        echo "gfac.analysis could not be read: could not connect to $dbhost as $user\n";
+        echo "the job-tracking database could not be read: could not connect to $dbhost as $user\n";
         exit( 2 );
     }
     $analysis = analysis_row_counts( $db_handle );
@@ -786,7 +788,7 @@ function jobs_restart_skip_reason( array $row, $reqid, $legacy = false ) {
         return array_key_exists( 'HPCAnalysisRequestID', $row )
             ? "no request recorded; php uslims_jobs.php --close-job {$row['id']} says what to do"
             : ( $legacy ? "orphan row {$row['id']}, no HPCAnalysisResult"
-                        : "gfac.analysis has no HPCAnalysisRequestID column; as root run " . gfac_analysis_request_id_alter_command()
+                        : "the job-tracking database's analysis table has no HPCAnalysisRequestID column; as root run " . gfac_analysis_request_id_alter_command()
                           . ", then php uslims_jobs.php --close-job {$row['id']} says what to do" );
     }
     return null;
@@ -821,7 +823,7 @@ function jobs_row_without_request_remedy( $id, $has_column, $reused = false ) {
         ? "Row $id records no request, so no monitor takes it until it does: rerun this with --reqid and the request it ran"
           . " (listed below) to record it, then run php uslims_jobs.php --restart as us3; its monitor imports the results if"
           . " the job finished, or ends the request as the cluster reports it."
-        : "gfac.analysis has no HPCAnalysisRequestID column, so no monitor takes row $id: as root run "
+        : "the job-tracking database's analysis table has no HPCAnalysisRequestID column, so no monitor takes row $id: as root run "
           . gfac_analysis_request_id_alter_command() . ", then rerun this.";
 }
 
@@ -868,7 +870,7 @@ function jobs_record_row_request( $link, $gdb, array $row, $reqid, array $result
     if ( !array_key_exists( 'HPCAnalysisRequestID', $row ) ) {
         return [ false, [ $legacy
             ? "row $id records no request, and 4.2.0's monitor finds it: run php uslims_jobs.php --restart as us3. Nothing was changed"
-            : "gfac.analysis has no HPCAnalysisRequestID column, so row $id can't record request $reqid: as root run "
+            : "the job-tracking database's analysis table has no HPCAnalysisRequestID column, so row $id can't record request $reqid: as root run "
               . gfac_analysis_request_id_alter_command() . ", then rerun this. Nothing was changed" ] ];
     }
     $mine = array_values( array_filter( $results, function ( $r ) use ( $reqid ) {
@@ -932,7 +934,7 @@ function jobs_close_row( $link, $gdb, $id, $reqid, array $monitors, callable $ma
     $found = mysqli_query( $link, "SELECT * FROM $gdb.analysis WHERE id = " . (int) $id ); // NOSONAR $gdb is validated above
     $row = $found ? mysqli_fetch_assoc( $found ) : null;
     if ( !$row ) {
-        return [ false, [ $found ? "no row $id in $gdb.analysis" : "could not read $gdb.analysis: " . mysqli_error( $link ) ] ];
+        return [ false, [ $found ? "no row $id in the job-tracking database" : "could not read the job-tracking database: " . mysqli_error( $link ) ] ];
     }
     $status = strtoupper( (string) $row[ 'status' ] );
     $inst = (string) $row[ 'us3_db' ];
@@ -1106,7 +1108,7 @@ function jobs_busy_report( $analysis, array $monitors, array $dispatch_lines, $d
     }
     $notes = [];
     if ( $analysis === null ) {
-        $busy[] = "gfac.analysis could not be read";
+        $busy[] = "the job-tracking database could not be read";
     } else {
         if ( $early && $analysis[ 'unfinished' ] ) {
             $busy[] = gridctl_early_move_recovery();
@@ -1114,11 +1116,11 @@ function jobs_busy_report( $analysis, array $monitors, array $dispatch_lines, $d
         $stranded = $analysis[ 'stranded' ];
         $unfinished = $analysis[ 'unfinished' ] - $stranded;
         if ( $unfinished ) {
-            $busy[] = "$unfinished unfinished job(s) in gfac.analysis"
+            $busy[] = "$unfinished unfinished job(s) in the job-tracking database"
                     . ( $monitors || $early ? '' : " and no jobmonitor; run php uslims_jobs.php --restart as us3 to resume them" );
         }
         if ( $stranded ) {
-            $busy[] = "$stranded job(s) in gfac.analysis ended on the cluster or at a timeout and are not closed out yet"
+            $busy[] = "$stranded job(s) in the job-tracking database ended on the cluster or at a timeout and are not closed out yet"
                     . ( $monitors || $early ? '' : ". " . analysis_stranded_remedy() );
         }
         foreach ( $analysis[ 'rows' ] ?? [] as $r ) {
@@ -1216,7 +1218,7 @@ function jm_only_report( $jm_active ) {
             $out .=
                 sprintf(
                     "%-20s | %-20s | %-45s | %-12s | %s\n"
-                    , "*no gfac.analysis*"
+                    , "*no job record*"
                     , $us3_db
                     , $gfacid
                     , "*unknown*"
@@ -1319,7 +1321,7 @@ if ( $getpriorids ) {
         , 'cluster'
         , 'db'
         , 'reqid'
-        , 'gfacid'
+        , USLIMS_JOB_ID_LABEL
         , 'end'
         , 'status'
         );
@@ -1433,7 +1435,7 @@ if ( $running || $restart || $restart_only ) {
             , 'cluster'
             , 'db'
             , 'reqid'
-            , 'gfacid'
+            , USLIMS_JOB_ID_LABEL
             , 'status'
             , 'job monitor pid'
         )
@@ -1483,7 +1485,7 @@ if ( $running || $restart || $restart_only ) {
             unset( $jm_active[ $jm_key ] );
         } elseif ( ( $jm_skip_why = jobs_restart_skip_reason( $row, $reqid, ( $listen_config_version ?? 0 ) < 2 ) ) !== null ) {
             $jm_pid = "skipped ($jm_skip_why)";
-            $jm_orphan_skips[] = "skipped $db gfacID=$gfacid: $jm_skip_why";
+            $jm_orphan_skips[] = "skipped $db Job ID=$gfacid: $jm_skip_why";
         } else {
             $jm_pid                = "not running";
             $jm_restart_db      [] = $db;
@@ -1521,7 +1523,7 @@ if ( $running || $restart || $restart_only ) {
     }
 
     if ( !count( $jm_restart_db ) ) {
-        echo "no gfac.analysis found that need restarting\n";
+        echo "no jobs found that need restarting\n";
         exit;
     }
 
@@ -1665,11 +1667,11 @@ function gfacqmout( $id ) {
         ;
 
     if ( !$res ) {
-        return $out . "gfac.queue_messages    [currently none]\n";
+        return $out . "Job queue messages     [currently none]\n";
     }
 
     $out .= 
-        "gfac.queue_messages\n"
+        "Job queue messages\n"
         ;
     
     $out .= echoline( '-', 80, false );
@@ -1694,6 +1696,21 @@ function gfacqmout( $id ) {
     return $out;
 }
 
+## Keep the report fields in display order. Short reports show the last line of multiline fields.
+function job_report_row( $row, $fields, $full ) {
+    $out = echoline( '-', 80, false );
+    foreach ( $fields as $field ) {
+        $value = $row[$field];
+        if ( !$full && in_array( $field, [ 'jobfile', 'stdout', 'stderr' ], true ) ) {
+            $lines = explode( "\n", trim( (string) $value ) );
+            $value = end( $lines );
+        }
+        $label = $field === 'gfacID' ? USLIMS_JOB_ID_LABEL : $field;
+        $out .= sprintf( "%-23s%s\n", $label, $value );
+    }
+    return $out;
+}
+
 function gfacanalysisout( $gfacid ) {
     global $fullrpt;
     global $qmesgs;
@@ -1707,49 +1724,19 @@ function gfacanalysisout( $gfacid ) {
         ;
 
     if ( !$res ) {
-        return $out . "gfac.analysis          [currently none]\n";
+        return $out . "Job-tracking record    [currently none]\n";
     }
 
     $out .= 
-        "gfac.analysis\n"
+        "Job-tracking record\n"
         ;
     
     while( $row = mysqli_fetch_array($res) ) {
 
-        if ( !$fullrpt ) {
-            $tmp = explode( "\n", trim( $row[ 'stdout'  ] ) ); $row[ 'stdout'  ] = end( $tmp );
-            $tmp = explode( "\n", trim( $row[ 'stderr'  ] ) ); $row[ 'stderr'  ] = end( $tmp );
-#            $tmp = explode( "\n", trim( $row[ 'tarfile' ] ) ); $row[ 'tarfile' ] = end( $tmp );
-        }
-
-        $out .=
-            echoline( '-', 80, false )
-            . sprintf(
-                "id                     %s\n"
-                . "gfacID                 %s\n"
-                . "cluster                %s\n"
-                . "us3_db                 %s\n"
-                . "autoflowAnalysisID     %s\n"
-                . "stdout                 %s\n"
-                . "stderr                 %s\n"
-#                . "tarfile                %s\n"
-                . "status                 %s\n"
-                . "queue_msg              %s\n"
-                . "time                   %s\n"
-                , $row[ 'id' ]
-                , $row[ 'gfacID' ]
-                , $row[ 'cluster' ]
-                , $row[ 'us3_db' ]
-                , $row[ 'autoflowAnalysisID' ]
-                , $row[ 'stdout' ]
-                , $row[ 'stderr' ]
-#                , $row[ 'tarfile' ]
-                , $row[ 'status' ]
-                , $row[ 'queue_msg' ]
-                , $row[ 'time' ]
-            )
-            ;
-
+        $out .= job_report_row( $row, [
+            'id', 'gfacID', 'cluster', 'us3_db', 'autoflowAnalysisID',
+            'stdout', 'stderr', 'status', 'queue_msg', 'time'
+        ], $fullrpt );
         if ( $qmesgs ) {
             $out .= gfacqmout( $row[ 'id' ] );
         }
@@ -1890,52 +1877,11 @@ function hpcresbyreqout( $reqid, $reqisgfac = false ) {
         $res = db_obj_result( $db_handle, "select *  from $db.HPCAnalysisResult where HPCAnalysisRequestID=\"$reqid\"", True );
     }
     while( $row = mysqli_fetch_array($res) ) {
-        if ( !$fullrpt ) {
-            $tmp = explode( "\n", trim( $row[ 'jobfile' ] ) ); $row[ 'jobfile' ] = end( $tmp );
-            $tmp = explode( "\n", trim( $row[ 'stderr'  ] ) ); $row[ 'stderr'  ] = end( $tmp );
-            $tmp = explode( "\n", trim( $row[ 'stdout'  ] ) ); $row[ 'stdout'  ] = end( $tmp );
-        }
-        # debug_json( "row", $row );
-        $out .=
-            echoline( '-', 80, false )
-            . sprintf(
-                "HPCAnalysisResultID    %s\n"
-                . "HPCAnalysisRequestID   %s\n"
-                . "startTime              %s\n"
-                . "endTime                %s\n"
-                . "queueStatus            %s\n"
-                . "lastMessage            %s\n"
-                . "updateTime             %s\n"
-                . "gfacID                 %s\n"
-                . "jobfile                %s\n"
-                . "wallTime               %s\n"
-                . "CPUTime                %s\n"
-                . "CPUCount               %s\n"
-                . "mgroupcount            %s\n"
-                . "max_rss                %s\n"
-                . "calculatedData         %s\n"
-                . "stderr                 %s\n"
-                . "stdout                 %s\n"
-                
-                , $row[ 'HPCAnalysisResultID' ]
-                , $row[ 'HPCAnalysisRequestID' ]
-                , $row[ 'startTime' ]
-                , $row[ 'endTime' ]
-                , $row[ 'queueStatus' ]
-                , $row[ 'lastMessage' ]
-                , $row[ 'updateTime' ]
-                , $row[ 'gfacID' ]
-                , $row[ 'jobfile' ]
-                , $row[ 'wallTime' ]
-                , $row[ 'CPUTime' ]
-                , $row[ 'CPUCount' ]
-                , $row[ 'mgroupcount' ]
-                , $row[ 'max_rss' ]
-                , $row[ 'calculatedData' ]
-                , $row[ 'stderr' ]
-                , $row[ 'stdout' ]
-            )
-            ;
+        $out .= job_report_row( $row, [
+            'HPCAnalysisResultID', 'HPCAnalysisRequestID', 'startTime', 'endTime', 'queueStatus',
+            'lastMessage', 'updateTime', 'gfacID', 'jobfile', 'wallTime', 'CPUTime', 'CPUCount',
+            'mgroupcount', 'max_rss', 'calculatedData', 'stderr', 'stdout'
+        ], $fullrpt );
         if ( !$reqisgfac ) {
             $out .= gfacanalysisout( $row[ 'gfacID' ] );
         } else {
@@ -2013,8 +1959,7 @@ if ( $getrundir || $getrun || $copyrun ) {
     ## instance's own $job['database']['host'], not a literal "localhost".
     $inputfile = "hpcinput-$dbhost-$db-$padreqid.tar";
 
-    ## submit_slurm's direct-ssh layout: one directory per request, not the
-    ## Airavata PROCESS_*/ directory this used to glob for. The job's script names
+    ## submit_slurm's direct-ssh layout: one directory per request. The job's script names
     ## it (a remote job's is <workdir>/ultrascan/<submitting host>/<database>-<request>,
     ## ultrascan-tickets#1422); a request whose script names none is in the layout
     ## before that, <workdir>/<database>-<request>.
@@ -2056,8 +2001,7 @@ if ( $getrundir || $getrun || $copyrun ) {
 
     ## get info
 
-    ## submit_slurm.php's own layout (class/submit_slurm.php:253-254,267): the
-    ## Airavata-era names (job_*.slurm, Ultrascan.stdout/stderr) are gone.
+    ## submit_slurm.php's own layout (class/submit_slurm.php:253-254,267).
     ## The request XML is never one of them: submit_slurm::stage_files()
     ## only ever scp's the input tar and us3.slurm to the run directory (see
     ## common's class/submit_slurm.php:131), so it is not requested here --

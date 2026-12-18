@@ -374,7 +374,7 @@ function gfac_link( $listen, &$db = null, &$why = null ) {
     }
     $db   = $cfg[ 'gDB' ] ?? 'gfac';
     if ( !ra_sql_name( $db ) ) {
-        $why = "$listen names the gfac database '$db', which is not a plain database name";
+        $why = "$listen names the job-tracking database '$db', which is not a plain database name";
         return null;
     }
     $link = @mysqli_connect( $cfg[ 'dbhost' ] ?? 'localhost', $cfg[ 'guser' ] ?? 'gfac', $cfg[ 'gpasswd' ] ?? '', $db );
@@ -405,7 +405,7 @@ function gfac_db_name( $listen ) {
     }
     $gdb = $cfg[ 'gDB' ] ?? 'gfac';
     if ( !ra_sql_name( $gdb ) ) {
-        refuse( "$listen names the gfac database '$gdb', which is not a plain database name" );
+        refuse( "$listen names the job-tracking database '$gdb', which is not a plain database name" );
     }
     return $gdb;
 }
@@ -907,7 +907,7 @@ if ( $action === 'status' ) {
                 rep( 'ok', "$db.runtime_prediction has every column the record writer uses" );
             }
             if ( $facts[ 'exists' ] && !$facts[ 'insert' ] ) {
-                rep( $on_now ? 'FAIL' : 'note', "the gfac account may not insert into $db.runtime_prediction" );
+                rep( $on_now ? 'FAIL' : 'note', "the job-tracking database account may not insert into $db.runtime_prediction" );
             }
             if ( $facts[ 'exists' ] ) {
                 $rows = query_rows( $link, "SELECT status, COUNT(*) FROM runtime_prediction"
@@ -1146,7 +1146,7 @@ if ( $action === 'enable' ) {
             }
         }
         if ( !$facts[ 'insert' ] ) {
-            rep( 'FAIL', "the gfac account may not insert into $db.runtime_prediction" );
+            rep( 'FAIL', "the job-tracking database account may not insert into $db.runtime_prediction" );
         }
     }
 
