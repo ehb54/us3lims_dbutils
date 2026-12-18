@@ -1,5 +1,7 @@
 <?php
 
+const USLIMS_JOB_ID_LABEL = 'Job ID';
+
 # user defines
 
 $us3lims      = exec( "ls -d ~us3/lims" );
@@ -1319,7 +1321,7 @@ if ( $getpriorids ) {
         , 'cluster'
         , 'db'
         , 'reqid'
-        , 'Job ID'
+        , USLIMS_JOB_ID_LABEL
         , 'end'
         , 'status'
         );
@@ -1433,7 +1435,7 @@ if ( $running || $restart || $restart_only ) {
             , 'cluster'
             , 'db'
             , 'reqid'
-            , 'Job ID'
+            , USLIMS_JOB_ID_LABEL
             , 'status'
             , 'job monitor pid'
         )
@@ -1703,7 +1705,7 @@ function job_report_row( $row, $fields, $full ) {
             $lines = explode( "\n", trim( (string) $value ) );
             $value = end( $lines );
         }
-        $label = $field === 'gfacID' ? 'Job ID' : $field;
+        $label = $field === 'gfacID' ? USLIMS_JOB_ID_LABEL : $field;
         $out .= sprintf( "%-23s%s\n", $label, $value );
     }
     return $out;
