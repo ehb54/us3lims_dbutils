@@ -25,26 +25,26 @@ return [
 
         $missing = dispatch_schema_problems( $gdb, $db, dispatch_gfac_tables() );
         if ( !$missing ) {
-            report( 'ok', 'gfac dispatch tables exist (InnoDB)' );
+            report( 'ok', 'job-tracking database dispatch tables exist (InnoDB)' );
             return;
         }
 
         ## Checked in --check too, so --check reports what --apply would fail on.
         if ( !gfac_runtime_table_create_privileged( mysqli_grant_rows( $gdb ) ) ) {
             ## A tool, not hand-typed SQL (ultrascan-tickets#1406); with CREATE, --apply makes the tables.
-            report( 'FAIL', 'the gfac account cannot create tables; ' . gfac_grants_remedy() );
+            report( 'FAIL', 'the job-tracking database account (gfac) cannot create tables; ' . gfac_grants_remedy() );
             return;
         }
-        report( 'todo', 'create gfac dispatch tables: ' . implode( '; ', $missing ) );
+        report( 'todo', 'create job-tracking database dispatch tables: ' . implode( '; ', $missing ) );
         if ( !$apply ) {
             return;
         }
         $errors = dispatch_schema_ensure( $gdb, $db, $sql_file );
         if ( $errors ) {
-            report( 'FAIL', 'gfac dispatch tables: ' . implode( '; ', $errors ) );
+            report( 'FAIL', 'job-tracking database dispatch tables: ' . implode( '; ', $errors ) );
             return;
         }
         $changes++;
-        report( 'done', 'created gfac dispatch tables' );
+        report( 'done', 'created job-tracking database dispatch tables' );
     },
 ];

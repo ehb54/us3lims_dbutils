@@ -2392,12 +2392,7 @@ function check_global_config() {
 
     $reqkey = [
         'active'
-        ,'airavata'
         ,'name'
-        ,'submithost'
-        ,'userdn'
-        ,'submittype'
-        ,'httpport'
         ,'workdir'
         ,'sshport'
         ,'queue'
@@ -2410,7 +2405,6 @@ function check_global_config() {
     $reqkey_metascheduler = [
         'active'
         ,'name'
-        ,'airavata'
         ,'clusters'
         ];
 
@@ -2423,15 +2417,22 @@ function check_global_config() {
 
         $msg->cluster = $k;
         $msg->active   = array_key_exists( 'active',   $v ) ? boolstr( $v['active'],   'True', 'False' ) : 'Missing';
-        $msg->airavata = array_key_exists( 'airavata', $v ) ? boolstr( $v['airavata'], 'True', 'False' ) : 'Missing';
+        $msg->type     = 'cluster';
         $msg->pmg      = boolstr( array_key_exists( 'pmg',     $v ) && $v['pmg'],     'True', 'False' );
         $msg->pmgonly  = boolstr( array_key_exists( 'pmgonly', $v ) && $v['pmgonly'], 'True', 'False' );
         $msg->issues   = '';
-        if ( array_key_exists( 'airavata', $v ) && array_key_exists( 'clusters', $v ) ) {
-            $msg->airavata = sprintf( "Meta[%d]", count( $v['clusters'] ) );
+        if ( array_key_exists( 'clusters', $v ) && !is_array( $v['clusters'] ) ) {
+            $msg->type = 'Meta[?]';
+            $msg->issues .= "'clusters' is not an array. ";
+        } elseif ( array_key_exists( 'clusters', $v ) ) {
+            $msg->type = sprintf( "Meta[%d]", count( $v['clusters'] ) );
             foreach ( $v['clusters'] as $v2 ) {
-                if ( !array_key_exists( $v2, $cluster_details ) ) {
+                if ( !is_string( $v2 ) && !is_int( $v2 ) ) {
+                    $msg->issues .= "'clusters' has a member that is not a cluster name. ";
+                } elseif ( !array_key_exists( $v2, $cluster_details ) ) {
                     $msg->issues .= "meta $v2 missing. ";
+                } elseif ( !is_array( $cluster_details[$v2] ) ) {
+                    $msg->issues .= "meta $v2 is not an array. ";
                 } elseif ( !array_key_exists( 'active', $cluster_details[$v2] ) ) {
                     $msg->issues .= "meta $v2 missing 'active' key. ";
                 } elseif ( !$cluster_details[$v2]['active'] ) {
@@ -2455,7 +2456,7 @@ function check_global_config() {
                 $fmt
                 ,$msg->cluster
                 ,$msg->active
-                ,$msg->airavata
+                ,$msg->type
                 ,$msg->pmg
                 ,$msg->pmgonly
                 ,$msg->issues
@@ -2494,7 +2495,7 @@ function check_cluster_status() {
 
         $msg->cluster  = $k;
         $msg->active   = array_key_exists( 'active', $v ) ? boolstr( $v['active'], 'True', 'False' ) : 'Missing';
-        $msg->airavata = 'n/a';
+        $msg->type     = 'cluster';
         $msg->pmg      = 'n/a';
         $msg->pmgonly  = 'n/a';
         $msg->issues   = '';
@@ -2515,7 +2516,7 @@ function check_cluster_status() {
                 $fmt
                 ,$msg->cluster
                 ,$msg->active
-                ,$msg->airavata
+                ,$msg->type
                 ,$msg->pmg
                 ,$msg->pmgonly
                 ,$msg->issues
@@ -2618,12 +2619,7 @@ function check_db_config( $use_db, $full_path ) {
 
     $reqkey = [
         'active'
-        ,'airavata'
         ,'name'
-        ,'submithost'
-        ,'userdn'
-        ,'submittype'
-        ,'httpport'
         ,'workdir'
         ,'sshport'
         ,'queue'
@@ -2636,7 +2632,6 @@ function check_db_config( $use_db, $full_path ) {
     $reqkey_metascheduler = [
         'active'
         ,'name'
-        ,'airavata'
         ,'clusters'
         ];
 
@@ -2649,15 +2644,22 @@ function check_db_config( $use_db, $full_path ) {
 
         $msg->cluster = $k;
         $msg->active   = array_key_exists( 'active',   $v ) ? boolstr( $v['active'],   'True', 'False' ) : 'Missing';
-        $msg->airavata = array_key_exists( 'airavata', $v ) ? boolstr( $v['airavata'], 'True', 'False' ) : 'Missing';
+        $msg->type     = 'cluster';
         $msg->pmg      = boolstr( array_key_exists( 'pmg',     $v ) && $v['pmg'],     'True', 'False' );
         $msg->pmgonly  = boolstr( array_key_exists( 'pmgonly', $v ) && $v['pmgonly'], 'True', 'False' );
         $msg->issues   = '';
-        if ( array_key_exists( 'airavata', $v ) && array_key_exists( 'clusters', $v ) ) {
-            $msg->airavata = sprintf( "Meta[%d]", count( $v['clusters'] ) );
+        if ( array_key_exists( 'clusters', $v ) && !is_array( $v['clusters'] ) ) {
+            $msg->type = 'Meta[?]';
+            $msg->issues .= "'clusters' is not an array. ";
+        } elseif ( array_key_exists( 'clusters', $v ) ) {
+            $msg->type = sprintf( "Meta[%d]", count( $v['clusters'] ) );
             foreach ( $v['clusters'] as $v2 ) {
-                if ( !array_key_exists( $v2, $cluster_details ) ) {
+                if ( !is_string( $v2 ) && !is_int( $v2 ) ) {
+                    $msg->issues .= "'clusters' has a member that is not a cluster name. ";
+                } elseif ( !array_key_exists( $v2, $cluster_details ) ) {
                     $msg->issues .= "meta $v2 missing. ";
+                } elseif ( !is_array( $cluster_details[$v2] ) ) {
+                    $msg->issues .= "meta $v2 is not an array. ";
                 } elseif ( !array_key_exists( 'active', $cluster_details[$v2] ) ) {
                     $msg->issues .= "meta $v2 missing 'active' key. ";
                 } elseif ( !$cluster_details[$v2]['active'] ) {
@@ -2669,7 +2671,7 @@ function check_db_config( $use_db, $full_path ) {
         ## is this present in $cluster_configuration ?
         if ( !array_key_exists( $k, $cluster_configuration ) ) {
             $msg->active = "False";
-            $msg->issues = "not in \$cluster_configuration. "; 
+            $msg->issues .= "not in \$cluster_configuration. ";
         } else {
             if ( !is_array( $cluster_configuration[$k] ) ) {
                 $msg->active = "False";
@@ -2698,7 +2700,7 @@ function check_db_config( $use_db, $full_path ) {
                 $fmt
                 ,$msg->cluster
                 ,$msg->active
-                ,$msg->airavata
+                ,$msg->type
                 ,$msg->pmg
                 ,$msg->pmgonly
                 ,$msg->issues
@@ -2714,7 +2716,7 @@ $header =
         $fmt
         ,"cluster"
         ,"active"
-        ,"airavata"
+        ,"type"
         ,"pmg"
         ,"pmgonly"
         ,"issues"
