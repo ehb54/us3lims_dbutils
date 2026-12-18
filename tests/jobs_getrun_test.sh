@@ -142,5 +142,23 @@ jobs /var/tmp/copy-placeholder.out --reqid 42 --copyrun nat-test; rc=$?
 has /var/tmp/copy-placeholder.out "listen-config.php's \$host_name ('CHANGE-ME.example.org') is not this host's name" \
     "--copyrun says \$host_name is not set"
 
+# Exercise the shared formatter independently of the run directory fixture's minimal SQL schema.
+{
+    echo '<?php'
+    awk '/^function echoline\(/,/^}/' /repo/utility.php
+    awk '/^function job_report_row\(/,/^}/' /repo/uslims_jobs.php
+    cat <<'PHP'
+$row = [ 'gfacID' => 'A-42', 'stdout' => "one\ntwo\n", 'jobfile' => "a\nb", 'lastMessage' => "x\ny" ];
+$fields = [ 'gfacID', 'stdout', 'jobfile', 'lastMessage' ];
+$prefix = str_repeat( '-', 80 ) . "\nJob ID                 A-42\n";
+$tail = "lastMessage            x\ny\n";
+if ( job_report_row( $row, $fields, false ) !== $prefix . "stdout                 two\njobfile                b\n" . $tail
+     || job_report_row( $row, $fields, true ) !== $prefix . "stdout                 one\ntwo\n\njobfile                a\nb\n" . $tail ) {
+    exit(1);
+}
+PHP
+} > "$work/report.php"
+php "$work/report.php" && ok "short and full job reports keep labels, spacing and multiline values" || bad "job report formatting"
+
 echo "jobs_getrun_test: $( [ $fail = 0 ] && echo passed || echo FAILED )"
 exit $fail

@@ -1694,6 +1694,21 @@ function gfacqmout( $id ) {
     return $out;
 }
 
+## Keep the report fields in display order. Short reports show the last line of multiline fields.
+function job_report_row( $row, $fields, $full ) {
+    $out = echoline( '-', 80, false );
+    foreach ( $fields as $field ) {
+        $value = $row[$field];
+        if ( !$full && in_array( $field, [ 'jobfile', 'stdout', 'stderr' ], true ) ) {
+            $lines = explode( "\n", trim( (string) $value ) );
+            $value = end( $lines );
+        }
+        $label = $field === 'gfacID' ? 'Job ID' : $field;
+        $out .= sprintf( "%-23s%s\n", $label, $value );
+    }
+    return $out;
+}
+
 function gfacanalysisout( $gfacid ) {
     global $fullrpt;
     global $qmesgs;
@@ -1716,40 +1731,10 @@ function gfacanalysisout( $gfacid ) {
     
     while( $row = mysqli_fetch_array($res) ) {
 
-        if ( !$fullrpt ) {
-            $tmp = explode( "\n", trim( $row[ 'stdout'  ] ) ); $row[ 'stdout'  ] = end( $tmp );
-            $tmp = explode( "\n", trim( $row[ 'stderr'  ] ) ); $row[ 'stderr'  ] = end( $tmp );
-#            $tmp = explode( "\n", trim( $row[ 'tarfile' ] ) ); $row[ 'tarfile' ] = end( $tmp );
-        }
-
-        $out .=
-            echoline( '-', 80, false )
-            . sprintf(
-                "id                     %s\n"
-                . "Job ID                 %s\n"
-                . "cluster                %s\n"
-                . "us3_db                 %s\n"
-                . "autoflowAnalysisID     %s\n"
-                . "stdout                 %s\n"
-                . "stderr                 %s\n"
-#                . "tarfile                %s\n"
-                . "status                 %s\n"
-                . "queue_msg              %s\n"
-                . "time                   %s\n"
-                , $row[ 'id' ]
-                , $row[ 'gfacID' ]
-                , $row[ 'cluster' ]
-                , $row[ 'us3_db' ]
-                , $row[ 'autoflowAnalysisID' ]
-                , $row[ 'stdout' ]
-                , $row[ 'stderr' ]
-#                , $row[ 'tarfile' ]
-                , $row[ 'status' ]
-                , $row[ 'queue_msg' ]
-                , $row[ 'time' ]
-            )
-            ;
-
+        $out .= job_report_row( $row, [
+            'id', 'gfacID', 'cluster', 'us3_db', 'autoflowAnalysisID',
+            'stdout', 'stderr', 'status', 'queue_msg', 'time'
+        ], $fullrpt );
         if ( $qmesgs ) {
             $out .= gfacqmout( $row[ 'id' ] );
         }
@@ -1890,52 +1875,11 @@ function hpcresbyreqout( $reqid, $reqisgfac = false ) {
         $res = db_obj_result( $db_handle, "select *  from $db.HPCAnalysisResult where HPCAnalysisRequestID=\"$reqid\"", True );
     }
     while( $row = mysqli_fetch_array($res) ) {
-        if ( !$fullrpt ) {
-            $tmp = explode( "\n", trim( $row[ 'jobfile' ] ) ); $row[ 'jobfile' ] = end( $tmp );
-            $tmp = explode( "\n", trim( $row[ 'stderr'  ] ) ); $row[ 'stderr'  ] = end( $tmp );
-            $tmp = explode( "\n", trim( $row[ 'stdout'  ] ) ); $row[ 'stdout'  ] = end( $tmp );
-        }
-        # debug_json( "row", $row );
-        $out .=
-            echoline( '-', 80, false )
-            . sprintf(
-                "HPCAnalysisResultID    %s\n"
-                . "HPCAnalysisRequestID   %s\n"
-                . "startTime              %s\n"
-                . "endTime                %s\n"
-                . "queueStatus            %s\n"
-                . "lastMessage            %s\n"
-                . "updateTime             %s\n"
-                . "Job ID                 %s\n"
-                . "jobfile                %s\n"
-                . "wallTime               %s\n"
-                . "CPUTime                %s\n"
-                . "CPUCount               %s\n"
-                . "mgroupcount            %s\n"
-                . "max_rss                %s\n"
-                . "calculatedData         %s\n"
-                . "stderr                 %s\n"
-                . "stdout                 %s\n"
-                
-                , $row[ 'HPCAnalysisResultID' ]
-                , $row[ 'HPCAnalysisRequestID' ]
-                , $row[ 'startTime' ]
-                , $row[ 'endTime' ]
-                , $row[ 'queueStatus' ]
-                , $row[ 'lastMessage' ]
-                , $row[ 'updateTime' ]
-                , $row[ 'gfacID' ]
-                , $row[ 'jobfile' ]
-                , $row[ 'wallTime' ]
-                , $row[ 'CPUTime' ]
-                , $row[ 'CPUCount' ]
-                , $row[ 'mgroupcount' ]
-                , $row[ 'max_rss' ]
-                , $row[ 'calculatedData' ]
-                , $row[ 'stderr' ]
-                , $row[ 'stdout' ]
-            )
-            ;
+        $out .= job_report_row( $row, [
+            'HPCAnalysisResultID', 'HPCAnalysisRequestID', 'startTime', 'endTime', 'queueStatus',
+            'lastMessage', 'updateTime', 'gfacID', 'jobfile', 'wallTime', 'CPUTime', 'CPUCount',
+            'mgroupcount', 'max_rss', 'calculatedData', 'stderr', 'stdout'
+        ], $fullrpt );
         if ( !$reqisgfac ) {
             $out .= gfacanalysisout( $row[ 'gfacID' ] );
         } else {
