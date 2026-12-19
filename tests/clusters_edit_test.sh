@@ -214,6 +214,18 @@ hasnt $work/out "stub run by" "a key it reads that already has the value doesn't
 has $work/out "(it doesn't read ppn)" "only the changed key is named"
 tool --edit quiet --set active=true --apply
 has $work/out "cluster_status.php:  stub run by us3" "an edit that turns an entry on runs it"
+# remote_exec refuses an entry with one of these removed keys, so the cluster is no longer asked: they count too.
+for k in ssh_connect_timeout ssh_command_timeout ssh_copy_timeout ssh_retries ssh_retry_wait; do
+    reset
+    tool --edit us3iab-node0 --set $k=5 --apply
+    has $work/out "cluster_status.php:  stub run by us3" "an edit of $k, a key remote_exec refuses, runs it"
+done
+# cluster_status.php names an entry it can't ask on stderr and exits 0.
+printf '<?php echo "stub run\\n"; fwrite( STDERR, "cluster_status: cluster us3iab-node0 is not probed: refused\\n" );\n' > ~us3/lims/bin/cluster_status.php
+tool --edit us3iab-node0 --set ssh_retries=6 --apply
+has $work/out "cluster_status: cluster us3iab-node0 is not probed: refused" "what cluster_status.php says of an entry it can't ask is shown, though it exits 0"
+hasnt $work/out "it exited" "and not as a failed run"
+status_stub
 reset
 tool --edit us3iab-node0 --set maxproc=12 --set tier=local --apply
 grep -q "Users can submit" $work/out && bad "--edit printed the add/activate advice" || ok "--edit prints no add/activate advice"

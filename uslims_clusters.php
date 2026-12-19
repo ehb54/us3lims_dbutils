@@ -1574,8 +1574,8 @@ function list_change_what( array $done ) {
 
 ## The keys of a cluster's entry that its gfac.cluster_status row depends on. gridctl's cluster_status.php
 ## reads the first five: whether to probe the entry, and the command to run. common's remote_exec reads
-## the rest, and 'localhost', to reach the cluster; it refuses an entry with one of the last five, which
-## it no longer supports. Pure.
+## the rest, and 'localhost', to reach the cluster. It no longer supports the last five, and refuses an
+## entry that has one: the cluster isn't asked, and its row goes stale. Pure.
 function cluster_status_keys() {
     return [ 'active', 'clusters', 'queue', 'status_script', 'localhost',
              'name', 'login', 'sshport', 'ssh_host_key_policy', 'remote_exec_overrides',
@@ -1868,7 +1868,12 @@ function run_cluster_edit( $wwwpath, $us3lims, $action, array $names, $source, $
            . " submit_localonly or submit_remoteonly, which drops this change\n";
     }
     ## Why cluster_status.php won't run, '' when it will.
-    $no_status = $skip_status ? '--skip-cluster-status' : ( $active ? '' : "it doesn't read " . implode( ', ', $unread ) );
+    $no_status = '';
+    if ( $skip_status ) {
+        $no_status = '--skip-cluster-status';
+    } elseif ( !$active ) {
+        $no_status = "it doesn't read " . implode( ', ', $unread );
+    }
     if ( !$apply ) {
         if ( !$active && !$unread ) {
             $then = '';
@@ -1987,6 +1992,8 @@ function run_cluster_status( $us3lims, $skip = '' ) {
     echo "\ncluster_status.php, run as us3 for a status row now:\n" . ( trim( $out ) !== '' ? rtrim( $out ) . "\n" : '' );
     if ( $rc !== 0 ) {
         echo "it exited $rc" . ( $err !== '' ? ": $err" : '' ) . "; run it again as us3: $by_hand\n";
+    } elseif ( $err !== '' ) {
+        echo "$err\n";   ## it names an entry it can't ask, and why, on stderr, and goes on to the others
     }
 }
 
