@@ -161,6 +161,35 @@ has $work/out "it exited 1; run it again as us3: sudo -u us3 php /home/us3/lims/
 [ "$(rc)" = 0 ] && ok "and the edit itself still succeeds" || bad "failing status: exit $(rc)"
 status_stub
 
+# --skip-cluster-status: the same change, with cluster_status.php not run and the command to run it printed.
+reset
+tool --activate quiet --skip-cluster-status
+has $work/out "add --apply to make the changes above; cluster_status.php won't run (--skip-cluster-status)" "--skip-cluster-status: the dry run says cluster_status.php won't run"
+hasnt $work/out "and to run cluster_status.php" "and not that it will"
+tool --activate quiet --skip-cluster-status --apply
+[ "$(rc)" = 0 ] && [ "$(entry quiet)" = '{"active":true,"queue":"batch"}' ] && ok "--activate --skip-cluster-status --apply makes the change" || { bad "--skip-cluster-status: exit $(rc), $(entry quiet)"; cat $work/out; }
+hasnt $work/out "stub run by" "and doesn't run cluster_status.php"
+has $work/out "cluster_status.php wasn't run (--skip-cluster-status); to run it: sudo -u us3 php /home/us3/lims/bin/cluster_status.php" "it prints the command to run it"
+tool --deactivate quiet --skip-cluster-status --apply
+[ "$(rc)" = 0 ] && ok "--deactivate takes it too" || { bad "--deactivate --skip-cluster-status: exit $(rc)"; cat $work/out; }
+hasnt $work/out "cluster_status.php" "and, as it never runs cluster_status.php, says nothing of it"
+mkdir ~us3/lims/bin/gridctl && mv ~us3/lims/bin/cluster_status.php ~us3/lims/bin/gridctl/
+tool --add skip1 --from us3iab-node0 --skip-cluster-status --apply
+hasnt $work/out "stub run by" "--add --skip-cluster-status doesn't run it"
+has $work/out "to run it: sudo -u us3 php /home/us3/lims/bin/gridctl/cluster_status.php" "the command names gridctl's own directory when it has one"
+rm -r ~us3/lims/bin/gridctl
+tool --edit us3iab-node0 --set queue=other --skip-cluster-status --apply
+has $work/out "no /home/us3/lims/bin/cluster_status.php, so no status row was written" "with no cluster_status.php, it says so rather than print a command that can't run"
+status_stub
+tool --skip-cluster-status
+has $work/out "--skip-cluster-status goes with --add, --edit, --activate and --deactivate only" "--skip-cluster-status alone is refused"
+tool --skip-cluster-status --compare
+has $work/out "--skip-cluster-status goes with --add, --edit, --activate and --deactivate only" "with --compare too"
+tool --set-from-template global_cluster_abandon_hours --skip-cluster-status
+has $work/out "--set-from-template without --edit copies settings, and goes with --apply only" "with settings too, which never run it"
+tool --slurm-memory-off --skip-cluster-status
+has $work/out "--slurm-memory-off goes with" "and with --slurm-memory-off"
+
 # --edit changes keys of an existing entry: one in place, a new one on a line of its own.
 reset
 tool --edit us3iab-node0 --set maxproc=12 --set tier=local
@@ -174,7 +203,31 @@ want=$(php -r 'include $argv[1]; $e = $cluster_details["us3iab-node0"]; $e["maxp
 [ "$(rc)" = 0 ] && [ "$(entry us3iab-node0)" = "$want" ] && ok "--edit --apply: the entry reads with the keys set" || { bad "--edit: $(entry us3iab-node0)"; cat $work/out; }
 for e in over quiet; do [ "$(entry $e)" = "$(php -r 'include $argv[1]; echo json_encode( $cluster_details[ $argv[2] ] );' $work/gc.php $e)" ] || bad "$e changed"; done; ok "the other entries read as before"
 has $work/out "done: $gc: set maxproc, tier in 'us3iab-node0'" "it says what it set"
-has $work/out "cluster_status.php:  stub run by us3" "an active entry's edit runs cluster_status.php"
+hasnt $work/out "stub run by" "an active entry's edit of keys cluster_status.php doesn't read doesn't run it"
+has $work/out "cluster_status.php wasn't run (it doesn't read maxproc, tier); to run it: sudo -u us3 php /home/us3/lims/bin/cluster_status.php" "it says why, with the command to run it"
+tool --edit us3iab-node0 --set prediction_cluster_name=x
+has $work/out "make the changes above; cluster_status.php won't run (it doesn't read prediction_cluster_name)" "and so does the dry run"
+tool --edit us3iab-node0 --set maxproc=12 --set login=us3@node0 --apply
+has $work/out "cluster_status.php:  stub run by us3" "an active entry's edit of a key it reads (login) runs cluster_status.php"
+tool --edit us3iab-node0 --set login=us3@node0 --set ppn=4 --apply
+hasnt $work/out "stub run by" "a key it reads that already has the value doesn't count"
+has $work/out "(it doesn't read ppn)" "only the changed key is named"
+tool --edit quiet --set active=true --apply
+has $work/out "cluster_status.php:  stub run by us3" "an edit that turns an entry on runs it"
+# remote_exec refuses an entry with one of these removed keys, so the cluster is no longer asked: they count too.
+for k in ssh_connect_timeout ssh_command_timeout ssh_copy_timeout ssh_retries ssh_retry_wait; do
+    reset
+    tool --edit us3iab-node0 --set $k=5 --apply
+    has $work/out "cluster_status.php:  stub run by us3" "an edit of $k, a key remote_exec refuses, runs it"
+done
+# cluster_status.php names an entry it can't ask on stderr and exits 0.
+printf '<?php echo "stub run\\n"; fwrite( STDERR, "cluster_status: cluster us3iab-node0 is not probed: refused\\n" );\n' > ~us3/lims/bin/cluster_status.php
+tool --edit us3iab-node0 --set ssh_retries=6 --apply
+has $work/out "cluster_status: cluster us3iab-node0 is not probed: refused" "what cluster_status.php says of an entry it can't ask is shown, though it exits 0"
+hasnt $work/out "it exited" "and not as a failed run"
+status_stub
+reset
+tool --edit us3iab-node0 --set maxproc=12 --set tier=local --apply
 grep -q "Users can submit" $work/out && bad "--edit printed the add/activate advice" || ok "--edit prints no add/activate advice"
 tool --edit us3iab-node0 --set maxproc=12
 has $work/out "'us3iab-node0' already has maxproc 12" "a key already at that value is said so"
@@ -452,7 +505,13 @@ has $work/out "set status_script in 'anvil', 'expanse'" "--edit repeated is one 
 tool --edit anvil,expanse --set maxtime=60 --apply
 [ "$(rc)" = 0 ] && [ "$(php -r 'include $argv[1]; echo $cluster_details["anvil"]["maxtime"], $cluster_details["expanse"]["maxtime"];' $gc)" = 6060 ] \
     && ok "--edit a,b --set sets the key in each" || { bad "--edit a,b --set: exit $(rc)"; cat $work/out; }
-[ "$(runs)" = 1 ] && ok "and an active one among them runs cluster_status.php once" || bad "ran $(runs) times"
+[ "$(runs)" = 0 ] && ok "and, as cluster_status.php doesn't read maxtime, doesn't run it" || bad "ran $(runs) times"
+tool --edit anvil,anvil-bigmem --set queue=other --apply
+[ "$(runs)" = 1 ] && ok "a key it reads runs it once for both" || { bad "ran $(runs) times"; cat $work/out; }
+nat_reset
+tool --edit us3iab-node0,anvil --set maxtime=60 --set queue=batch
+has $work/out "and to run cluster_status.php as us3 for the entry's status row" "one entry of the list with a changed key it reads is enough (us3iab-node0 already has the queue)"
+hasnt $work/out "won't run" "and the other's keys don't keep it from running"
 
 # A list is all or nothing: one entry that can't be changed, and none is.
 nat_reset
