@@ -181,7 +181,7 @@ pre-upgrade-checkouts.txt; for each file, the oldest of them that names it decid
 except db_config.php, which the backout put back from pre-upgrade-db_config.php:
 
   1. a copy is the original: put global_config.php, listen-config.php,
-     dbinst-base.v1.php, runtime_advisory_<family>.json, known_hosts.<account>,
+     dbinst-base.v1.php, known_hosts.<account>,
      authorized_keys.<account>, crontab, cron.d_<name> (to /etc/cron.d/<name>), us3.crontab and
      lims-common-alias.conf back,
      and each config.<name> to the instance, webinfo or newinst config.php it came from,
@@ -295,11 +295,8 @@ Options
 --skip-deny-backups          : step 7 does not install lims-deny-backups.conf, for a host whose web
                                server refuses backup file names in a way Apache's own files don't
                                show (a proxy in front, say). An installed one is left as it is.
---runtime-advisory dir|off   : turn the runtime advisory pilot on, installing each runtime_advisory_<family>.json
-                               in dir (2DSA, GA, PCSA; checked by common's own loader) to ~us3/lims/etc as
-                               0640, owned by us3 and the web account's primary group, or turn it off ('off'
-                               leaves the installed files). Nothing is installed, and the switch stays as it is,
-                               while any artifact fails its check or gfac.runtime_prediction can't be created.
+--runtime-advisory           : retired; the runtime advisory pilot is turned on and off with
+                               uslims_runtime_advisory.php, not by the upgrade
 
 __EOD;
 
@@ -343,8 +340,6 @@ $status_mode   = false;
 ## --cron-off or --cron-on: 'off', 'on', or '' for a normal run.
 $cron_mode     = '';
 $remove_retired = false;
-$advisory_source     = null;
-$advisory_off        = false;
 ## --skip-deny-backups: step 7 leaves lims-deny-backups.conf out.
 $skip_deny_backups   = false;
 
@@ -438,13 +433,8 @@ while ( count( $u_argv ) && substr( $u_argv[ 0 ], 0, 1 ) == "-" ) {
             $allow_logins = array_merge( $allow_logins, $names );
             break;
         case "--runtime-advisory":
-            $value = rtrim( (string) opt_value( $u_argv, $opt ), '/' );
-            if ( $value === '' ) {
-                error_exit( "--runtime-advisory needs a directory or 'off'" );
-            }
-            $advisory_off    = $value === 'off';
-            $advisory_source = $advisory_off ? null : $value;
-            break;
+            error_exit( "--runtime-advisory is retired: the upgrade no longer turns the runtime advisory pilot on or off."
+                        . " Use php uslims_runtime_advisory.php --status, --enable dir or --disable" );
         case "--site-admin-email":
             $site_admin_email = trim( (string) opt_value( $u_argv, $opt ) );
             if ( preg_match( '/[,;\s]/', $site_admin_email ) ) {
@@ -3569,82 +3559,9 @@ if ( !isset( $gc[ 'default_local_cluster' ] ) || !isset( $active[ $gc[ 'default_
 }
 $host_cluster = $proposal ?? $gc[ 'default_local_cluster' ] ?? null;
 
-## The runtime advisory pilot: its artifacts, its switch and each cluster's scoring name.
-## The table itself is step 5's.
-$advisory_classes = "$wwwpath/common/class/prediction";
+## Whether the runtime advisory is on, for step 5's report on its table. uslims_runtime_advisory.php
+## turns it on and off; the upgrade does not.
 $advisory_on_after = !empty( $gc[ 'global_runtime_advisory_enabled' ] );
-$advisory_asked   = $advisory_source !== null || $advisory_off;
-if ( !is_file( "$advisory_classes/runtime_model.php" ) || !is_file( "$advisory_classes/runtime_cluster_map.php" ) ) {
-    if ( $advisory_asked ) {
-        report( 'FAIL', "--runtime-advisory: $advisory_classes has no runtime advisory;"
-                        . " move common to a release that has it" );
-    }
-} else {
-    require_once "$advisory_classes/runtime_model.php";
-    require_once "$advisory_classes/runtime_cluster_map.php";
-    $advisory_enable = $advisory_off ? false : ( $advisory_source !== null ? true : null );
-    $advisory_held   = false;
-    if ( $advisory_source !== null ) {
-        $advisory_etc   = "$us3_home/lims/etc";
-        $advisory_group = posix_getgrnam( $web_group );
-        $advisory_gid   = $advisory_group === false ? -1 : $advisory_group[ 'gid' ];
-        $advisory_plan  = runtime_advisory_artifact_plan( $advisory_source, $advisory_etc,
-            function ( $path ) { return runtime_model::load( $path ); }, $us3_entry[ 'uid' ], $advisory_gid );
-        foreach ( $advisory_plan as $entry ) {
-            report( $entry[ 1 ], $entry[ 2 ] );
-        }
-        $pilot_sql    = "$wwwpath/common/class/prediction/runtime_pilot_table.sql";
-        $pilot_exists = mysqli_query( $gdb, "SHOW TABLES IN gfac LIKE 'runtime_prediction'" );
-        $table_ready  = ( $pilot_exists && mysqli_num_rows( $pilot_exists ) > 0 )
-                        || gfac_runtime_table_create_privileged( mysqli_grant_rows( $gdb ) );
-        list( $advisory_installs, $advisory_held, $held_report ) = runtime_advisory_installs(
-            $advisory_plan, $gc, $advisory_group !== false, $web_group, $table_ready, $pilot_sql );
-        if ( $held_report !== null ) {
-            report( $held_report[ 0 ], $held_report[ 1 ] );
-        }
-        if ( $advisory_installs && !( $apply && confirm( "Install the runtime advisory artifacts in $advisory_etc?" ) ) ) {
-            $advisory_installs = [];
-            if ( $apply ) {
-                $advisory_held = true;
-                report( 'note', 'the artifacts were not installed, so the runtime advisory switch is left as it is' );
-            }
-        }
-        foreach ( $advisory_installs as $src ) {
-            $dest = "$advisory_etc/" . basename( $src );
-            $tmp  = "$dest.uslims_upgrade-" . getmypid();
-            if ( is_link( $dest ) ) {
-                report( 'FAIL', "$dest is a symlink; remove it by hand and rerun" );
-                $advisory_held = true;
-                continue;
-            }
-            if ( is_file( $dest ) ) {
-                ensure_backup_dir();
-                backup_file( $dest );
-            } else {
-                record_created( $dest );
-            }
-            if ( !copy( $src, $tmp ) || !chown( $tmp, $us3_entry[ 'uid' ] ) || !chgrp( $tmp, $advisory_gid )
-                 || !chmod( $tmp, 0640 ) || !rename( $tmp, $dest ) ) {
-                @unlink( $tmp );
-                report( 'FAIL', "could not install $dest" );
-                $advisory_held = true;
-                continue;
-            }
-            $changes++;
-            report( 'done', "$dest installed" );
-        }
-        if ( $advisory_held ) {
-            $advisory_enable = null;
-        }
-    }
-    list( $advisory_lines, $advisory_reports ) = runtime_advisory_settings( $gc, $advisory_enable, $advisory_held );
-    $advisory_on_after = $advisory_enable === true
-                         || ( $advisory_enable === null && !empty( $gc[ 'global_runtime_advisory_enabled' ] ) );
-    foreach ( $advisory_reports as $r ) {
-        report( $r[ 0 ], $r[ 1 ] );
-    }
-    $managed = array_merge( $managed, $advisory_lines );
-}
 
 $old_cluster_overrides = preg_match( '/^## BEGIN uslims_upgrade\.php settings[^\n]*\n(?:(?!^## END uslims_upgrade\.php settings).)*?^\$cluster_details\s*\[/ms', $gc_text );
 if ( $old_cluster_overrides ) {
@@ -4107,117 +4024,11 @@ foreach ( $elog_targets as $path => $spec ) {
                  : "$path exists but its owner, group or mode could not be set" );
 }
 
-## The families common's runtime advisory serves, one artifact file each.
-function runtime_advisory_families() {
-    return [ '2DSA', 'GA', 'PCSA' ];
-}
-
-## What installing $source_dir's artifacts into $dest_dir means, per family:
-## [ family, status, message, source path to install or null ]. $load reads a
-## file the way the advisory will, throwing for one it could not use. An
-## installed file is ok only with the same sha256 and mode 0640 $uid:$gid.
-function runtime_advisory_artifact_plan( $source_dir, $dest_dir, callable $load, $uid, $gid ) {
-    if ( !is_dir( $source_dir ) ) {
-        return [ [ null, 'FAIL', "--runtime-advisory: $source_dir is not a directory", null ] ];
-    }
-    $plan  = [];
-    $found = false;
-    foreach ( runtime_advisory_families() as $family ) {
-        $name = "runtime_advisory_$family.json";
-        $src  = "$source_dir/$name";
-        $dest = "$dest_dir/$name";
-        if ( !is_file( $src ) ) {
-            if ( is_file( $dest ) ) {
-                $plan[] = [ $family, 'note', "$dest is installed but $source_dir has no $name;"
-                                           . " $family is served from the installed file until it is removed", null ];
-            }
-            continue;
-        }
-        $found = true;
-        try {
-            $declared = (string) $load( $src )->family();
-        } catch ( Throwable $e ) {
-            $plan[] = [ $family, 'FAIL', "$src is not a usable artifact: " . reason( $e->getMessage() ), null ];
-            continue;
-        }
-        if ( $declared !== $family ) {
-            $plan[] = [ $family, 'FAIL', "$src declares family $declared, not $family", null ];
-            continue;
-        }
-        $sha = hash_file( 'sha256', $src );
-        if ( is_file( $dest ) && !is_link( $dest ) && hash_file( 'sha256', $dest ) === $sha
-             && fileowner( $dest ) === $uid && filegroup( $dest ) === $gid && ( fileperms( $dest ) & 07777 ) === 0640 ) {
-            $plan[] = [ $family, 'ok', "$dest is installed (sha256 $sha)", null ];
-        } else {
-            $plan[] = [ $family, 'todo', "install $src as $dest, 0640 (sha256 $sha)", $src ];
-        }
-    }
-    if ( !$found ) {
-        return [ [ null, 'FAIL', "--runtime-advisory: $source_dir has no runtime_advisory_<family>.json for any of "
-                                 . implode( ', ', runtime_advisory_families() ), null ] ];
-    }
-    return $plan;
-}
-
-## Which of the plan's artifacts to install: all or none, decided before any is copied.
-## [ sources, held, [ status, message ] or null ]; held keeps the switch as it is.
-function runtime_advisory_installs( array $plan, array $gc, $group_ok, $group, $table_ready, $pilot_sql ) {
-    if ( !$group_ok ) {
-        return [ [], true, [ 'FAIL', "--runtime-advisory: no '$group' group on this host, so nothing is installed" ] ];
-    }
-    if ( isset( $gc[ 'global_runtime_advisory_artifact' ] ) ) {
-        return [ [], true, [ 'FAIL', 'global_config.php sets $global_runtime_advisory_artifact, so the advisory would not'
-                                   . ' read the artifacts --runtime-advisory installs; nothing is installed. Remove that setting and rerun' ] ];
-    }
-    foreach ( $plan as $entry ) {
-        if ( $entry[ 1 ] === 'FAIL' ) {
-            return [ [], true, [ 'note', 'nothing is installed, and the runtime advisory switch is left as it is,'
-                                       . ' until every artifact above passes' ] ];
-        }
-    }
-    if ( !$table_ready ) {
-        return [ [], true, [ 'FAIL', "--runtime-advisory: gfac.runtime_prediction doesn't exist and the gfac account"
-                                   . " can't create it, so the advisory would record nothing; nothing is installed; "
-                                   . gfac_grants_remedy() . " (the table's SQL: $pilot_sql)" ] ];
-    }
-    return [ array_values( array_filter( array_column( $plan, 3 ) ) ), false, null ];
-}
-
 ## A pilot table the gfac account can't fix: a note while the advisory is off, a FAIL while it is on.
 function runtime_pilot_gap( $message, $advisory_on ) {
     return $advisory_on
         ? [ 'FAIL', "the runtime advisory is on and records nothing until this is fixed: $message" ]
         : [ 'note', $message ];
-}
-
-## The managed global_config.php lines for the runtime advisory, and the reports:
-## [ lines, [ [ status, message ], ... ] ]. $enable is true for --runtime-advisory DIR,
-## false for --runtime-advisory off and null when neither was given. $held: --runtime-advisory
-## DIR was given and held back.
-function runtime_advisory_settings( array $gc, $enable, $held = false ) {
-    $lines   = [];
-    $reports = [];
-    $on      = !empty( $gc[ 'global_runtime_advisory_enabled' ] );
-
-    if ( $enable === true && isset( $gc[ 'global_runtime_advisory_artifact' ] ) ) {
-        $reports[] = [ 'FAIL', 'global_config.php sets $global_runtime_advisory_artifact, so the advisory would not'
-                             . ' read the artifacts --runtime-advisory installs; remove that setting and rerun' ];
-    } elseif ( $enable === true && !$on ) {
-        $lines[]   = '$global_runtime_advisory_enabled = true;';
-        $reports[] = [ 'todo', 'turn the runtime advisory on ($global_runtime_advisory_enabled = true)' ];
-    } elseif ( $enable === false && $on ) {
-        $lines[]   = '$global_runtime_advisory_enabled = false;';
-        $reports[] = [ 'todo', 'turn the runtime advisory off ($global_runtime_advisory_enabled = false)' ];
-    } elseif ( $enable !== null ) {
-        $reports[] = [ 'ok', 'the runtime advisory is already ' . ( $on ? 'on' : 'off' ) ];
-    } elseif ( $held ) {
-        $reports[] = [ 'note', 'the runtime advisory stays ' . ( $on ? 'on' : 'off' ) ];
-    } else {
-        $reports[] = [ 'note', 'the runtime advisory is ' . ( $on ? 'on' : 'off' )
-                             . ' on this host; --runtime-advisory DIR|off changes it' ];
-    }
-
-    return [ $lines, $reports ];
 }
 
 ## Classifies the outcome of actually running gfac.runtime_prediction's
