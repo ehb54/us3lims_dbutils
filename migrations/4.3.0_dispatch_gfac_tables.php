@@ -32,7 +32,8 @@ return [
         ## Checked in --check too, so --check reports what --apply would fail on.
         if ( !gfac_runtime_table_create_privileged( mysqli_grant_rows( $gdb ) ) ) {
             ## A tool, not hand-typed SQL (ultrascan-tickets#1406); with CREATE, --apply makes the tables.
-            report( 'FAIL', 'the job-tracking database account (gfac) cannot create tables; ' . gfac_grants_remedy() );
+            ## The us3lims-roles install play finds this FAIL by the words 'the gfac account cannot'.
+            report( 'FAIL', 'the gfac account cannot create tables; ' . gfac_grants_remedy() );
             return;
         }
         report( 'todo', 'create job-tracking database dispatch tables: ' . implode( '; ', $missing ) );
