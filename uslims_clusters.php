@@ -2342,10 +2342,8 @@ function check_global_config() {
     global $class_dir;
     global $errors;
     global $debug;
-    global $fmt;
     global $global_config_file;
     global $global_cluster_details;
-    global $onlyactive;
     
     if ( !isset( $errors ) ) {
         $errors = '';
@@ -2390,76 +2388,76 @@ function check_global_config() {
 
     $global_cluster_details = $cluster_details;
 
-    $reqkey = [
-        'active'
-        ,'airavata'
-        ,'name'
-        ,'submithost'
-        ,'userdn'
-        ,'submittype'
-        ,'httpport'
-        ,'workdir'
-        ,'sshport'
-        ,'queue'
-        ,'maxtime'
-        ,'ppn'
-        ,'ppbj'
-        ,'maxproc'
-        ];
+    list_cluster_config( $cluster_details );
+}
 
-    $reqkey_metascheduler = [
-        'active'
-        ,'name'
-        ,'airavata'
-        ,'clusters'
-        ];
-
-    $msg = (object)[];
-    
-    ksort( $cluster_details );
-
-    foreach ( $cluster_details as $k => $v ) {
-        ## message table fields
-
-        $msg->cluster = $k;
-        $msg->active   = array_key_exists( 'active',   $v ) ? boolstr( $v['active'],   'True', 'False' ) : 'Missing';
-        $msg->airavata = array_key_exists( 'airavata', $v ) ? boolstr( $v['airavata'], 'True', 'False' ) : 'Missing';
-        $msg->pmg      = boolstr( array_key_exists( 'pmg',     $v ) && $v['pmg'],     'True', 'False' );
-        $msg->pmgonly  = boolstr( array_key_exists( 'pmgonly', $v ) && $v['pmgonly'], 'True', 'False' );
-        $msg->issues   = '';
-        if ( array_key_exists( 'airavata', $v ) && array_key_exists( 'clusters', $v ) ) {
-            $msg->airavata = sprintf( "Meta[%d]", count( $v['clusters'] ) );
-            foreach ( $v['clusters'] as $v2 ) {
-                if ( !array_key_exists( $v2, $cluster_details ) ) {
-                    $msg->issues .= "meta $v2 missing. ";
-                } elseif ( !array_key_exists( 'active', $cluster_details[$v2] ) ) {
-                    $msg->issues .= "meta $v2 missing 'active' key. ";
-                } elseif ( !$cluster_details[$v2]['active'] ) {
-                    $msg->issues .= "meta $v2 is not active. ";
-                }
-            }
+## A pool is defined by its members, independently of any instance overrides.
+function cluster_pool_issues( $members, $details ) {
+    if ( !is_array( $members ) ) {
+        return "'clusters' is not an array. ";
+    }
+    $issues = '';
+    foreach ( $members as $member ) {
+        if ( !is_string( $member ) && !is_int( $member ) ) {
+            $issues .= "'clusters' has a member that is not a cluster name. ";
+        } elseif ( !array_key_exists( $member, $details ) ) {
+            $issues .= "meta $member missing. ";
+        } elseif ( !is_array( $details[$member] ) ) {
+            $issues .= "meta $member is not an array. ";
+        } elseif ( !array_key_exists( 'active', $details[$member] ) ) {
+            $issues .= "meta $member missing 'active' key. ";
+        } elseif ( !$details[$member]['active'] ) {
+            $issues .= "meta $member is not active. ";
         }
-        
-        ## do all required keys exist for this cluster?
-        foreach ( array_key_exists( "clusters", $v )
-                  ? $reqkey_metascheduler
-                  : $reqkey
-                  as $key ) {
-            if ( !array_key_exists( $key, $v ) ) {
-                $msg->issues .= "missing '$key' ";
-            }
+    }
+    return $issues;
+}
+
+function cluster_config_row( $name, $entry, $details, $overrides ) {
+    if ( !is_array( $entry ) ) {
+        return [ $name, 'False', 'cluster', 'n/a', 'n/a', 'cluster entry is not an array. ' ];
+    }
+    $active = array_key_exists( 'active', $entry ) ? boolstr( $entry['active'], 'True', 'False' ) : 'Missing';
+    $type = 'cluster';
+    $issues = '';
+    $required = [ 'active', 'name', 'workdir', 'sshport', 'queue', 'maxtime', 'ppn', 'ppbj', 'maxproc' ];
+    if ( array_key_exists( 'clusters', $entry ) ) {
+        $members = $entry['clusters'];
+        $type = is_array( $members ) ? sprintf( "Meta[%d]", count( $members ) ) : 'Meta[?]';
+        $issues = cluster_pool_issues( $members, $details );
+        $required = [ 'active', 'name', 'clusters' ];
+    }
+
+    ## An instance can disable a global entry but cannot enable an inactive one.
+    if ( $overrides !== null ) {
+        if ( !array_key_exists( $name, $overrides ) ) {
+            $active = 'False';
+            $issues .= 'not in $cluster_configuration. ';
+        } elseif ( !is_array( $overrides[$name] ) ) {
+            $active = 'False';
+            $issues .= '$cluster_configuration for this entry is corrupt (not an array). ';
+        } elseif ( empty( $overrides[$name]['active'] ) ) {
+            $active = 'False';
         }
-        if ( !$onlyactive ||
-             $msg->active == 'True' ) {
-            echo sprintf(
-                $fmt
-                ,$msg->cluster
-                ,$msg->active
-                ,$msg->airavata
-                ,$msg->pmg
-                ,$msg->pmgonly
-                ,$msg->issues
-                );
+    }
+
+    foreach ( $required as $key ) {
+        if ( !array_key_exists( $key, $entry ) ) {
+            $issues .= "missing '$key' ";
+        }
+    }
+    return [ $name, $active, $type, boolstr( !empty( $entry['pmg'] ), 'True', 'False' ),
+             boolstr( !empty( $entry['pmgonly'] ), 'True', 'False' ), $issues ];
+}
+
+function list_cluster_config( $details, $overrides = null ) {
+    global $fmt, $onlyactive;
+
+    ksort( $details );
+    foreach ( $details as $name => $entry ) {
+        $row = cluster_config_row( $name, $entry, $details, $overrides );
+        if ( !$onlyactive || $row[1] === 'True' ) {
+            vprintf( $fmt, $row );
         }
     }
 }
@@ -2494,7 +2492,7 @@ function check_cluster_status() {
 
         $msg->cluster  = $k;
         $msg->active   = array_key_exists( 'active', $v ) ? boolstr( $v['active'], 'True', 'False' ) : 'Missing';
-        $msg->airavata = 'n/a';
+        $msg->type     = 'cluster';
         $msg->pmg      = 'n/a';
         $msg->pmgonly  = 'n/a';
         $msg->issues   = '';
@@ -2515,7 +2513,7 @@ function check_cluster_status() {
                 $fmt
                 ,$msg->cluster
                 ,$msg->active
-                ,$msg->airavata
+                ,$msg->type
                 ,$msg->pmg
                 ,$msg->pmgonly
                 ,$msg->issues
@@ -2527,8 +2525,6 @@ function check_cluster_status() {
 function check_db_config( $use_db, $full_path ) {
     global $class_dir;
     global $errors;
-    global $fmt;
-    global $onlyactive;
     global $debug;
     
     if ( !isset( $errors ) ) {
@@ -2616,95 +2612,7 @@ function check_db_config( $use_db, $full_path ) {
         return;
     }
 
-    $reqkey = [
-        'active'
-        ,'airavata'
-        ,'name'
-        ,'submithost'
-        ,'userdn'
-        ,'submittype'
-        ,'httpport'
-        ,'workdir'
-        ,'sshport'
-        ,'queue'
-        ,'maxtime'
-        ,'ppn'
-        ,'ppbj'
-        ,'maxproc'
-        ];
-
-    $reqkey_metascheduler = [
-        'active'
-        ,'name'
-        ,'airavata'
-        ,'clusters'
-        ];
-
-    $msg = (object)[];
-    
-    ksort( $cluster_details );
-
-    foreach ( $cluster_details as $k => $v ) {
-        ## message table fields
-
-        $msg->cluster = $k;
-        $msg->active   = array_key_exists( 'active',   $v ) ? boolstr( $v['active'],   'True', 'False' ) : 'Missing';
-        $msg->airavata = array_key_exists( 'airavata', $v ) ? boolstr( $v['airavata'], 'True', 'False' ) : 'Missing';
-        $msg->pmg      = boolstr( array_key_exists( 'pmg',     $v ) && $v['pmg'],     'True', 'False' );
-        $msg->pmgonly  = boolstr( array_key_exists( 'pmgonly', $v ) && $v['pmgonly'], 'True', 'False' );
-        $msg->issues   = '';
-        if ( array_key_exists( 'airavata', $v ) && array_key_exists( 'clusters', $v ) ) {
-            $msg->airavata = sprintf( "Meta[%d]", count( $v['clusters'] ) );
-            foreach ( $v['clusters'] as $v2 ) {
-                if ( !array_key_exists( $v2, $cluster_details ) ) {
-                    $msg->issues .= "meta $v2 missing. ";
-                } elseif ( !array_key_exists( 'active', $cluster_details[$v2] ) ) {
-                    $msg->issues .= "meta $v2 missing 'active' key. ";
-                } elseif ( !$cluster_details[$v2]['active'] ) {
-                    $msg->issues .= "meta $v2 is not active. ";
-                }
-            }
-        }
-
-        ## is this present in $cluster_configuration ?
-        if ( !array_key_exists( $k, $cluster_configuration ) ) {
-            $msg->active = "False";
-            $msg->issues = "not in \$cluster_configuration. "; 
-        } else {
-            if ( !is_array( $cluster_configuration[$k] ) ) {
-                $msg->active = "False";
-                $msg->issues = "\$cluster_configuration for this entry is corrupt (not an array). "; 
-            }
-            
-            if ( !array_key_exists( 'active', $cluster_configuration[$k] ) ||
-                 $cluster_configuration[$k]['active'] == false
-                ) {
-                $msg->active = "False";
-            }
-        }
-
-        ## do all required keys exist for this cluster?
-        foreach ( array_key_exists( "clusters", $v )
-                  ? $reqkey_metascheduler
-                  : $reqkey
-                  as $key ) {
-            if ( !array_key_exists( $key, $v ) ) {
-                $msg->issues .= "missing '$key' ";
-            }
-        }
-        if ( !$onlyactive ||
-             $msg->active == 'True' ) {
-            echo sprintf(
-                $fmt
-                ,$msg->cluster
-                ,$msg->active
-                ,$msg->airavata
-                ,$msg->pmg
-                ,$msg->pmgonly
-                ,$msg->issues
-                );
-        }
-    }
+    list_cluster_config( $cluster_details, $cluster_configuration );
 }
 
 $fmt  = " %-18s | %-8s | %-8s | %-8s | %-8s | %s\n";
@@ -2714,7 +2622,7 @@ $header =
         $fmt
         ,"cluster"
         ,"active"
-        ,"airavata"
+        ,"type"
         ,"pmg"
         ,"pmgonly"
         ,"issues"
