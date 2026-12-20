@@ -205,4 +205,17 @@ php $UP --check --web-user us3 > /var/tmp/cs-check4.out 2>&1
     && ok "--check passes once the server's default is utf8mb4" || { bad "--check with the server's default switched"; cat /var/tmp/cs-check4.out; }
 $M -e "DROP DATABASE newus3; ALTER DATABASE uslims3_T CHARACTER SET latin1 COLLATE latin1_swedish_ci; SET GLOBAL character_set_server = latin1, collation_server = latin1_swedish_ci"
 
+# A webinfo that is an untracked copy (copied into place years ago: no .git, no VERSION), ultrascan-tickets#1449: step 0
+# says it is not a checkout, names its repository, and gives the command that makes it one in place.
+mv /srv/www/htdocs/uslims3/.git /var/tmp/webinfo.git
+mv /srv/www/htdocs/uslims3/VERSION /var/tmp/webinfo.VERSION
+php $UP --check --web-user us3 > /var/tmp/plain-webinfo.out 2>&1
+has /var/tmp/plain-webinfo.out "webinfo (/srv/www/htdocs/uslims3) has no readable VERSION (not a git checkout)" "step 0 says an untracked webinfo copy is not a git checkout"
+has /var/tmp/plain-webinfo.out '$repo_branches["https://github.com/ehb54/us3lims_webinfo.git"]' "... names its repository, us3lims_webinfo"
+has /var/tmp/plain-webinfo.out "/srv/www/htdocs/uslims3 is not a git checkout (an untracked copy of us3lims_webinfo)" "... in the remedy too"
+has /var/tmp/plain-webinfo.out "php uslims_git_info.php --checkout-in-place '/srv/www/htdocs/uslims3'" "... with the command that makes it a checkout in place"
+grep -qF 'ehb54/.git' /var/tmp/plain-webinfo.out && bad "the remedy still names an empty repository (ehb54/.git)" || ok "... and no empty repository name"
+mv /var/tmp/webinfo.git /srv/www/htdocs/uslims3/.git
+mv /var/tmp/webinfo.VERSION /srv/www/htdocs/uslims3/VERSION
+
 exit $fail

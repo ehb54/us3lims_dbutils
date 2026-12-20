@@ -716,3 +716,50 @@ function row_version_import_complete( $conn, $db, $sql_dir, $mysql, $instance_li
     }
     return '';
 }
+
+function load_instance_sql_file( $sql_dir, $mysql, $file ) {
+    $cmd = "cd " . shell_word( $sql_dir ) . " && $mysql < " . shell_word( $file );
+    echo "running: $cmd\n";
+    $res = run_cmd( $cmd );
+    if ( trim( $res ) !== '' ) {
+        echo "command returns: $res\n";
+    }
+}
+
+## Both importers seed a new instance before loading its data. Old dumps can
+## contain duplicate links and solution GUIDs. Restore those keys after import.
+function prepare_instance_data_load( $db, $sql_dir, $mysql ) {
+    global $db_handle;
+    sql_identifier_or_die( $db );
+    load_instance_sql_file( $sql_dir, $mysql, 'us3.sql' );
+    check_db();
+    $tables = [ 'abstractCenterpiece', 'abstractRotor', 'bufferComponent', 'editedData', 'lab', 'rotor', 'rotorCalibration' ];
+    foreach ( $tables as $table ) {
+        if ( rv_rows( $db_handle, "DELETE FROM `$db`.`$table`" ) === null ) {
+            error_exit( "could not clear $db.$table: " . mysqli_error( $db_handle ) );
+        }
+    }
+    if ( !prepare_imported_instance_schema( $db_handle, $db ) ) {
+        error_exit( "could not prepare $db for import: " . mysqli_error( $db_handle ) );
+    }
+    list( $relaxed, $why ) = row_version_import_relax( $db_handle, $db );
+    if ( !$relaxed ) {
+        error_exit( "could not prepare $db for import: $why" );
+    }
+}
+
+## Load the procedures only after text repairs. The GMP evidence triggers
+## refuse updates once installed. Record the result with the instance account.
+function finish_instance_data_load( $db, $sql_dir, $mysql, $dbhost, $dbuser, $dbpasswd ) {
+    global $db_handle;
+    load_instance_sql_file( $sql_dir, $mysql, 'us3_procedures.sql' );
+    check_db();
+    $link = @mysqli_connect( $dbhost, $dbuser, $dbpasswd, $db );
+    try {
+        return row_version_import_complete( $db_handle, $db, $sql_dir, $mysql, $link );
+    } finally {
+        if ( $link ) {
+            mysqli_close( $link );
+        }
+    }
+}

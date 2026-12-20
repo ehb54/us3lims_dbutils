@@ -21,14 +21,13 @@ $util_backup_dir = __DIR__ . '/backups';
 $apply = in_array('--apply', $argv, true);
 $convert_http = in_array('--convert-http', $argv, true);
 $assume_yes = true;
-$advisory_off = false;
 $remove_retired = in_array('--remove-retired', $argv, true);
 $single_tenant = null;
 $web_user = 'us3';
 $local_cluster = $convert_http ? 'us3iab-node0' : 'node';
 if (in_array('--no-local-cluster', $argv, true)) { $local_cluster = null; }
 if ($convert_http) { $single_tenant = true; }
-$site_admin_email = $advisory_source = $cluster_values_file = null;
+$site_admin_email = $cluster_values_file = null;
 $old_listen = ['admin_email' => 'admin@example.test'];
 $failures = $pending = $needs_input = $changes = 0;
 PHP
@@ -217,6 +216,15 @@ done
         if ($n !== 9 || $cluster_details["us3iab-node0"]["env_script_lines"] !== "roles MPI"
             || $global_max_run_time_hours !== 0 || $global_max_queue_time_hours !== 0) { exit(1); }
         echo "All nine legacy national entries retained their site login and work directory.\n";' "$config"
+    # A converted entry says it is no longer a gateway's (ultrascan-tickets#1449): 'airavata' => true becomes false.
+    php -r 'require "before.php"; $old = $cluster_details; require $argv[1]; $left = []; $n = 0;
+        foreach ($old as $name => $entry) {
+            if (($entry["submittype"] ?? "") !== "http" || empty($entry["airavata"]) || $cluster_details[$name]["submittype"] !== "slurm") { continue; }
+            ++$n;
+            if (($cluster_details[$name]["airavata"] ?? null) !== false) { $left[] = $name; }
+        }
+        if ($n !== 9 || $left) { echo "airavata left on: " . implode(", ", $left) . " ($n converted)\n"; exit(1); }
+        echo "All nine converted entries have airavata false.\n";' "$config"
 }
 # The same conversion against a template that carries the community accounts' values instead of
 # placeholders (ultrascan-tickets#1273): an entry keeps its own login, account, workdir and

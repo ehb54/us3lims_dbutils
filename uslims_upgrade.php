@@ -21,6 +21,7 @@ $self = __FILE__;
 require_once __DIR__ . "/utility.php";
 require_once __DIR__ . "/migrations.php";
 require_once __DIR__ . "/charset.php";
+require_once __DIR__ . "/webroot_backups.php";
 
 ## Report failed connections and queries as values, not exceptions (PHP 8.1+)
 mysqli_report( MYSQLI_REPORT_OFF );
@@ -54,7 +55,9 @@ cannot show is this one. A leftover docroot without a database is a note and is 
 README.md's "Instance discovery during upgrades" has the rules.
 
 The last step runs dbinst's tools/check_installation.php and reports each failure it finds (an
-unedited CHANGE-ME placeholder, a missing overlay) as a note; it changes nothing.
+unedited CHANGE-ME placeholder, a missing overlay) as a note; it changes nothing. A backup copy of a
+credential file in the web root (config.php~, global_config.php.bak) is a failure instead: step 7
+lists each one, and uslims_webroot_backups.php moves them out.
 
 This script changes this host's configuration, plus one schema fix step 9 runs inside
 each dbinstance (see below). Otherwise, the stack code and the database schema are
@@ -132,7 +135,15 @@ Steps
 7 : installs the Content-Security-Policy as Report-Only unless a policy is already
     configured (enforcing it is a later step), and installs the /common/{css,images,js}
     Apache alias us3lims-roles' config-lims-apache role normally provides, unless one is
-    already configured -- without it, every page's CSS/images/JS 404 after a hand upgrade
+    already configured -- without it, every page's CSS/images/JS 404 after a hand upgrade.
+    Installs lims-deny-backups.conf, which makes Apache refuse every name under the web root
+    that ends in ~, .bak, .orig, .save or .swp or starts or ends with #, unless Apache already
+    applies that same rule to every request under the web root (--skip-deny-backups leaves it
+    out). It is enabled, checked with apachectl configtest and read back from Apache's own
+    configuration, or else taken out again (or the one it replaced put back, enabled or
+    disabled as it was). Then FAILs each backup copy of a
+    credential file (config.php, global_config.php, listen-config.php, any .ini) in the web
+    root: Apache sends those as plain text. uslims_webroot_backups.php --apply moves them out
 8 : verifies the result, including that every active cluster passes the submission
     sizing gate rather than refusing every job
 9 : creates the gfac dispatch tables (us3_sql's gfac/gfac_dispatch.sql) and adds
@@ -148,7 +159,8 @@ Steps
     loads the release's stored procedures (us3_procedures.sql) and row-version triggers
     (us3_row_version_triggers.sql) when they are not this release's, and checks every
     row-version table has its columns and triggers
-10: runs dbinst's tools/check_installation.php and reports what it finds as notes
+10: runs dbinst's tools/check_installation.php and reports what it finds as notes, except a
+    backup copy of a credential file that step 7 did not list, which is a FAIL
 
 Undoing it
 
@@ -169,7 +181,7 @@ pre-upgrade-checkouts.txt; for each file, the oldest of them that names it decid
 except db_config.php, which the backout put back from pre-upgrade-db_config.php:
 
   1. a copy is the original: put global_config.php, listen-config.php,
-     dbinst-base.v1.php, runtime_advisory_<family>.json, known_hosts.<account>,
+     dbinst-base.v1.php, known_hosts.<account>,
      authorized_keys.<account>, crontab, cron.d_<name> (to /etc/cron.d/<name>), us3.crontab and
      lims-common-alias.conf back,
      and each config.<name> to the instance, webinfo or newinst config.php it came from,
@@ -180,7 +192,9 @@ except db_config.php, which the backout put back from pre-upgrade-db_config.php:
      lims-csp.conf and lims-common-alias.conf (Debian: "a2disconf" each first);
   3. the circuit-breaker, dispatch spool and ssh-control directories, elog.txt and
      elog_hmac_key, the accounts' id_ed25519 keys and ~us3/lims/etc/config/instances can all
-     stay: a release before 4.3.0 doesn't use them, or appends to elog.txt.
+     stay: a release before 4.3.0 doesn't use them, or appends to elog.txt. So can step 7's
+     lims-deny-backups.conf when this script created it (a copy in the backup directory means
+     it replaced one: put that back), since no release serves backup files.
 
 Restoring the full backup undoes all of this in the databases. Without it, nothing else
 needs undoing there, with these exceptions. Step 9's dispatch tables (the 6
@@ -250,8 +264,8 @@ Options
                                (also one its sbatch_directives charge, which then replaces an
                                account that is only a TODO), workdir and env_script_lines; the
                                template's fill in those it lacks (or has only a TODO for), and the
-                               cluster's partition and limits come from the template. Conversion
-                               leaves the entry inactive: check its values, then turn it on with
+                               cluster's partition and limits come from the template; submittype
+                               becomes 'slurm' and 'airavata' false. Conversion leaves the entry inactive: check its values, then turn it on with
                                uslims_clusters.php (--activate name).
 --remove-retired             : remove the inactive cluster entries that are left over from Airavata or
                                another scheduler, and have
@@ -267,6 +281,9 @@ Options
 --site-admin-email address   : who receives the site's submission-failure and outage notices
                                (\$global_site_admin_email); sets or changes it. Needed when listen-config.php
                                still has the roles' former default address, which it then also replaces there.
+                               One address only: common and gridctl also send those notices from it (From:,
+                               Reply-To:), where a list is not a valid address. For several recipients, give
+                               a mail alias or list that forwards to them.
 --single-tenant yes|no       : yes on an appliance (one institution), no on a shared host; sets or changes it.
                                'no' also downgrades a busy sinfo node from this run's own FAIL to a note,
                                since someone else's work on a shared cluster is not this upgrade's business
@@ -275,11 +292,11 @@ Options
                                monitor; step 1 still lists it, as a note. Any other user's session still fails
                                step 1. Repeatable. LIMS_ALLOW_LOGINS in the environment (comma-separated) adds
                                to it.
---runtime-advisory dir|off   : turn the runtime advisory pilot on, installing each runtime_advisory_<family>.json
-                               in dir (2DSA, GA, PCSA; checked by common's own loader) to ~us3/lims/etc as
-                               0640, owned by us3 and the web account's primary group, or turn it off ('off'
-                               leaves the installed files). Nothing is installed, and the switch stays as it is,
-                               while any artifact fails its check or gfac.runtime_prediction can't be created.
+--skip-deny-backups          : step 7 does not install lims-deny-backups.conf, for a host whose web
+                               server refuses backup file names in a way Apache's own files don't
+                               show (a proxy in front, say). An installed one is left as it is.
+--runtime-advisory           : retired; the runtime advisory pilot is turned on and off with
+                               uslims_runtime_advisory.php, not by the upgrade
 
 __EOD;
 
@@ -323,8 +340,8 @@ $status_mode   = false;
 ## --cron-off or --cron-on: 'off', 'on', or '' for a normal run.
 $cron_mode     = '';
 $remove_retired = false;
-$advisory_source     = null;
-$advisory_off        = false;
+## --skip-deny-backups: step 7 leaves lims-deny-backups.conf out.
+$skip_deny_backups   = false;
 
 ## The user names in a comma-separated list, or a clear error. who(1) lists a session by user
 ## name and terminal; only the name is matched, so a terminal ('tty1', 'pts/2') is refused.
@@ -386,6 +403,9 @@ while ( count( $u_argv ) && substr( $u_argv[ 0 ], 0, 1 ) == "-" ) {
         case "--remove-retired":
             $remove_retired = true;
             break;
+        case "--skip-deny-backups":
+            $skip_deny_backups = true;
+            break;
         case "--www":
             $wwwpath = rtrim( opt_value( $u_argv, $opt ), '/' );
             if ( $wwwpath === '' ) {
@@ -413,15 +433,15 @@ while ( count( $u_argv ) && substr( $u_argv[ 0 ], 0, 1 ) == "-" ) {
             $allow_logins = array_merge( $allow_logins, $names );
             break;
         case "--runtime-advisory":
-            $value = rtrim( (string) opt_value( $u_argv, $opt ), '/' );
-            if ( $value === '' ) {
-                error_exit( "--runtime-advisory needs a directory or 'off'" );
-            }
-            $advisory_off    = $value === 'off';
-            $advisory_source = $advisory_off ? null : $value;
-            break;
+            error_exit( "--runtime-advisory is retired: the upgrade no longer turns the runtime advisory pilot on or off."
+                        . " Use php uslims_runtime_advisory.php --status, --enable dir or --disable" );
         case "--site-admin-email":
             $site_admin_email = trim( (string) opt_value( $u_argv, $opt ) );
+            if ( preg_match( '/[,;\s]/', $site_admin_email ) ) {
+                error_exit( "--site-admin-email takes one address, not '$site_admin_email': common and gridctl also send"
+                            . " the notices from it, where a list is not a valid address. For several recipients, give"
+                            . " a mail alias or list that forwards to them" );
+            }
             if ( !filter_var( $site_admin_email, FILTER_VALIDATE_EMAIL ) && $site_admin_email !== 'root@localhost' ) {
                 error_exit( "--site-admin-email takes an email address, not '$site_admin_email'" );
             }
@@ -1018,6 +1038,38 @@ function write_file( $path, $contents, $verify = true ) {
 ## stdout and $errors its stderr, kept apart so a caller can both read a value
 ## the command printed and report why it failed. ssh writes banners and warnings
 ## to stderr, so merging the two would corrupt a parsed result.
+## The "key value" lines "ssh -G" prints, keys lowercased, the first of a repeated key kept. Pure.
+function ssh_g_values( $text ) {
+    $values = [];
+    foreach ( explode( "\n", (string) $text ) as $line ) {
+        if ( preg_match( '/^(\S+)\s+(.*\S)\s*$/', $line, $m ) && !array_key_exists( strtolower( $m[ 1 ] ), $values ) ) {
+            $values[ strtolower( $m[ 1 ] ) ] = $m[ 2 ];
+        }
+    }
+    return $values;
+}
+
+## Where an account's ssh reaches a login, from its "ssh -G" values $g (an alias in its ~/.ssh/config,
+## HostName and Port, maps the login's host to another): [ 'host', 'port', 'lookup', 'alias' ]. lookup is
+## the name ssh looks the host key up under in known_hosts and ssh-keyscan's lines carry: HostKeyAlias
+## when set, else host, as [host]:port off port 22. Without $g, the login's $host and $port. Pure.
+function ssh_host_key_target( array $g, $host, $port ) {
+    $host  = isset( $g[ 'hostname' ] ) && $g[ 'hostname' ] !== '' ? $g[ 'hostname' ] : (string) $host;
+    $port  = isset( $g[ 'port' ] ) && ctype_digit( $g[ 'port' ] ) ? (int) $g[ 'port' ] : (int) $port;
+    $alias = isset( $g[ 'hostkeyalias' ] ) && strtolower( $g[ 'hostkeyalias' ] ) !== 'none' ? $g[ 'hostkeyalias' ] : '';
+    return [ 'host' => $host, 'port' => $port, 'alias' => $alias,
+             'lookup' => $alias !== '' ? $alias : ( $port === 22 ? $host : "[$host]:$port" ) ];
+}
+
+## ssh-keyscan's $keys, each line's host field put as $target's lookup name (HostKeyAlias), so ssh finds
+## them; unchanged without an alias. Pure.
+function host_keys_for_target( $keys, array $target ) {
+    if ( $target[ 'alias' ] === '' ) {
+        return $keys;
+    }
+    return preg_replace( '/^[^#\s]\S*(?=\s)/m', $target[ 'alias' ], (string) $keys );
+}
+
 function run_as( $account, $cmd, &$output = null, &$errors = null ) {
     list( $out, $err, $rc ) = capture( 'su -s /bin/sh ' . escapeshellarg( $account ) . ' -c ' . escapeshellarg( $cmd ) );
     $output = trim( $out );
@@ -1320,11 +1372,42 @@ function heartbeat_cron_line( $script ) {
     return "*/5 * * * * us3 /usr/bin/php $script >/dev/null 2>&1";
 }
 
-## /etc/crontab's text with the heartbeat line added at its end, off like the other LIMS lines while the
-## host is idle, so it comes back on with them. Ends in a newline, which cron needs. Pure.
+## The comment line above the heartbeat line in /etc/crontab, as the other LIMS lines have one. Pure.
+function heartbeat_cron_comment() {
+    return "# LIMS dispatch heartbeat check (uslims_upgrade.php): every 5 minutes, alerts the site administrator"
+         . " when the dispatch worker has stopped";
+}
+
+## /etc/crontab's text with the heartbeat line added at its end, below its comment line, off like the other
+## LIMS lines while the host is idle, so it comes back on with them. Ends in a newline, which cron needs. Pure.
 function crontab_with_heartbeat( $text, $script ) {
     $base = rtrim( (string) $text, "\n" );
-    return ( $base === '' ? '' : "$base\n" ) . lims_upgrade_cron_mark() . heartbeat_cron_line( $script ) . "\n";
+    return ( $base === '' ? '' : "$base\n" ) . heartbeat_cron_comment() . "\n"
+         . lims_upgrade_cron_mark() . heartbeat_cron_line( $script ) . "\n";
+}
+
+## /etc/crontab's $text with heartbeat_cron_comment() put above each heartbeat line an earlier run added
+## (heartbeat_cron_line(), marked or not) that has no comment line right above it. A comment there of
+## any kind (us3lims-roles' "#Ansible: ..." among them) is left as it is. $added: how many. Pure.
+function crontab_heartbeat_commented( $text, $script, &$added = null ) {
+    $added = 0;
+    $mark  = lims_upgrade_cron_mark();
+    $lines = explode( "\n", (string) $text );
+    $out   = [];
+    foreach ( $lines as $i => $line ) {
+        $bare = strpos( $line, $mark ) === 0 ? substr( $line, strlen( $mark ) ) : $line;
+        if ( trim( $bare ) === heartbeat_cron_line( $script ) ) {
+            $above = $i > 0 ? trim( $lines[ $i - 1 ] ) : '';
+            $comment = $above !== '' && $above[ 0 ] === '#' && strpos( $above, $mark ) !== 0
+                       && lims_cron_line_program( $above, true, $account, true ) === '';
+            if ( !$comment ) {
+                $out[] = heartbeat_cron_comment();
+                ++$added;
+            }
+        }
+        $out[] = $line;
+    }
+    return implode( "\n", $out );
 }
 
 ## A live LIMS cron line: one that runs a LIMS program (lims_cron_line_program()), as step 1's idle check
@@ -2142,6 +2225,35 @@ function processes( $regex ) {
     return $found;
 }
 
+## The processes running a program from /opt/ultrascan3/bin, in "ps -eo pid=,user=,args=" $ps_output:
+## [ pid => [ 'user' => name, 'program' => the program's file name ] ]. This script's own process and
+## its parent ($mine) are left out. Pure.
+function ultrascan_processes( $ps_output, array $mine = [] ) {
+    $found = [];
+    foreach ( explode( "\n", (string) $ps_output ) as $line ) {
+        if ( !preg_match( '#^\s*(\d+)\s+(\S+)\s+/opt/ultrascan3/bin/(\S+)#', $line, $m ) || in_array( (int) $m[ 1 ], $mine, true ) ) {
+            continue;
+        }
+        $found[ (int) $m[ 1 ] ] = [ 'user' => $m[ 2 ], 'program' => basename( $m[ 3 ] ) ];
+    }
+    return $found;
+}
+
+## ultrascan_processes() as one line per user, so an operator can tell the users' desktops from
+## analysis jobs: "alice: us (pid 4100), us_somo (pid 4105)". Pure.
+function ultrascan_process_lines( array $found ) {
+    $by_user = [];
+    foreach ( $found as $pid => $p ) {
+        $by_user[ $p[ 'user' ] ][] = "{$p['program']} (pid $pid)";
+    }
+    ksort( $by_user );
+    $lines = [];
+    foreach ( $by_user as $user => $programs ) {
+        $lines[] = "$user: " . implode( ', ', $programs );
+    }
+    return $lines;
+}
+
 ## The running jobmonitors, each as [ pid, db, gfacID ]. $error is set when the
 ## process list could not be read, which must not read as "none running".
 function jobmonitors( &$error = null ) {
@@ -2163,11 +2275,50 @@ function jobmonitors( &$error = null ) {
     return $jms;
 }
 
-## Cleanup claims that are still live: taken within the hour, or whose owning
-## process is still alive. An older claim with a dead owner was abandoned.
-function cleanup_claims( $us3_home ) {
+## The job log directories where a live cleanup claim can be, under $joblog (~us3/lims/etc/joblog). gridctl
+## takes a job's claim only while gfac.analysis lists the job (resolve_and_cleanup_job() counts its row
+## first), and its holder, a jobmonitor, deletes that row just before it lets the claim go. So a live
+## claim is in the directory of a job in $rows (gfac.analysis: us3_db, gfacID, cluster,
+## metaschedulerClusterExecuting) or of one a running jobmonitor names ($monitors: db, gfacID). gridctl
+## names a job's directory <gfacID> or <gfacID>@<cluster>. Only those directories are looked at, not
+## every job's: a host keeps one for each job it has ever run (ultrascan-tickets#1449). The database's
+## directory is read only when a job of it is named, without a look into each job's.
+function cleanup_claim_dirs( $joblog, array $rows, array $monitors ) {
+    $jobs = [];
+    foreach ( $rows as $r ) {
+        $jobs[] = [ (string) ( $r[ 'us3_db' ] ?? '' ), (string) ( $r[ 'gfacID' ] ?? '' ) ];
+    }
+    foreach ( $monitors as $m ) {
+        $jobs[] = [ (string) ( $m[ 'db' ] ?? '' ), (string) ( $m[ 'gfacID' ] ?? '' ) ];
+    }
+    $entries = [];
+    $dirs    = [];
+    foreach ( $jobs as list( $db, $gfacID ) ) {
+        if ( !preg_match( '/^[A-Za-z0-9_]+$/', $db ) || $gfacID === '' || strpbrk( $gfacID, "/\0" ) !== false
+             || $gfacID === '.' || $gfacID === '..' ) {
+            continue;
+        }
+        if ( !isset( $entries[ $db ] ) ) {
+            $entries[ $db ] = is_dir( "$joblog/$db" ) ? ( @scandir( "$joblog/$db" ) ?: [] ) : [];
+        }
+        foreach ( $entries[ $db ] as $entry ) {
+            if ( $entry === $gfacID || strpos( $entry, "$gfacID@" ) === 0 ) {
+                $dirs[ "$joblog/$db/$entry" ] = true;
+            }
+        }
+    }
+    return array_keys( $dirs );
+}
+
+## The live cleanup claims in the job log directories $dirs (cleanup_claim_dirs()): taken within the
+## hour, or whose owning process is still alive. An older claim with a dead owner was abandoned.
+function cleanup_claims( array $dirs ) {
     $claims = [];
-    foreach ( glob( "$us3_home/lims/etc/joblog/*/*/cleanup.claim" ) ?: [] as $claim ) {
+    foreach ( $dirs as $dir ) {
+        $claim = "$dir/cleanup.claim";
+        if ( !is_dir( $claim ) ) {
+            continue;
+        }
         $owner = (int) @file_get_contents( "$claim/owner" );
         $age   = time() - (int) @filemtime( $claim );
         ## A recorded owner's liveness is authoritative
@@ -2181,10 +2332,17 @@ function cleanup_claims( $us3_home ) {
             $owner_alive = @posix_kill( $owner, 0 ) || posix_get_last_error() !== 3;
         }
         if ( $owner_alive || ( !$owner && $age < 3600 ) ) {
-            $claims[] = basename( dirname( $claim ) ) . ( $owner ? " (pid $owner)" : '' );
+            $claims[] = basename( $dir ) . ( $owner ? " (pid $owner)" : '' );
         }
     }
     return $claims;
+}
+
+## The jobs gfac.analysis lists, as cleanup_claim_dirs() reads them, or null when it can't be read.
+function analysis_job_keys( $gdb, $schema = 'gfac' ) {
+    sql_identifier_or_die( $schema );
+    $res = mysqli_query( $gdb, "SELECT us3_db, gfacID, cluster, metaschedulerClusterExecuting FROM $schema.analysis" ); // NOSONAR $schema is validated above
+    return $res ? mysqli_fetch_all( $res, MYSQLI_ASSOC ) : null;
 }
 
 ## LIMS cron entries that are still live, as [ where => lines ]. Keys are 'us3'
@@ -2310,9 +2468,6 @@ function upgrade_stack_checkouts( $gridctl_dir, $dbutils_dir, $wwwpath, $us3_hom
     return $stack;
 }
 $inventory = lims_instance_inventory( $wwwpath, $us3_home, __DIR__ . '/db_config.php' );
-foreach ( $inventory[ 'notes' ] as $note ) {
-    report( 'note', $note );
-}
 foreach ( $inventory[ 'errors' ] as $error ) {
     report( 'FAIL', $error );
 }
@@ -2336,30 +2491,55 @@ foreach ( $cs_problems as $problem ) {
 }
 if ( $cs_problems && !$status_mode ) {
     error_exit( "do step 8 of README.md's \"Upgrading a host\" first: php uslims_charset.php --convert-shared, then with --apply;"
-                . " then set the server's default to utf8mb4 with utf8mb4_unicode_ci (us3lims-roles: lims_db_charset_standard: true;"
-                . " by hand, character-set-server = utf8mb4 and collation-server = utf8mb4_unicode_ci in a [mysqld] drop-in)"
-                . " and restart MariaDB. Nothing was changed" );
+                . " then set the server's default to utf8mb4 with utf8mb4_unicode_ci and restart MariaDB: as root,"
+                . " php uslims_charset.php --server-default, then with --apply (us3lims-roles: lims_db_charset_standard: true)."
+                . " Nothing was changed" );
 }
 $stack = upgrade_stack_checkouts( $gridctl_dir, __DIR__, $wwwpath, $us3_home,
                                   $inventory[ 'dirs' ], $inventory[ 'host_dirs' ] );
 
-## Each refused checkout is moved to its own repository's branch in db_config.php's $repo_branches.
+## The repository a stack checkout labelled $label (upgrade_stack_checkouts()) is a checkout of, for a
+## directory that is not a checkout and so can't say: an instance's is dbinst. Pure.
+function stack_checkout_repository( $label ) {
+    $repos = [ 'gridctl' => 'us3lims_gridctl', 'dbutils' => 'us3lims_dbutils', 'us3_sql' => 'us3_sql',
+               'common' => 'us3lims_common', 'webinfo' => 'us3lims_webinfo', 'default' => 'us3lims_webinfo',
+               'uslims3_newlims' => 'us3lims_newinst' ];
+    return $repos[ $label ] ?? 'us3lims_dbinst';
+}
+
+## Each refused checkout ($dirs: label => directory) is moved to its own repository's branch in
+## db_config.php's $repo_branches. A directory that is not a git checkout (an untracked copy, such as a
+## webinfo copied into place years ago) is named as one, with its repository, and made a checkout in
+## place by uslims_git_info.php --checkout-in-place, which keeps config.php and the instance directories.
 function stale_checkout_remedy( array $dirs, $db_config ) {
     $repos = config_vars( $db_config )['repo_branches'] ?? [];
     $repos = is_array( $repos ) ? $repos : [];
     $cmds = '';
     $sets = '';
     $note = '';
-    foreach ( array_unique( $dirs ) as $dir ) {
+    $nots = '';
+    foreach ( array_unique( $dirs ) as $label => $dir ) {
         $git    = 'git -c safe.directory=* -C ' . escapeshellarg( $dir );
-        $repo   = basename( trim( (string) shell_exec( "$git remote get-url origin 2>/dev/null" ) ) );
+        $top    = trim( (string) shell_exec( "$git rev-parse --show-toplevel 2>/dev/null" ) );
+        $is_checkout = $top !== '' && realpath( $top ) === realpath( $dir );
+        $repo   = $is_checkout ? basename( trim( (string) shell_exec( "$git remote get-url origin 2>/dev/null" ) ) ) : '';
         $repo   = preg_replace( '/\.git$/', '', $repo );
+        $repo   = $repo !== '' ? $repo : stack_checkout_repository( (string) $label );
         $url    = "https://github.com/ehb54/$repo.git";
         $branch = trim( (string) ( $repos[ $url ] ?? '' ) );
-        $now    = trim( (string) shell_exec( "$git branch --show-current 2>/dev/null" ) );
-        if ( $repo === '' || $branch === '' || strpos( $branch, 'SET-' ) === 0 ) {
+        $now    = $is_checkout ? trim( (string) shell_exec( "$git branch --show-current 2>/dev/null" ) ) : '';
+        if ( $branch === '' || strpos( $branch, 'SET-' ) === 0 ) {
             $sets .= "\n  set \$repo_branches[\"$url\"] in $db_config to this release's branch ("
                    . ( $branch === '' ? 'it has none' : "it is '$branch'" ) . ", which $dir needs)";
+        }
+        if ( !$is_checkout ) {
+            $nots .= "\n  $dir is not a git checkout (an untracked copy of $repo): make it a checkout of $repo's branch in place,"
+                   . " keeping config.php and the instance directories under it, as root from this directory:"
+                   . "\n    php uslims_git_info.php --checkout-in-place " . escapeshellarg( $dir )
+                   . "    (it lists the files that differ from the branch; then again with --apply)";
+            continue;
+        }
+        if ( $branch === '' || strpos( $branch, 'SET-' ) === 0 ) {
             continue;
         }
         $owner = function_exists( 'posix_getpwuid' ) ? ( posix_getpwuid( (int) @fileowner( $dir ) )['name'] ?? 'root' ) : 'root';
@@ -2372,7 +2552,10 @@ function stale_checkout_remedy( array $dirs, $db_config ) {
         }
         $cmds .= "\n    $g fetch --tags && $g checkout $b && if $g symbolic-ref -q HEAD >/dev/null; then $g pull --ff-only; fi";
     }
-    return $sets !== '' ? "\nFirst$sets\nthen rerun for the commands." : $cmds . ( $note !== '' ? "\nThen$note" : '' );
+    if ( $sets !== '' ) {
+        return "\nFirst$sets\nthen rerun for the commands." . $nots;
+    }
+    return $nots . $cmds . ( $note !== '' ? "\nThen$note" : '' );
 }
 
 $stale = [];
@@ -2380,7 +2563,7 @@ foreach ( $stack as $label => $dir ) {
     $version = repo_version( $dir );
     $commit  = repo_commit( $dir );
     if ( $version === null ) {
-        report( 'FAIL', "$label ($dir) has no readable VERSION; cannot tell which release is deployed" );
+        report( 'FAIL', "$label ($dir) has no readable VERSION$commit; cannot tell which release is deployed" );
         $stale[] = $label;
     } elseif ( !version_at_least( $version, $required_version ) ) {
         report( 'FAIL', "$label ($dir) is $version$commit" );
@@ -2392,7 +2575,7 @@ foreach ( $stack as $label => $dir ) {
 if ( $stale ) {
     error_exit( "php uslims_jobs.php --busy must say idle before gridctl moves, since this release's monitors"
                 . " do not run until --apply. Then move " . implode( ', ', $stale ) . " to $required_version or newer, and rerun:"
-                . stale_checkout_remedy( array_map( function ( $l ) use ( $stack ) { return $stack[ $l ]; }, $stale ), __DIR__ . '/db_config.php' )
+                . stale_checkout_remedy( array_intersect_key( $stack, array_flip( $stale ) ), __DIR__ . '/db_config.php' )
                 . "\nEach moves to its repository's branch in db_config.php's \$repo_branches (README.md, step 6)."
                 . "\nThe code and the database schema are upgraded separately; this script only"
                 . " changes this host's configuration. Nothing was changed" );
@@ -2432,7 +2615,7 @@ if ( $missing ) {
     error_exit( "gridctl is not the $required_version contract: " . implode( ', ', $missing )
                 . ". A VERSION file alone is not enough, so check the checkout at $gridctl_dir"
                 . " is the upgraded one:"
-                . stale_checkout_remedy( [ $gridctl_dir ], __DIR__ . '/db_config.php' )
+                . stale_checkout_remedy( [ 'gridctl' => $gridctl_dir ], __DIR__ . '/db_config.php' )
                 . "\nNothing was changed" );
 }
 
@@ -2643,10 +2826,12 @@ if ( $jm_error !== '' ) {
 }
 
 ## -- analysis binaries. A job running outside Slurm's view still writes results.
-$analysis = processes( '#^\s*(\d+)\s+/opt/ultrascan3/bin/#' );
+## -- Each is listed with its user and program, so a user's desktop session reads apart from an analysis job.
+list( $ps_users, , $ps_users_rc ) = capture( 'ps -eo pid=,user:32=,args=' );
+$analysis = $ps_users_rc === 0 ? ultrascan_processes( $ps_users, [ getmypid(), posix_getppid() ] ) : null;
 if ( $analysis ) {
-    report_in_use( "an UltraScan binary is running from /opt/ultrascan3/bin (pid "
-                    . implode( ', ', array_keys( $analysis ) ) . ")" );
+    report_in_use( count( $analysis ) . " UltraScan process(es) are running from /opt/ultrascan3/bin, by user:\n            "
+                    . implode( "\n            ", ultrascan_process_lines( $analysis ) ) );
     $busy[] = 'analysis binary running';
 } elseif ( $analysis !== null ) {
     report( 'ok', "nothing is running from /opt/ultrascan3/bin" );
@@ -2732,9 +2917,14 @@ if ( $dispatch_busy ) {
     report( 'ok', "no unsettled dispatch request" );
 }
 
-## -- cleanup claims. A live claim means a cleanup is mid-import.
-$claims = cleanup_claims( $us3_home );
-if ( $claims ) {
+## -- cleanup claims. A live claim means a cleanup is mid-import. Only the directories of the jobs gfac.analysis
+## -- lists or a running jobmonitor names are looked at, where a live claim can be (cleanup_claim_dirs()).
+$claim_rows = analysis_job_keys( $gdb, $old_listen[ 'gDB' ] ?? 'gfac' );
+$claims     = $claim_rows === null ? null : cleanup_claims( cleanup_claim_dirs( "$us3_home/lims/etc/joblog", $claim_rows, $monitors ) );
+if ( $claims === null ) {
+    report( 'FAIL', "could not query gfac.analysis for the jobs that may hold a cleanup claim: " . mysqli_error( $gdb ) );
+    $busy[] = 'cleanup claims unknown';
+} elseif ( $claims ) {
     report_in_use( count( $claims ) . " job(s) hold a cleanup claim: " . implode( ', ', $claims ) );
     $busy[] = 'cleanup claim held';
 } else {
@@ -3191,6 +3381,13 @@ foreach ( $active as $name => $c ) {
             $managed[] = '$cluster_details[ ' . var_export( $name, true ) . ' ][ \'submittype\' ] = \'slurm\';';
             $clusters[ $name ][ 'submittype' ] = 'slurm';
         }
+        ## 'airavata' => true marked an entry the gateway submitted to; nothing in this release reads it,
+        ## so a converted entry says false.
+        if ( !empty( $c[ 'airavata' ] ) ) {
+            $changed[] = 'airavata';
+            $managed[] = '$cluster_details[ ' . var_export( $name, true ) . ' ][ \'airavata\' ] = false;';
+            $clusters[ $name ][ 'airavata' ] = false;
+        }
         if ( !empty( $c[ 'active' ] ) ) {
             $managed[] = '$cluster_details[ ' . var_export( $name, true ) . ' ][ \'active\' ] = false;';
             $clusters[ $name ][ 'active' ] = false;
@@ -3239,6 +3436,13 @@ if ( $convert_http ) {
             $changed[] = 'submittype';
             $managed[] = '$cluster_details[ ' . var_export( $name, true ) . ' ][ \'submittype\' ] = \'slurm\';';
             $clusters[ $name ][ 'submittype' ] = 'slurm';
+        }
+        ## 'airavata' => true marked an entry the gateway submitted to; nothing in this release reads it,
+        ## so a converted entry says false.
+        if ( !empty( $c[ 'airavata' ] ) ) {
+            $changed[] = 'airavata';
+            $managed[] = '$cluster_details[ ' . var_export( $name, true ) . ' ][ \'airavata\' ] = false;';
+            $clusters[ $name ][ 'airavata' ] = false;
         }
         report( 'todo', "convert inactive cluster '$name' to SSH ("
                         . ( $changed ? implode( ', ', $changed ) : 'already matches the template' )
@@ -3359,82 +3563,9 @@ if ( !isset( $gc[ 'default_local_cluster' ] ) || !isset( $active[ $gc[ 'default_
 }
 $host_cluster = $proposal ?? $gc[ 'default_local_cluster' ] ?? null;
 
-## The runtime advisory pilot: its artifacts, its switch and each cluster's scoring name.
-## The table itself is step 5's.
-$advisory_classes = "$wwwpath/common/class/prediction";
+## Whether the runtime advisory is on, for step 5's report on its table. uslims_runtime_advisory.php
+## turns it on and off; the upgrade does not.
 $advisory_on_after = !empty( $gc[ 'global_runtime_advisory_enabled' ] );
-$advisory_asked   = $advisory_source !== null || $advisory_off;
-if ( !is_file( "$advisory_classes/runtime_model.php" ) || !is_file( "$advisory_classes/runtime_cluster_map.php" ) ) {
-    if ( $advisory_asked ) {
-        report( 'FAIL', "--runtime-advisory: $advisory_classes has no runtime advisory;"
-                        . " move common to a release that has it" );
-    }
-} else {
-    require_once "$advisory_classes/runtime_model.php";
-    require_once "$advisory_classes/runtime_cluster_map.php";
-    $advisory_enable = $advisory_off ? false : ( $advisory_source !== null ? true : null );
-    $advisory_held   = false;
-    if ( $advisory_source !== null ) {
-        $advisory_etc   = "$us3_home/lims/etc";
-        $advisory_group = posix_getgrnam( $web_group );
-        $advisory_gid   = $advisory_group === false ? -1 : $advisory_group[ 'gid' ];
-        $advisory_plan  = runtime_advisory_artifact_plan( $advisory_source, $advisory_etc,
-            function ( $path ) { return runtime_model::load( $path ); }, $us3_entry[ 'uid' ], $advisory_gid );
-        foreach ( $advisory_plan as $entry ) {
-            report( $entry[ 1 ], $entry[ 2 ] );
-        }
-        $pilot_sql    = "$wwwpath/common/class/prediction/runtime_pilot_table.sql";
-        $pilot_exists = mysqli_query( $gdb, "SHOW TABLES IN gfac LIKE 'runtime_prediction'" );
-        $table_ready  = ( $pilot_exists && mysqli_num_rows( $pilot_exists ) > 0 )
-                        || gfac_runtime_table_create_privileged( mysqli_grant_rows( $gdb ) );
-        list( $advisory_installs, $advisory_held, $held_report ) = runtime_advisory_installs(
-            $advisory_plan, $gc, $advisory_group !== false, $web_group, $table_ready, $pilot_sql );
-        if ( $held_report !== null ) {
-            report( $held_report[ 0 ], $held_report[ 1 ] );
-        }
-        if ( $advisory_installs && !( $apply && confirm( "Install the runtime advisory artifacts in $advisory_etc?" ) ) ) {
-            $advisory_installs = [];
-            if ( $apply ) {
-                $advisory_held = true;
-                report( 'note', 'the artifacts were not installed, so the runtime advisory switch is left as it is' );
-            }
-        }
-        foreach ( $advisory_installs as $src ) {
-            $dest = "$advisory_etc/" . basename( $src );
-            $tmp  = "$dest.uslims_upgrade-" . getmypid();
-            if ( is_link( $dest ) ) {
-                report( 'FAIL', "$dest is a symlink; remove it by hand and rerun" );
-                $advisory_held = true;
-                continue;
-            }
-            if ( is_file( $dest ) ) {
-                ensure_backup_dir();
-                backup_file( $dest );
-            } else {
-                record_created( $dest );
-            }
-            if ( !copy( $src, $tmp ) || !chown( $tmp, $us3_entry[ 'uid' ] ) || !chgrp( $tmp, $advisory_gid )
-                 || !chmod( $tmp, 0640 ) || !rename( $tmp, $dest ) ) {
-                @unlink( $tmp );
-                report( 'FAIL', "could not install $dest" );
-                $advisory_held = true;
-                continue;
-            }
-            $changes++;
-            report( 'done', "$dest installed" );
-        }
-        if ( $advisory_held ) {
-            $advisory_enable = null;
-        }
-    }
-    list( $advisory_lines, $advisory_reports ) = runtime_advisory_settings( $gc, $advisory_enable, $advisory_held );
-    $advisory_on_after = $advisory_enable === true
-                         || ( $advisory_enable === null && !empty( $gc[ 'global_runtime_advisory_enabled' ] ) );
-    foreach ( $advisory_reports as $r ) {
-        report( $r[ 0 ], $r[ 1 ] );
-    }
-    $managed = array_merge( $managed, $advisory_lines );
-}
 
 $old_cluster_overrides = preg_match( '/^## BEGIN uslims_upgrade\.php settings[^\n]*\n(?:(?!^## END uslims_upgrade\.php settings).)*?^\$cluster_details\s*\[/ms', $gc_text );
 if ( $old_cluster_overrides ) {
@@ -3610,7 +3741,19 @@ foreach ( $ssh_targets as $name => $c ) {
             continue;
         }
         $known  = $entry[ 'dir' ] . "/.ssh/known_hosts";
-        $lookup = $port === 22 ? $ssh_host : "[$ssh_host]:$port";
+        ## Where this account's ssh really goes: its ~/.ssh/config may map the login's host to another
+        ## (a tunnel: HostName localhost, Port 22035), and ssh looks the host key up under that one.
+        $g_rc   = run_as( $account, "ssh -G -p $port " . escapeshellarg( $login ), $g_out, $g_err );
+        $target = ssh_host_key_target( $g_rc === 0 ? ssh_g_values( $g_out ) : [], $ssh_host, $port );
+        $lookup = $target[ 'lookup' ];
+        $scan_host = $target[ 'host' ];
+        $scan_port = $target[ 'port' ];
+        if ( $g_rc !== 0 ) {
+            report( 'note', "$name: ssh -G as $account failed, so its ssh configuration is not read: " . reason( $g_err ) );
+        } elseif ( $scan_host !== $ssh_host || $scan_port !== $port || $target[ 'alias' ] !== '' ) {
+            report( 'note', "$name: $account's ssh configuration reaches $ssh_host:$port at $scan_host:$scan_port;"
+                            . " its host key is looked up and recorded as $lookup" );
+        }
         ## Changes proposed but not yet made. They explain a failing ssh test, which
         ## is why a dry run reports one rather than a FAIL. Named apart from the
         ## global $pending counter report() increments: this used to be called
@@ -3624,11 +3767,12 @@ foreach ( $ssh_targets as $name => $c ) {
             continue;
         }
         if ( $found !== 0 ) {
-            list( $keys, $kerr, $krc ) = capture( 'ssh-keyscan -p ' . $port . ' ' . escapeshellarg( $ssh_host ) );
+            list( $keys, $kerr, $krc ) = capture( 'ssh-keyscan -p ' . $scan_port . ' ' . escapeshellarg( $scan_host ) );
             if ( trim( $keys ) === '' ) {
-                report( 'FAIL', "$name: no host key could be fetched from $ssh_host:$port (exit $krc): " . reason( $kerr ) );
+                report( 'FAIL', "$name: no host key could be fetched from $scan_host:$scan_port (exit $krc): " . reason( $kerr ) );
                 continue;
             }
+            $keys = host_keys_for_target( $keys, $target );
             ## Fingerprint the keys just fetched, rather than fetching a second
             ## time, so the operator approves exactly what gets installed.
             $keyfile = tempnam( sys_get_temp_dir(), 'us3keys' );
@@ -3643,7 +3787,7 @@ foreach ( $ssh_targets as $name => $c ) {
                 report( 'FAIL', "$name: could not fingerprint $ssh_host's host keys: " . reason( $fperr ) );
                 continue;
             }
-            report( 'todo', "$name: record $ssh_host's host key for $account:\n            "
+            report( 'todo', "$name: record $ssh_host's host key, as $lookup, for $account:\n            "
                             . implode( "\n            ", explode( "\n", $fp ) ) );
             $ssh_pending[ 'host key' ] = true;
             if ( $apply && confirm_host_keys( "Do these fingerprints match $ssh_host's real host keys?" ) ) {
@@ -3668,7 +3812,7 @@ foreach ( $ssh_targets as $name => $c ) {
                 }
                 $changes++;
                 report( $owned ? 'done' : 'FAIL',
-                        $owned ? "$name: $ssh_host's host key recorded for $account (previous $known in $saved)"
+                        $owned ? "$name: $ssh_host's host key recorded, as $lookup, for $account (previous $known in $saved)"
                                : "$name: $known was written but its owner or mode could not be set" );            }
         }
         $ssh = "ssh -n -p $port -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes " . escapeshellarg( $login ) . " true";
@@ -3884,117 +4028,11 @@ foreach ( $elog_targets as $path => $spec ) {
                  : "$path exists but its owner, group or mode could not be set" );
 }
 
-## The families common's runtime advisory serves, one artifact file each.
-function runtime_advisory_families() {
-    return [ '2DSA', 'GA', 'PCSA' ];
-}
-
-## What installing $source_dir's artifacts into $dest_dir means, per family:
-## [ family, status, message, source path to install or null ]. $load reads a
-## file the way the advisory will, throwing for one it could not use. An
-## installed file is ok only with the same sha256 and mode 0640 $uid:$gid.
-function runtime_advisory_artifact_plan( $source_dir, $dest_dir, callable $load, $uid, $gid ) {
-    if ( !is_dir( $source_dir ) ) {
-        return [ [ null, 'FAIL', "--runtime-advisory: $source_dir is not a directory", null ] ];
-    }
-    $plan  = [];
-    $found = false;
-    foreach ( runtime_advisory_families() as $family ) {
-        $name = "runtime_advisory_$family.json";
-        $src  = "$source_dir/$name";
-        $dest = "$dest_dir/$name";
-        if ( !is_file( $src ) ) {
-            if ( is_file( $dest ) ) {
-                $plan[] = [ $family, 'note', "$dest is installed but $source_dir has no $name;"
-                                           . " $family is served from the installed file until it is removed", null ];
-            }
-            continue;
-        }
-        $found = true;
-        try {
-            $declared = (string) $load( $src )->family();
-        } catch ( Throwable $e ) {
-            $plan[] = [ $family, 'FAIL', "$src is not a usable artifact: " . reason( $e->getMessage() ), null ];
-            continue;
-        }
-        if ( $declared !== $family ) {
-            $plan[] = [ $family, 'FAIL', "$src declares family $declared, not $family", null ];
-            continue;
-        }
-        $sha = hash_file( 'sha256', $src );
-        if ( is_file( $dest ) && !is_link( $dest ) && hash_file( 'sha256', $dest ) === $sha
-             && fileowner( $dest ) === $uid && filegroup( $dest ) === $gid && ( fileperms( $dest ) & 07777 ) === 0640 ) {
-            $plan[] = [ $family, 'ok', "$dest is installed (sha256 $sha)", null ];
-        } else {
-            $plan[] = [ $family, 'todo', "install $src as $dest, 0640 (sha256 $sha)", $src ];
-        }
-    }
-    if ( !$found ) {
-        return [ [ null, 'FAIL', "--runtime-advisory: $source_dir has no runtime_advisory_<family>.json for any of "
-                                 . implode( ', ', runtime_advisory_families() ), null ] ];
-    }
-    return $plan;
-}
-
-## Which of the plan's artifacts to install: all or none, decided before any is copied.
-## [ sources, held, [ status, message ] or null ]; held keeps the switch as it is.
-function runtime_advisory_installs( array $plan, array $gc, $group_ok, $group, $table_ready, $pilot_sql ) {
-    if ( !$group_ok ) {
-        return [ [], true, [ 'FAIL', "--runtime-advisory: no '$group' group on this host, so nothing is installed" ] ];
-    }
-    if ( isset( $gc[ 'global_runtime_advisory_artifact' ] ) ) {
-        return [ [], true, [ 'FAIL', 'global_config.php sets $global_runtime_advisory_artifact, so the advisory would not'
-                                   . ' read the artifacts --runtime-advisory installs; nothing is installed. Remove that setting and rerun' ] ];
-    }
-    foreach ( $plan as $entry ) {
-        if ( $entry[ 1 ] === 'FAIL' ) {
-            return [ [], true, [ 'note', 'nothing is installed, and the runtime advisory switch is left as it is,'
-                                       . ' until every artifact above passes' ] ];
-        }
-    }
-    if ( !$table_ready ) {
-        return [ [], true, [ 'FAIL', "--runtime-advisory: gfac.runtime_prediction doesn't exist and the gfac account"
-                                   . " can't create it, so the advisory would record nothing; nothing is installed; "
-                                   . gfac_grants_remedy() . " (the table's SQL: $pilot_sql)" ] ];
-    }
-    return [ array_values( array_filter( array_column( $plan, 3 ) ) ), false, null ];
-}
-
 ## A pilot table the gfac account can't fix: a note while the advisory is off, a FAIL while it is on.
 function runtime_pilot_gap( $message, $advisory_on ) {
     return $advisory_on
         ? [ 'FAIL', "the runtime advisory is on and records nothing until this is fixed: $message" ]
         : [ 'note', $message ];
-}
-
-## The managed global_config.php lines for the runtime advisory, and the reports:
-## [ lines, [ [ status, message ], ... ] ]. $enable is true for --runtime-advisory DIR,
-## false for --runtime-advisory off and null when neither was given. $held: --runtime-advisory
-## DIR was given and held back.
-function runtime_advisory_settings( array $gc, $enable, $held = false ) {
-    $lines   = [];
-    $reports = [];
-    $on      = !empty( $gc[ 'global_runtime_advisory_enabled' ] );
-
-    if ( $enable === true && isset( $gc[ 'global_runtime_advisory_artifact' ] ) ) {
-        $reports[] = [ 'FAIL', 'global_config.php sets $global_runtime_advisory_artifact, so the advisory would not'
-                             . ' read the artifacts --runtime-advisory installs; remove that setting and rerun' ];
-    } elseif ( $enable === true && !$on ) {
-        $lines[]   = '$global_runtime_advisory_enabled = true;';
-        $reports[] = [ 'todo', 'turn the runtime advisory on ($global_runtime_advisory_enabled = true)' ];
-    } elseif ( $enable === false && $on ) {
-        $lines[]   = '$global_runtime_advisory_enabled = false;';
-        $reports[] = [ 'todo', 'turn the runtime advisory off ($global_runtime_advisory_enabled = false)' ];
-    } elseif ( $enable !== null ) {
-        $reports[] = [ 'ok', 'the runtime advisory is already ' . ( $on ? 'on' : 'off' ) ];
-    } elseif ( $held ) {
-        $reports[] = [ 'note', 'the runtime advisory stays ' . ( $on ? 'on' : 'off' ) ];
-    } else {
-        $reports[] = [ 'note', 'the runtime advisory is ' . ( $on ? 'on' : 'off' )
-                             . ' on this host; --runtime-advisory DIR|off changes it' ];
-    }
-
-    return [ $lines, $reports ];
 }
 
 ## Classifies the outcome of actually running gfac.runtime_prediction's
@@ -4128,6 +4166,15 @@ function gfac_runtime_table_alter_privileged( array $grants ) {
 function gfac_grants_remedy() {
     return "as root, in " . __DIR__ . ", run php uslims_permissions.php --gfac-grants --gfac-grants-fix"
         . " (it grants the gfac account CREATE, ALTER and INDEX on gfac), then rerun";
+}
+
+## What step 9 tells root to run where an instance's routines can't read mysql.time_zone_name,
+## which their timestamp2UTC() reads with its definer's privileges (ultrascan-tickets#1447). Step 9
+## loads the procedures with the instance's own account, which then defines them. A tool, reading
+## MariaDB root from db_config.php, not hand-typed SQL.
+function time_zone_grants_remedy() {
+    return "as root, in " . __DIR__ . ", run php uslims_permissions.php --time-zone-grants --time-zone-grants-fix"
+        . " (it grants the instance accounts SELECT on mysql.time_zone_name), then rerun";
 }
 
 ## SHOW GRANTS rows for the connected account, as plain strings. Separated
@@ -4336,7 +4383,25 @@ $heartbeat_script = "$gridctl_dir/dispatch_heartbeat_check.php";
 if ( is_file( $heartbeat_script ) ) {
     $cron_tabs = lims_crontab_texts( $cron_tab_error );
     $heartbeat_places = cron_places_running( $cron_tabs, 'dispatch_heartbeat_check.php' );
-    if ( $heartbeat_places ) {
+    $heartbeat_commented = crontab_heartbeat_commented( $cron_tabs[ '/etc/crontab' ], $heartbeat_script, $heartbeat_comments );
+    if ( $heartbeat_places && $heartbeat_comments ) {
+        ## A line an earlier run added, with no comment saying what it is: the tool adds one, never a hand edit.
+        report( 'todo', "/etc/crontab: add a comment line above the dispatch heartbeat check (\"" . heartbeat_cron_comment() . "\")" );
+        if ( $apply && confirm( "Add a comment line above the dispatch heartbeat check in /etc/crontab?" ) ) {
+            $crontab_before = $cron_tabs[ '/etc/crontab' ];
+            ## A crontab is not PHP, so this write must not be lint-checked.
+            write_file( '/etc/crontab', rtrim( $heartbeat_commented, "\n" ) . "\n", false );
+            $crontab_after = (string) @file_get_contents( '/etc/crontab' );
+            $crontab_lost = array_values( array_diff( array_filter( explode( "\n", $crontab_before ), 'strlen' ), explode( "\n", $crontab_after ) ) );
+            if ( $crontab_lost || strpos( $crontab_after, heartbeat_cron_comment() ) === false ) {
+                report( 'FAIL', "/etc/crontab was written but " . ( $crontab_lost ? "lost " . count( $crontab_lost ) . " line(s)" : "has no comment line" )
+                                . "; the original is in " . backup_path( '/etc/crontab' ) );
+            } else {
+                report( 'done', "/etc/crontab: comment line added above the dispatch heartbeat check (original in "
+                                . backup_path( '/etc/crontab' ) . ")" );
+            }
+        }
+    } elseif ( $heartbeat_places ) {
         report( 'ok', "a cron line runs the dispatch heartbeat check ("
                       . implode( ', ', array_map( function ( $w ) { return $w === 'us3' ? 'us3 crontab' : $w; }, $heartbeat_places ) ) . ")" );
     } elseif ( $cron_tab_error !== '' ) {
@@ -4431,7 +4496,7 @@ function common_alias_action( array $files_with_alias, $own_conf ) {
 ## The pages are written for util/csp's policy. It goes in Report-Only, which
 ## blocks nothing and logs each violation through /csp-report.php; enforcing it is
 ## a later, deliberate change once that log is quiet (util/csp/README.md).
-step( "7. Apache: Content-Security-Policy (Report-Only) and the /common static-asset alias" );
+step( "7. Apache: Content-Security-Policy (Report-Only), the /common static-asset alias and backup files" );
 
 $csp_policy = __DIR__ . '/util/csp/csp-report-only.conf';
 if ( is_dir( '/etc/httpd/conf.d' ) ) {
@@ -4647,6 +4712,130 @@ if ( $apache === null ) {
             }
         }
     }
+}
+
+## Backup files under the web root (ultrascan-tickets#1448). Apache's PHP handler runs only names that
+## end in .php, so a copy of a config file an editor or an operator left (config.php~,
+## global_config.php.bak) was sent as plain text, passwords and all. lims-deny-backups.conf refuses
+## every backup name under the web root, whatever the file holds, unless Apache already applies that
+## same general rule to every request there: a rule with another expression may cover only some names
+## (config.php's, say), so it does not count. On a host where that is done some other way Apache can't
+## show, --skip-deny-backups leaves it out. A conf this creates is not in created.txt: a backout can leave it ("Undoing it", item 3).
+$deny_conf = $apache === null ? '' : dirname( $apache[ 'conf' ] ) . '/lims-deny-backups.conf';
+if ( $apache !== null ) {
+    ## Read through Apache's include tree: a rule counts only where it applies to every request for a
+    ## file under the web root, so not one inside a <VirtualHost> (or included into one).
+    $apache_cmd = $apache[ 'service' ] === 'apache2' ? 'apache2ctl' : 'httpd';
+    list( $apache_facts ) = apache_read_facts( $apache_cmd );
+    $deny_files   = $apache_facts === null ? [] : apache_denying_files( $apache_facts, $wwwpath );
+    $deny_limits  = $apache_facts === null ? [] : apache_deny_limits( $apache_facts, $wwwpath );
+    $deny_enable  = str_replace( 'lims-csp', 'lims-deny-backups', $apache[ 'enable' ] );
+    $deny_disable = str_replace( 'lims-csp', 'lims-deny-backups', $apache[ 'disable' ] );
+    if ( $apache_facts === null ) {
+        ## The two checks above already FAILed on it.
+        report( 'note', "lims-deny-backups.conf not checked: Apache's configuration does not load (see above)", true );
+    } elseif ( $deny_files ) {
+        report( 'ok', "Apache already refuses backup file names under $wwwpath (" . implode( ', ', $deny_files ) . ")" );
+    } elseif ( $skip_deny_backups ) {
+        report( 'note', "--skip-deny-backups: $deny_conf not installed; nothing Apache loads refuses backup file names"
+                       . " (config.php~, global_config.php.bak) under $wwwpath, so it would send one as plain text", true );
+    } else {
+        $deny_rewrite = is_file( $deny_conf );
+        report( 'todo', ( $deny_rewrite ? "rewrite $deny_conf, which leaves some backup names served," : "install $deny_conf" )
+                       . " so that Apache refuses every name under $wwwpath that ends in ~, .bak, .orig, .save or .swp,"
+                       . " or starts or ends with #" . ( $deny_limits ? " (" . implode( '; ', $deny_limits ) . ")" : '' ) );
+        if ( $apply && confirm( "Install $deny_conf and reload {$apache['service']}?" ) ) {
+            $deny_before = $deny_rewrite ? file_get_contents( $deny_conf ) : false;
+            ## Debian: whether the conf was enabled before (its link in conf-enabled). A rollback puts that
+            ## back too, so that a conf the operator had disabled is not turned on by the next reload, and
+            ## one that was enabled stays enabled.
+            $deny_link        = $apache[ 'root' ] . '/conf-enabled/lims-deny-backups.conf';
+            $deny_was_enabled = $deny_enable !== '' && ( is_link( $deny_link ) || file_exists( $deny_link ) );
+            if ( $deny_rewrite ) {
+                ## Backed up first, like any file this script rewrites.
+                write_file( $deny_conf, webroot_deny_backups_conf( $wwwpath ), false );
+            } else {
+                ## Under root's umask, as lims-csp.conf and lims-common-alias.conf are.
+                if ( file_put_contents( $deny_conf, webroot_deny_backups_conf( $wwwpath ) ) === false ) {
+                    error_exit( "could not write $deny_conf" );
+                }
+                $changes++;
+            }
+            ## Success only once Apache takes it: enabled (Debian), accepted by configtest, and then read,
+            ## through Apache's own include tree, as the general rule for every request under the web root.
+            ## Otherwise it is taken out again, or the one it replaced put back.
+            $deny_failed = null;
+            if ( $deny_enable !== '' ) {
+                list( $e_out, $e_err, $e_rc ) = capture( $deny_enable );
+                $e_why = trim( "$e_err $e_out" );
+                if ( $e_rc !== 0 ) {
+                    $deny_failed = [ "$deny_enable failed", reason( $e_why !== '' ? $e_why : "exit $e_rc" ) ];
+                }
+            }
+            if ( $deny_failed === null ) {
+                list( $t_out, $t_err, $t_rc ) = capture( 'apachectl configtest' );
+                if ( $t_rc !== 0 ) {
+                    $deny_failed = [ "Apache rejected lims-deny-backups.conf", reason( $t_err !== '' ? $t_err : $t_out ) ];
+                }
+            }
+            if ( $deny_failed === null ) {
+                $deny_inactive = apache_conf_in_force( $apache_cmd, $deny_conf, $wwwpath );
+                if ( $deny_inactive !== '' ) {
+                    $deny_failed = [ "lims-deny-backups.conf is not in force for every request under $wwwpath", $deny_inactive ];
+                }
+            }
+            if ( $deny_failed !== null ) {
+                $deny_how   = $deny_before !== false ? 'put back as it was' : 'removed';
+                $deny_after = '';
+                if ( $deny_disable !== '' && !$deny_was_enabled ) {
+                    list( $d_out, $d_err, $d_rc ) = capture( $deny_disable );
+                    $d_why = trim( "$d_err $d_out" );
+                    if ( $d_rc !== 0 ) {
+                        $deny_after = "; $deny_disable failed too, so it may still be enabled: "
+                                    . reason( $d_why !== '' ? $d_why : "exit $d_rc" );
+                    } elseif ( $deny_before !== false ) {
+                        $deny_how .= ', disabled';
+                    }
+                }
+                if ( $deny_before !== false ) {
+                    file_put_contents( $deny_conf, $deny_before );
+                } else {
+                    @unlink( $deny_conf );
+                }
+                report( 'FAIL', $deny_failed[ 0 ] . ", so it was $deny_how: " . $deny_failed[ 1 ] . $deny_after );
+            } else {
+                list( , , $active_rc ) = capture( 'systemctl is-active ' . $apache[ 'service' ] );
+                if ( $active_rc !== 0 ) {
+                    report( 'ok', "$deny_conf installed; {$apache['service']} is not running, so it takes effect when it starts" );
+                } else {
+                    list( $r_out, $r_err, $r_rc ) = capture( 'systemctl reload ' . $apache[ 'service' ] );
+                    report( $r_rc === 0 ? 'done' : 'FAIL', "$deny_conf installed"
+                            . ( $r_rc === 0 ? "; {$apache['service']} reloaded" : "; reload {$apache['service']} by hand: " . reason( $r_err ) ) );
+                }
+            }
+        }
+    }
+}
+
+## The copies already there. Each is a FAIL until it has been moved out, by the tool, never by hand: a
+## credential file's copy belongs in a directory only root can read, at the path it had. Step 10 reports
+## the same copies from dbinst's own check, so it skips these. The scan follows links to directories, as
+## Apache does, and reads common/ as well; a copy counts as run by PHP only where Apache's PHP handler
+## takes its name (any name ending in .php when Apache's configuration could not be read).
+$webroot_backups = webroot_credential_backups( $wwwpath, $webroot_scan_errors,
+                                               isset( $apache_facts ) ? $apache_facts[ 'php' ] : null,
+                                               [ "$wwwpath/common" ] );
+foreach ( $webroot_backups as $path ) {
+    report( 'FAIL', "a backup of a credential file in the web root, which Apache sends as plain text: $path" );
+}
+if ( $webroot_scan_errors ) {
+    report( 'FAIL', "could not scan all of $wwwpath for backups of credential files: " . reason( implode( '; ', $webroot_scan_errors ) ) );
+}
+if ( $webroot_backups ) {
+    report( 'note', "move them out of the web root, into a directory only root can read, keeping their paths: php "
+                   . __DIR__ . "/uslims_webroot_backups.php --apply --www " . escapeshellarg( $wwwpath ), true );
+} elseif ( !$webroot_scan_errors ) {
+    report( 'ok', "no backup of a credential file in $wwwpath" );
 }
 
 ## ------------------------------------------------------------- 8. verify
@@ -4949,6 +5138,8 @@ if ( !$instance_configs ) {
 
 ## dbinst's own checker, read-only: an unedited shipped placeholder (CHANGE-ME), a legacy config the
 ## template left unfilled, a missing overlay. Reported as notes: they need the operator, not this script.
+## A backup copy of a credential file in the web root is a FAIL, as in step 7, which already listed the
+## ones its own scan found (an instance docroot outside $wwwpath is the checker's alone).
 step( "10. Installation check (dbinst tools/check_installation.php)" );
 $installation_checker = '';
 foreach ( $inventory[ 'dirs' ] as $instance_dir ) {
@@ -4964,11 +5155,20 @@ if ( $installation_checker === '' ) {
     list( $check_out, $check_err, ) = capture( escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( $installation_checker )
                                               . ' --quiet --dbinst-root=' . escapeshellarg( "$wwwpath/uslims3" ) );
     $installation_failures = installation_check_failures( $check_out );
+    $installation_listed   = 0;
     foreach ( $installation_failures as $failure ) {
-        report( 'note', "installation check: $failure", true );
+        $backup = installation_check_backup_path( $failure );
+        if ( $backup === null ) {
+            report( 'note', "installation check: $failure", true );
+        } elseif ( in_array( $backup, $webroot_backups ?? [], true ) ) {
+            $installation_listed++;
+        } else {
+            report( 'FAIL', "installation check: $failure" );
+        }
     }
-    if ( !$installation_failures ) {
-        report( 'ok', "dbinst's installation check reports no failure" );
+    if ( count( $installation_failures ) === $installation_listed ) {
+        report( 'ok', "dbinst's installation check reports no failure"
+                     . ( $installation_listed ? " but the $installation_listed backup(s) step 7 listed" : '' ) );
     }
 }
 

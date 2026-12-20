@@ -95,6 +95,7 @@ function old_instance( $db ) {
     load( $base_dir, $db, 'us3_procedures.sql' );
     must( $root, "CREATE USER IF NOT EXISTS '{$db}_user'@'%' IDENTIFIED BY 'pw'" );
     must( $root, "GRANT ALL ON $db.* TO '{$db}_user'@'%'" );
+    must( $root, "GRANT SELECT ON mysql.time_zone_name TO '{$db}_user'@'%'" );
     $d = $db;
     foreach ( [
         "INSERT INTO $d.people ( personID, personGUID, email, password, activated, userlevel, gmpReviewerRole, userNamePAM )
@@ -361,6 +362,7 @@ check( schema_shape( 'rv_resume' ) === $fresh, "the resumed instance matches the
 ## ------------------------------------------------------------------ an instance built from the new us3.sql
 must( $root, "CREATE USER IF NOT EXISTS 'rv_fresh_user'@'%' IDENTIFIED BY 'pw'" );
 must( $root, "GRANT ALL ON rv_fresh.* TO 'rv_fresh_user'@'%'" );
+must( $root, "GRANT SELECT ON mysql.time_zone_name TO 'rv_fresh_user'@'%'" );
 $reports = [];
 $changes = 0;
 $conn = instance_link( 'rv_fresh' );

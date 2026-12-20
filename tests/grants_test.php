@@ -199,6 +199,14 @@ $hash   = mysqli_fetch_row( must( $src, "SELECT PASSWORD('" . mysqli_real_escape
 list( $r ) = try_query( $src, "SHOW CREATE USER 'review\\'sec'@'%'" );
 $create = $r ? mysqli_fetch_row( $r )[ 0 ] : "";
 check( $create != "" && strpos( $create, $hash ) !== false, "review'sec@% has its password's hash" );
+## The instance's account can read mysql.time_zone_name, which its routines' timestamp2UTC()
+## reads with its definer's privileges (ultrascan-tickets#1447).
+foreach ( [ 'localhost', '%' ] as $h ) {
+    list( $r ) = try_query( $src, "SHOW GRANTS FOR 'review_user'@'$h'" );
+    $rows = $r ? array_column( mysqli_fetch_all( $r ), 0 ) : [];
+    check( count( preg_grep( '/^GRANT SELECT ON `mysql`.`time_zone_name` TO /', $rows ) ) == 1,
+           "review_user@$h has SELECT on mysql.time_zone_name", implode( "\n", $rows ) );
+}
 
 ## A dash in an unquoted database name is a syntax error, and the server's message for it quotes
 ## the rest of the statement, password included.
@@ -209,14 +217,14 @@ list( , $errno, $error ) = try_query( $src, "GRANT ALL ON x-y.* TO 'review_user'
 check( $errno == 1064 && strpos( $error, "EXPOSED_SUFFIX" ) !== false,
        "(setup: the server's own message for such a statement quotes the password)", "($errno) $error" );
 $errors = apply_instance_grants( $src, [ 'x-y' => $meta ], $us3php_secret, $gfac_secret );
-check( substr_count( $errors, "error 1064" ) == 5, "a syntax error in every grant is reported by its number", $errors );
+check( substr_count( $errors, "error 1064" ) == 5, "a syntax error in every grant that names the database is reported by its number", $errors );
 check( strpos( $errors, "EXPOSED_SUFFIX" ) === false, "the report holds no part of a password", $errors );
 
 must( $src, "INSTALL SONAME 'simple_password_check'" );
 must( $src, "SET GLOBAL simple_password_check_minimal_length = 40" );
 $errors = apply_instance_grants( $src, [ 'uslims3_review' => $meta ], $us3php_secret, $gfac_secret );
 must( $src, "UNINSTALL SONAME 'simple_password_check'" );
-check( substr_count( $errors, "error 1819" ) == 5, "a password policy that rejects every password: all 5 grants reported as error 1819", $errors );
+check( substr_count( $errors, "error 1819" ) == 7, "a password policy that rejects every password: all 7 grants reported as error 1819", $errors );
 check( strpos( $errors, "EXPOSED_SUFFIX" ) === false && strpos( $errors, "prefix'" ) === false,
        "the report holds no part of a password", $errors );
 
