@@ -287,4 +287,21 @@ hasnt "$A" "Finish the upgrade in this order" "--apply prints no closing steps a
     && [ "$($Q "SELECT asciiDescription FROM uslims3_skip.rawData")" = "work in progress" ] \
     && ok "--apply loaded no routines into the skipped instance: its own is still there, and its column's data" || bad "the skipped instance's routine or data after --apply"
 
+## uslims_db_checks.php --check-optima-profiles, on its own and from step 10: read-only, a note at most.
+$Q "INSERT INTO uslims3_a.instrument (instrumentID, labID, name, opsys1, opsys2, opsys3, chromaticAB)
+    SELECT 901, MIN(labID), 'Optima 1', 'UV/visible', '(not installed)', '(not installed)', '(190,0) (190,0)' FROM uslims3_a.lab"
+finding="uslims3_a: instrument 901 (Optima 1): entry 2 should be 191 nm with one number"
+php uslims_db_checks.php --check-optima-profiles > "$out/profiles.out" 2>&1
+rc=$?
+[ $rc = 0 ] && grep -qF "invalid: $finding" "$out/profiles.out" && grep -q " checked, 1 invalid Optima calibration profile" "$out/profiles.out" \
+    && ok "uslims_db_checks.php lists the invalid profile" || { bad "uslims_db_checks.php --check-optima-profiles (exit $rc)"; cat "$out/profiles.out"; }
+php uslims_db_checks.php --check-optima-profiles --db uslims3_b > "$out/profiles.out" 2>&1 \
+    && grep -q "^1 db(s) checked, 0 invalid" "$out/profiles.out" && ok "--db checks only that one" || { bad "--db uslims3_b"; cat "$out/profiles.out"; }
+php uslims_db_checks.php --check-optima-profiles --fix > "$out/profiles.out" 2>&1 && bad "--fix is accepted with it" || ok "--fix is refused with it"
+php upgrade_step9.php --check --web-user us3 > "$out/check.out" 2>&1
+has "$C" "[note ] Optima calibration: $finding" "step 10 notes the invalid profile"
+[ "$(grep -c '\[FAIL' "$C")" = 1 ] && ok "the profile adds no FAIL" || { bad "FAILs: $(grep -c '\[FAIL' "$C")"; grep '\[FAIL' "$C"; }
+[ "$($Q "SELECT chromaticAB FROM uslims3_a.instrument WHERE instrumentID = 901")" = "(190,0) (190,0)" ] \
+    && ok "the profile is unchanged" || bad "the profile was changed"
+
 exit $fail

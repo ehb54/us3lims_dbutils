@@ -1557,9 +1557,57 @@ function lims_cron_line_program( $line, $system, &$account = null, $commented = 
     return '';
 }
 
+## What is wrong with a stored Optima calibration profile, '' when it is valid or empty. The same rules as the
+## desktop's US_ChromaticAberration::loadStored(): one "(nm,offset)" for each whole nm from 190 to 800, in order.
+function chromatic_profile_problem( $text ) {
+    $entries = preg_split( '/\s+/', trim( (string) $text ), -1, PREG_SPLIT_NO_EMPTY );
+    if ( !$entries ) {
+        return '';
+    }
+    $nm = 190;
+    foreach ( $entries as $i => $entry ) {
+        if ( $nm > 800 ) {
+            return 'it has data after 800 nm';
+        }
+        if ( !preg_match( '/^\(([^,]*),([^,]*)\)$/', $entry, $m ) || !is_numeric( $m[ 1 ] ) || (float) $m[ 1 ] !== (float) $nm
+             || !is_numeric( $m[ 2 ] ) || abs( (float) $m[ 2 ] ) > 3.4e38 ) {
+            return 'entry ' . ( $i + 1 ) . " should be $nm nm with one number";
+        }
+        $nm++;
+    }
+    return $nm > 800 ? '' : 'it ends before ' . $nm . ' nm';
+}
+
+## One line for each instrument in $db whose undated profile the desktop refuses; null and $error when unreadable.
+## An instrument with dated entries no longer uses its undated profile, so it is left out.
+function optima_profile_findings( $link, $db, &$error = null ) {
+    $error  = null;
+    $db     = sql_identifier_or_die( $db );
+    $tables = mysqli_query( $link, "SHOW TABLES IN `$db` LIKE 'instrumentChromaticProfile'" ); // NOSONAR $db is checked above
+    $dated  = $tables && mysqli_num_rows( $tables ) > 0;
+    $rows   = mysqli_query( $link, "SELECT instrumentID, name, chromaticAB FROM `$db`.instrument WHERE chromaticAB IS NOT NULL" // NOSONAR $db is checked above
+                                 . ( $dated ? " AND instrumentID NOT IN ( SELECT instrumentID FROM `$db`.instrumentChromaticProfile )" : '' )
+                                 . " ORDER BY instrumentID" );
+    if ( !$tables || !$rows ) {
+        $error = mysqli_error( $link );
+        return null;
+    }
+    $findings = [];
+    while ( $row = mysqli_fetch_assoc( $rows ) ) {
+        $why = chromatic_profile_problem( $row[ 'chromaticAB' ] );
+        if ( $why !== '' ) {
+            $name = preg_replace( '/[^\x20-\x7e]/', '?', (string) $row[ 'name' ] );
+            $findings[] = "$db: instrument {$row['instrumentID']} ($name): $why. The 4.3 desktop stops its exports and run"
+                        . " submissions until the profile is loaded again in Instrument Preferences";
+        }
+    }
+    return $findings;
+}
+
 ## Tables in $db_tables that $schema_tables lacks and an export may leave out.
 function schema_extra_tables( array $db_tables, array $schema_tables ) {
-    return array_values( array_diff( $db_tables, $schema_tables, dbutils_owned_tables(), dispatch_tables_newer_than_schema_revs() ) );
+    return array_values( array_diff( $db_tables, $schema_tables, dbutils_owned_tables(),
+                                      dispatch_tables_newer_than_schema_revs(), [ 'instrumentChromaticProfile' ] ) );
 }
 
 ## Runs $sql with $schema bound to its one ? placeholder; the result set, or false.
