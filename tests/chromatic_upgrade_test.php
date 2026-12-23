@@ -40,7 +40,7 @@ if ( !isset( $schema['instrumentChromaticProfile'] ) ) {
     exit( 0 );
 }
 mysqli_report( MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT );
-$conn = mysqli_connect( 'localhost', 'root', '', '', 0, $socket );
+$conn = mysqli_connect( 'localhost', 'root', '', '', 0, $socket ); // NOSONAR a throwaway test server's root, as in-container.sh makes it
 $conn->query( "CREATE DATABASE $db" );
 $conn->select_db( $db );
 chdir( $dir );
