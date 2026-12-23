@@ -345,6 +345,10 @@ the new release. Run it the way "Upgrading a host" says, from the same root logi
    - while it copies and verifies, shows the percent done, the rate and an ETA: on a terminal one line updated in place, otherwise (a log or a pipe) a line every 60 seconds
  - uslims_certs.php
    - reports on https cert and scigap expiration dates
+ - uslims_db_checks.php
+   - checks the data in each dbinstance, or in the ones named with --db
+   - `--check-optima-profiles` lists the undated Optima calibration profiles that the 4.3 desktop refuses, naming the instrument and the first bad entry. It only reads, so it can run at any time, also before an upgrade. Load a listed profile again in the desktop's Instrument Preferences. uslims_upgrade.php runs it in step 10 and shows what it finds as notes
+   - `--check-data-owner` checks that each model has the same owner as its experiment
  - uslims_db_schemas.php
    - creates diff-able schema dumps with stored procedures, events and triggers for each dbinstance found in the database
  - uslims_db_variables.php

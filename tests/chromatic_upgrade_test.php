@@ -66,6 +66,36 @@ check( $conn->query( 'SELECT RadCalWvl, chromaticAB FROM instrument WHERE instru
 $result = $conn->query( 'SELECT chromaticAB FROM instrumentChromaticProfile ORDER BY effectiveFromUTC' );
 check( $result->num_rows === 2 && $result->fetch_row() === [ 'dated' ] && $result->fetch_row() === [ null ],
        'Rerun lost history' );
+
+## The report of undated profiles that the desktop refuses.
+$entries = [];
+for ( $nm = 190; $nm <= 800; $nm++ ) {
+    $entries[] = "($nm,0.001)";
+}
+$good = implode( ' ', $entries );
+foreach ( [ [ $good, '' ], [ " $good\n", '' ], [ '', '' ], [ null, '' ], [ str_replace( '(249,0.001) ', '', $good ), 'entry 60 ' ],
+            [ str_replace( '(191,', '(190,', $good ), 'entry 2 ' ], [ str_replace( '(250,0.001)', '(250,nan)', $good ), 'entry 61 ' ],
+            [ str_replace( ' (800,0.001)', '', $good ), 'ends before 800' ], [ "$good (801,0)", 'after 800' ], [ 'legacy', 'entry 1 ' ] ]
+          as [ $text, $why ] ) {
+    $got = chromatic_profile_problem( $text );
+    check( $why === '' ? $got === '' : strpos( $got, $why ) !== false, "Expected '$why', got '$got'" );
+}
+$insert = $conn->prepare( "INSERT INTO instrument (instrumentID, labID, name, chromaticAB) VALUES (?, 1, ?, ?)" );
+foreach ( [ [ 102, 'Good', $good ], [ 103, 'Empty', null ], [ 104, 'Bad', '(190,0)' ] ] as [ $id, $name, $text ] ) {
+    $insert->bind_param( 'iss', $id, $name, $text );
+    $insert->execute();
+}
+## 101's undated profile is invalid too, but it has dated entries.
+$found = optima_profile_findings( $conn, $db );
+check( count( $found ) === 1 && strpos( $found[ 0 ], "$db: instrument 104 (Bad): it ends before 191 nm" ) === 0, 'Expected only 104: ' . implode( '; ', $found ) );
+check( $conn->query( 'SELECT chromaticAB FROM instrument WHERE instrumentID=104' )->fetch_row()[0] === '(190,0)', 'The check changed a profile' );
+$conn->query( 'DELETE FROM instrument WHERE instrumentID=104' );
+check( optima_profile_findings( $conn, $db ) === [], 'No invalid profile' );
+$conn->query( 'RENAME TABLE instrumentChromaticProfile TO history_away' );
+$found = optima_profile_findings( $conn, $db );
+check( count( $found ) === 1 && strpos( $found[ 0 ], 'instrument 101 ' ) !== false, 'Without the history table 101 is reported' );
+$conn->query( 'RENAME TABLE history_away TO instrumentChromaticProfile' );
+
 $conn->query( 'ALTER TABLE instrumentChromaticProfile CHANGE effectiveFromUTC wrongStart DATETIME(6) NOT NULL' );
 run_schema( true, [ 'FAIL' ] );
 $conn->query( "DROP DATABASE $db" );
