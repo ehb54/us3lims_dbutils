@@ -16,8 +16,8 @@ It exits non-zero if a test fails. The first run builds the images, `us3lims-dbu
 
 | Mounted at | What | Default | Used by |
 |---|---|---|---|
-| `/us3_sql` | the checkout itself, as it is: the standard (utf8mb4) | `US3_SQL_DIR` | `charset_test.php`, `stage2_skip_db_test.sh`, `dbupgrade_progress_test.sh` |
-| `/us3_sql_base` | `US3_SQL_BASE_REF` from that checkout (`git archive`): a latin1 instance | `dfa9746`, us3_sql's last latin1 commit (main just before ehb54/us3_sql#62 made it utf8mb4) | `charset_test.php`, `dbupgrade_progress_test.sh` |
+| `/us3_sql` | the checkout itself, as it is: the standard (utf8mb4) with row versions | `US3_SQL_DIR` | `row_versions_test.php`, `web_account_test.php`, `token_accounts_test.php`, `host_migrations_test.php`, `charset_test.php`, `stage2_skip_db_test.sh`, `dbupgrade_progress_test.sh` |
+| `/us3_sql_base` | `US3_SQL_BASE_REF` from that checkout (`git archive`): a latin1 instance | `dfa9746`, us3_sql's last latin1 commit (main just before ehb54/us3_sql#62 made it utf8mb4) | `row_versions_test.php`, `charset_test.php`, `dbupgrade_progress_test.sh` |
 | `/us3_sql_prev` | `US3_SQL_PREV_REF` from that checkout (`git archive`): the previous release's | `origin/release-2026-Q3` | `stage2_skip_db_test.sh` |
 
 `US3_SQL_BASE_REF` overrides the base, for example `US3_SQL_BASE_REF=origin/release-2026-Q3 tests/run.sh`. It must be a latin1 us3_sql: the test needs one as its "before" state. When the checkout lacks the base's commit (a shallow or older clone), `tests/run.sh` stops before any test, exit 1, naming the commit to fetch, rather than skipping `charset_test.php`; so it does for a previous release's ref it can't archive. The other tests use no us3_sql.
