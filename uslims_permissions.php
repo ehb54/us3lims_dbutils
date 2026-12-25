@@ -1034,6 +1034,14 @@ if ( count( $grant_integrity ) ) {
 
             $host = '%';
 
+            ## A name that is not a PAM account name (it could reach a service account) is never grant-checked or fixed.
+            if ( !pam_name_usable( $orow->userNamePAM ) ) {
+                if ( (string) $orow->userNamePAM !== '' ) {
+                    print sprintf( $fmt, $db, $orow->userNamePAM, $orow->userlevel, "-", "skipped: not a usable PAM account name" );
+                }
+                continue;
+            }
+
             $remaining_users = array_diff( $remaining_users, [ $orow->userNamePAM ] );
 
             $tofix = analyze_grants(
@@ -1076,6 +1084,10 @@ if ( count( $grant_integrity ) ) {
             }
         }
         foreach ( $remaining_users as $user ) {
+            if ( !pam_name_usable( $user ) ) {
+                print "not touching '$user': not a usable PAM account name\n";
+                continue;
+            }
             # these are not in the people table for the db
             # silently remove the grants
             $host = '%';

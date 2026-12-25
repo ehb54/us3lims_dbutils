@@ -273,7 +273,8 @@ has "$C" "[FAIL ] uslims3_skip (uslims3_skip): not on this release's schema" "--
 [ "$(grep -c '\[FAIL' "$C")" = 1 ] && ok "--check: that is its only FAIL" || { bad "--check FAILs: $(grep -c '\[FAIL' "$C")"; grep '\[FAIL' "$C"; }
 [ $rc = 1 ] && grep -q "^SUMMARY failures=1 .*instance_failures=1$" "$C" && ok "--check exits 1, SUMMARY failures=1 instance_failures=1" || { bad "--check exit $rc, $(grep ^SUMMARY "$C")"; }
 
-php upgrade_step9.php --apply --web-user us3 > "$out/apply.out" 2>&1
+# The rebuilt instances need the restricted web and session accounts.
+DBPW=rootpw php upgrade_step9.php --apply --web-user us3 > "$out/apply.out" 2>&1
 rc=$?
 A=$out/apply.out
 grep -q "Per-instance catch-up (the test" "$A" && ok "--apply is not refused by the FAIL and reaches step 9" || { bad "--apply reaches step 9 (exit $rc)"; tail -20 "$A"; }

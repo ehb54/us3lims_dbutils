@@ -68,7 +68,9 @@ and edit with appropriate values
             
 require "../utility.php";
 require_once "../instance_grants.php";
+require_once "../row_versions.php";
 require_once "../charset.php";
+$row_version_failures = [];
 $charset_failures     = [];
 $charset_checked      = [];
 file_perms_must_be( $use_config_file );
@@ -320,35 +322,10 @@ if ( get_yn_answer( "create dbinstances" ) ) {
                 echo "command returns: $res\n";
             }
         }
-        ## So the next uslims_upgrade.php --apply does not load them again. Recorded as the instance
-        ## account, which reads the routines as that check does (a non-definer sees no bodies).
-        $inst_link = @mysqli_connect( $dbhost, $dbuser, $dbpasswd, $db );
-        if ( !$inst_link || !record_instance_procedures_marker( $inst_link, $db, $limsdbpath ) ) {
-            echo "note: could not record $db's stored procedures as this release's; the next uslims_upgrade.php --apply reloads them\n";
-        }
-        if ( $inst_link ) {
-            mysqli_close( $inst_link );
-        }
-        $querys = [
-    "delete from $db.abstractCenterpiece"
-    ,"delete from $db.abstractRotor"
-    ,"delete from $db.bufferComponent"
-    ,"delete from $db.editedData"
-    ,"delete from $db.lab"
-    ,"delete from $db.rotor"
-    ,"delete from $db.rotorCalibration"
-        ];
-        foreach ( $querys as $q ) {
-    # echo "query: $q\n";
-            $res = mysqli_query( $db_handle, $q );
-            if ( !$res ) {
-                error_exit( "db query failed : $q\ndb query error: " . mysqli_error($db_handle) );
-            }
-        }
-
-        ## The data-only dump carries rows for objects us3.sql does not define.
-        if ( !prepare_imported_instance_schema( $db_handle, $db ) ) {
-            error_exit( "could not prepare $db for import: " . mysqli_error( $db_handle ) );
+        check_db();
+        list( $relaxed, $why ) = prepare_instance_data_load( $db_handle, $db, $charset_files[ $db ] );
+        if ( !$relaxed ) {
+            error_exit( "could not prepare $db for import: $why" );
         }
 
         $cmds = [
@@ -371,12 +348,13 @@ if ( get_yn_answer( "create dbinstances" ) ) {
             $charset_failures[ $db ] = $charset_problems;
         }
 
-        ## The routines after the repair and the content check
-        $c = "cd $limsdbpath && mysql --defaults-file=$cwd/my.cnf -u root $db < us3_procedures.sql";
-        echo "running: $c\n";
-        $res = run_cmd( $c );
-        if ( trim( $res ) != '' ) {
-            echo "command returns: $res\n";
+        $error = finish_instance_data_load( $db, $limsdbpath, "mysql --defaults-file=$cwd/my.cnf -u root $db",
+                                            $dbhost, $dbuser, $dbpasswd );
+        ## The old database is already gone, so the import carries on with this instance's
+        ## remaining steps and the other instances, and lists what is left at the end
+        if ( $error !== '' ) {
+            echo "ERROR: $db: $error\n";
+            $row_version_failures[ $db ] = $error;
         }
         if ( $create_php ) {
             $cmds = [
@@ -408,6 +386,16 @@ if ( $charset_checked ) {
                . implode( "\n  ", $charset_failures[ $db ] ) . "\n";
         }
     }
+}
+
+if ( !empty( $row_version_failures ) ) {
+    echoline();
+    echo "Row versions are not complete in " . count( $row_version_failures ) . " instance(s); fix each as named,"
+       . " then run uslims_upgrade.php, whose step 9 finishes them:\n";
+    foreach ( $row_version_failures as $db => $error ) {
+        echo "  $db: $error\n";
+    }
+    exit( 1 );
 }
 if ( !empty( $charset_failures ) ) {
     exit( 1 );
