@@ -1603,10 +1603,7 @@ function people_audit_utc_migration_done( $db_handle, $db ) {
 
     ## Read-only: --check and a busy host ask this too. Without the flag column the migration is not
     ## done, even with no rows: the column itself still has to be added (ultrascan-tickets#1485).
-    $col = schema_query( $db_handle, "SELECT COUNT(*) AS n FROM information_schema.COLUMNS"
-                        . " WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'people_audit' AND COLUMN_NAME = 'created_at_utc'", $db );
-    $col_row = $col ? mysqli_fetch_assoc( $col ) : null;
-    if ( !$col_row || (int) $col_row[ 'n' ] === 0 ) {
+    if ( !people_audit_has_utc_flag_column( $db_handle, $db ) ) {
         return false; # no flag column, or can't even see whether there is one; don't claim done
     }
 
@@ -1616,14 +1613,19 @@ function people_audit_utc_migration_done( $db_handle, $db ) {
     return $row ? (int) $row[ 'n' ] === 0 : false;
 }
 
+## Whether people_audit has its created_at_utc column; null when that can't be read.
+function people_audit_has_utc_flag_column( $db_handle, $db ) {
+    $res = schema_query( $db_handle, "SELECT COUNT(*) AS n FROM information_schema.COLUMNS"
+                        . " WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'people_audit' AND COLUMN_NAME = 'created_at_utc'", $db );
+    $row = $res ? mysqli_fetch_assoc( $res ) : null;
+    return $row ? (int) $row[ 'n' ] > 0 : null;
+}
+
 ## Idempotent and cheap once the column exists (ADD COLUMN IF NOT EXISTS
 ## is a fast metadata-only check on MariaDB 10.0.2+, well below this
-## project's 10.3 target) -- called defensively from both sides that need
-## the column to exist before touching it. dbinst's write_audit_row()
-## cannot require this file under php-fpm (see create_instance.php's own
-## identical note about the marker table) and so duplicates this exact
-## statement locally; every writer here calls it too, so neither side has to
-## assume the other has already run. Readers check for the column instead.
+## project's 10.3 target). The upgrade and both imports call this before they
+## need the column; do not rely on dbinst's web pages to add it. Readers check
+## for the column instead.
 function ensure_people_audit_utc_flag_column( $db_handle, $db ) {
     sql_identifier_or_die( $db );
     return (bool) mysqli_query( $db_handle, "ALTER TABLE $db.people_audit" // NOSONAR $db is validated above by sql_identifier_or_die(), not an untrusted value
@@ -2047,6 +2049,7 @@ function migrate_people_audit_created_at_to_utc( $db_handle, $db, $writer_tz = n
     # (the UPDATEs below set it), so a failure there skips the same way.
     # Before the nothing-pending return, so a table with no rows gets the
     # column too (ultrascan-tickets#1485).
+    $had_flag_column = people_audit_has_utc_flag_column( $db_handle, $db );
     if ( !people_audit_utc_migration_done( $db_handle, $db )
          && ( !create_people_audit_utc_migration_marker_table( $db_handle, $db )
               || !ensure_people_audit_utc_flag_column( $db_handle, $db ) ) ) {
@@ -2055,6 +2058,9 @@ function migrate_people_audit_created_at_to_utc( $db_handle, $db, $writer_tz = n
            . " nothing was converted, since this account could not then mark rows as done --"
            . " grant it CREATE, ALTER and INSERT on $db.* and rerun.\n";
         return false;
+    }
+    if ( $had_flag_column === false ) {
+        echo "Added the created_at_utc column to $db.people_audit\n";
     }
 
     # Content-driven, not timing-driven:

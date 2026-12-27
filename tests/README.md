@@ -278,7 +278,7 @@ Runs as root in the same images, against a throwaway MariaDB. The instance inven
 
 Runs as root in the same images, against a throwaway MariaDB at +02:00. Four instances: a `people_audit` from before 4.3.0 (no `created_at_utc` column) with no rows, one with a local-time row, one already in UTC, and an instance without the table. The migration runs three ways: its functions called directly, `migrate_people_audit_utc.php`, and a copy of `uslims_upgrade.php` that jumps from the character set check to step 9 (as for `stage2_skip_db_test.sh`) and runs no dispatch, schema or procedure migration. The tests check that:
 
-- each way adds the column to the empty table, converts the local-time row once, leaves the UTC row alone and makes no table where there is none; a second run succeeds and changes no time;
+- each way adds the column to the empty table, converts the local-time row once, leaves the UTC row alone and makes no table where there is none; both scripts name the tables that got the column; a second run succeeds and changes no time;
 - `people_audit_utc_migration_done()` and both `--check`s list the empty table as not done and send the server no ALTER, CREATE TABLE, INSERT or UPDATE; `--apply`'s own check pass lists it too;
 - with an account that lacks ALTER, each way fails (both scripts exit 1), saying which privileges to grant, and step 9 still migrates the other instances.
 

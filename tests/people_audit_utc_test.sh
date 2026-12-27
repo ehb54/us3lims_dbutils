@@ -13,6 +13,12 @@ fail=0
 ok()    { echo "ok   $1"; }
 bad()   { echo "FAIL $1"; fail=1; }
 is()    { [ "$1" = "$2" ] && ok "$3" || bad "$3: '$1', not '$2'"; }
+added() { # $1 output, $2 what ran: it names the two tables that got the column, and no other
+    is "$(grep -o 'Added the created_at_utc column to .*' "$1" | sort | tr '\n' ' ')" \
+       "Added the created_at_utc column to uslims3_E.people_audit Added the created_at_utc column to uslims3_L.people_audit " \
+       "$2 says which tables got the column"
+}
+not_added() { is "$(grep -c 'Added the created_at_utc column' "$1")" 0 "$2 does not say a column was added"; }
 has()   { grep -qF -- "$2" "$1" && ok "$3" || { bad "$3: no '$2'"; sed 's/^/  | /' "$1"; }; }
 
 work=$(mktemp -d)
@@ -104,6 +110,7 @@ echo "-- an account without ALTER"
 fixtures
 is "$(helper migrate limited uslims3_E)" false "the migration reports the failure"
 has "$work/helper.out" "grant it CREATE, ALTER and INSERT on uslims3_E.* and rerun" "... and says what to grant"
+not_added "$work/helper.out" "the failed migration"
 is "$(column uslims3_E)" "" "... the column is still missing"
 is "$(helper done lims uslims3_E)" false "... and the table is still not done"
 php migrate_people_audit_utc.php --apply --db-host 127.0.0.1 --db-name uslims3_E --db-user limited --db-pass fixture > "$work/sa-denied.out" 2>&1
@@ -135,10 +142,12 @@ is "$(writes)" "$before" "--check sends no DDL and writes nothing"
 php migrate_people_audit_utc.php --apply > "$work/sa-apply.out" 2>&1
 is $? 0 "--apply exits 0"
 migrated "--apply"
+added "$work/sa-apply.out" "--apply"
 before=$(writes)
 php migrate_people_audit_utc.php --apply > "$work/sa-again.out" 2>&1
 is $? 0 "a second --apply exits 0"
 is "$(grep -c '^\[ok\]' "$work/sa-again.out")" 4 "a second --apply finds all four done"
+not_added "$work/sa-again.out" "a second --apply"
 is "$(writes)" "$before" "a second --apply writes nothing"
 
 echo "-- uslims_upgrade.php, step 9"
@@ -167,6 +176,7 @@ rc=$?
 is $rc 0 "--apply exits 0"
 [ $rc = 0 ] || sed 's/^/  | /' "$work/up-apply.out"
 migrated "--apply"
+added "$work/up-apply.out" "--apply"
 has "$work/up-apply.out" "2 change(s) made." "--apply counts the two old tables as its changes"
 report=$(sed -n 's/^Report of this run: //p' "$work/up-apply.out")
 sed -n '/^---- check pass ----$/,/^---- apply ----$/p' "$report" > "$work/up-pass.out"
@@ -175,6 +185,7 @@ before=$(writes)
 upgrade --apply "$work/up-again.out"
 is $? 0 "a second --apply exits 0"
 has "$work/up-again.out" "0 change(s) made." "a second --apply changes nothing"
+not_added "$work/up-again.out" "a second --apply"
 is "$(writes)" "$before" "a second --apply writes nothing"
 
 # The first web write after upgrade supplies UTC and its flag, with no schema privileges.
