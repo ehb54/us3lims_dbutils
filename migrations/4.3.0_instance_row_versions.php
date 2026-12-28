@@ -30,6 +30,12 @@ return [
 
         $done    = row_version_steps_done( $conn, $db );
         $pending = array_diff_key( row_version_steps(), $done );
+        ## A completed installation predating the new keys needs a fresh backup.
+        ## A missing key on an otherwise current installation also needs repair.
+        if ( isset( $done[ 'counters' ] ) && rv_missing_foreign_keys( $conn, $db ) ) {
+            $pending[ 'foreign-keys' ] = row_version_steps()[ 'foreign-keys' ];
+            $later_tables = true;
+        }
         ## An instance built from this release's us3.sql (newinst, dbupgrade, dbmigrate) needs none of the steps
         if ( !$done && row_version_schema_complete( $conn, $db, $manifest ) ) {
             if ( $apply ) {

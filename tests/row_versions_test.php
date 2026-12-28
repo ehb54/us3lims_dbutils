@@ -75,7 +75,7 @@ function old_instance( $db ) {
         "INSERT INTO $d.experiment ( experimentID, instrumentID, experimentGUID, runID, type, runType, runTemp, label, comment, centrifugeProtocol )
          VALUES ( 7, 1, UUID(), 'dup-run', 'velocity', 'RA', 20, 'l', '', '' ), ( 8, 1, UUID(), 'dup-run', 'velocity', 'RA', 20, 'l', '', '' ),
                 ( 9, 1, UUID(), 'one-run', 'velocity', 'RA', 20, 'l', '', '' )",
-        "INSERT INTO $d.experimentPerson VALUES ( 7, 2 ), ( 8, 2 ), ( 9, 2 )",
+        "INSERT INTO $d.experimentPerson VALUES ( 7, 2 ), ( 7, 2 ), ( 8, 2 ), ( 9, 2 )",
         "SET FOREIGN_KEY_CHECKS = 1",
         "SET SESSION sql_mode = DEFAULT",
     ] as $sql ) {
@@ -154,6 +154,8 @@ must( $root, "CREATE DATABASE rv_fresh" );
 foreach ( [ 'us3.sql', 'us3_procedures.sql', 'us3_counter_reset.sql', 'us3_row_version_triggers.sql' ] as $f ) {
     load( $sql_dir, 'rv_fresh', $f );
 }
+
+check( !rv_missing_foreign_keys( $root, 'rv_fresh' ), "fresh install has all four restrictive foreign keys" );
 
 ## ------------------------------------------------------------------ preflight refusals
 old_instance( 'rv_pre' );
@@ -236,6 +238,11 @@ $up    = schema_shape( 'rv_up' );
 check( $up === $fresh, "the upgraded instance has the fresh install's columns, indexes, triggers and sequence",
        "only upgraded:\n  " . implode( "\n  ", array_diff( $up, $fresh ) ) . "\nonly fresh:\n  " . implode( "\n  ", array_diff( $fresh, $up ) ) );
 
+check( !rv_missing_foreign_keys( $root, 'rv_up' ), "rv_up: all four restrictive references installed" );
+check( value( $root, "SELECT COUNT(*) FROM rv_up.experimentPerson WHERE experimentID = 7 AND personID = 2" ) == 1,
+       "rv_up: one copy of the experiment link" );
+check( value( $root, "SELECT COUNT(*) FROM rv_up.projectPerson WHERE projectID = 5 AND personID = 2" ) == 1,
+       "rv_up: one copy of the project link" );
 check( value( $root, "SELECT COUNT(*) FROM rv_up.protocolPerson" ) == 2, "identical duplicate link rows reduced to one" );
 check( value( $root, "SELECT COUNT(*) FROM rv_up.solution WHERE solutionGUID = '' OR solutionGUID IS NULL" ) == 0, "empty solution GUIDs filled" );
 check( value( $root, "SELECT GROUP_CONCAT( reportID, ':', COALESCE( aprofileID, '-' ) ORDER BY reportID ) FROM rv_up.autoflowReport" ) === '11:1,12:1,13:-,14:-',
@@ -322,6 +329,25 @@ check( !preg_grep( '/primary keys on the link tables/', $resumed ) && preg_grep(
        "only the steps not yet recorded ran", implode( "\n", $resumed ) );
 check( schema_shape( 'rv_resume' ) === $fresh, "the resumed instance matches the fresh install" );
 
+## A previously completed migration lacks the new keys. Orphans must stop it before any DDL.
+foreach ( row_version_foreign_keys() as [ $table, $column, $parent ] ) {
+    must( $root, "ALTER TABLE rv_resume.$table DROP FOREIGN KEY fk_{$table}_$column" );
+}
+must( $root, "DELETE FROM rv_resume._dbutils_row_versions WHERE step = 'foreign-keys'" );
+must( $root, "INSERT INTO rv_resume.autoflowReportRunState (autoflowID, reportID) VALUES (40, 11), (999, 11)" );
+take_backup( 'rv_resume' );
+upgrade( 'rv_resume', true );
+check( strpos( report_text(), 'autoflowID=999' ) !== false && count( rv_missing_foreign_keys( $root, 'rv_resume' ) ) === 4,
+       "old migration: report an orphan before adding any keys", report_text() );
+must( $root, "DELETE FROM rv_resume.autoflowReportRunState WHERE autoflowID = 999" );
+take_backup( 'rv_resume' );
+upgrade( 'rv_resume', true );
+check( !reports_with( 'FAIL' ) && !rv_missing_foreign_keys( $root, 'rv_resume' ), "old migration: all four keys added", report_text() );
+check( value( $root, "SELECT COUNT(*) FROM rv_resume.autoflowReportRunState WHERE autoflowID = 40" ) == 1,
+       "archived state survives the upgrade" );
+upgrade( 'rv_resume', true );
+check( !reports_with( 'FAIL' ) && !reports_with( 'todo' ), "old migration: rerun has nothing to do", report_text() );
+
 ## ------------------------------------------------------------------ an instance built from the new us3.sql
 must( $root, "CREATE USER IF NOT EXISTS 'rv_fresh_user'@'%' IDENTIFIED BY 'pw'" );
 must( $root, "GRANT ALL ON rv_fresh.* TO 'rv_fresh_user'@'%'" );
@@ -388,6 +414,11 @@ foreach ( [ 'abstractCenterpiece', 'abstractRotor', 'bufferComponent', 'editedDa
 sh( "mysql --no-defaults -S $sock -u root rv_import2 < /var/tmp/rv_old.sql" );
 $error = row_version_import_complete( $root, 'rv_import2', $sql_dir, "mysql --no-defaults -S $sock -u root rv_import2", $root );
 check( $error === '', "row_version_import_complete, as stage2 and stage3 run it", $error );
+check( !rv_missing_foreign_keys( $root, 'rv_import2' ), "rv_import2: all four restrictive references installed" );
+check( value( $root, "SELECT COUNT(*) FROM rv_import2.experimentPerson WHERE experimentID = 7 AND personID = 2" ) == 1,
+       "rv_import2: one copy of the experiment link" );
+check( value( $root, "SELECT COUNT(*) FROM rv_import2.projectPerson WHERE projectID = 5 AND personID = 2" ) == 1,
+       "rv_import2: one copy of the project link" );
 check( value( $root, "SELECT COUNT(*) FROM rv_import2.protocolPerson" ) == 2, "import: identical duplicate link rows reduced to one" );
 check( value( $root, "SELECT GROUP_CONCAT( reportID, ':', COALESCE( aprofileID, '-' ) ORDER BY reportID ) FROM rv_import2.autoflowReport" ) === '11:1,12:1,13:-,14:-',
        "import: reports linked" );
@@ -395,6 +426,18 @@ check( value( $root, "SELECT COUNT(*) FROM rv_import2.autoflowStages WHERE repor
 check( value( $root, "SELECT COUNT(*) FROM rv_import2.experimentRunReservation" ) == 2, "import: run IDs reserved" );
 check( schema_shape( 'rv_import2' ) === $fresh, "import: the instance matches the fresh install" );
 check( count( row_version_steps_done( $root, 'rv_import2' ) ) === count( $steps ), "import: every step recorded" );
+
+## A dump can bypass even installed keys. Do not certify dangling state or delete it.
+must( $root, "SET FOREIGN_KEY_CHECKS = 0" );
+must( $root, "INSERT INTO rv_import2.autoflowReportRunState (autoflowID, reportID) VALUES (40, 999)" );
+must( $root, "SET FOREIGN_KEY_CHECKS = 1" );
+list( $ok, $why ) = row_version_import_finish( $root, 'rv_import2', $sql_dir );
+check( !$ok && strpos( $why, 'reportID=999' ) !== false, "import: dangling report detected despite installed keys", $why );
+check( value( $root, "SELECT COUNT(*) FROM rv_import2.autoflowReportRunState WHERE reportID = 999" ) == 1,
+       "import: the unresolved record is preserved for repair" );
+must( $root, "DELETE FROM rv_import2.autoflowReportRunState WHERE reportID = 999" );
+list( $ok, $why ) = row_version_import_finish( $root, 'rv_import2', $sql_dir );
+check( $ok && schema_shape( 'rv_import2' ) === $fresh, "import: retry after repair preserves the schema", $why );
 
 foreach ( [ 'rv_fresh', 'rv_pre', 'rv_up', 'rv_resume', 'rv_import', 'rv_import2', 'rv_old', 'rv_off', 'rv_audit', 'rv_import_fail' ] as $db ) {
     must( $root, "DROP DATABASE IF EXISTS $db" );

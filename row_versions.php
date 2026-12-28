@@ -19,6 +19,7 @@ function row_version_steps() {
         'new-tables'          => 'autoflowReportRunState, experimentRunReservation, operationRecord and the version sequence',
         'run-reservations'    => 'a run ID reservation for each investigator\'s existing run IDs',
         'history-stages'      => 'a stages row, reporting COMPLETED, for each run in history',
+        'foreign-keys'        => 'restrict report, run state and reservation references to existing parents',
         'enum-defaults'       => 'each NOT NULL enum without a default on a manifest table defaults to its first value',
         'columns'             => 'rowVersion, rowUpdatedAt, rowUpdatedBy and rowUpdatedVia on every manifest table',
         'counters'            => 'the version sequence and live AUTO_INCREMENT counters above existing values',
@@ -28,6 +29,62 @@ function row_version_steps() {
 ## Tables and columns instance_row_versions adds in place, which the schema check leaves to it.
 function row_version_added_objects() {
     return [ 'autoflowReportRunState', 'experimentRunReservation', 'operationRecord', 'autoflowReport.aprofileID' ];
+}
+
+## Both ends use the same column name. Keep the names and restrictive rules in sync with us3.sql.
+function row_version_foreign_keys() {
+    return [
+        [ 'autoflowReport', 'aprofileID', 'analysisprofile' ],
+        [ 'autoflowReportRunState', 'reportID', 'autoflowReport' ],
+        [ 'autoflowReportRunState', 'autoflowID', 'autoflowStages' ],
+        [ 'experimentRunReservation', 'personID', 'people' ],
+    ];
+}
+
+function rv_missing_foreign_keys( $conn, $db ) {
+    $rows = rv_rows( $conn, "SELECT k.TABLE_NAME, k.COLUMN_NAME, k.REFERENCED_TABLE_NAME
+        FROM information_schema.KEY_COLUMN_USAGE k
+        JOIN information_schema.REFERENTIAL_CONSTRAINTS r
+          ON r.CONSTRAINT_SCHEMA = k.CONSTRAINT_SCHEMA AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME AND r.TABLE_NAME = k.TABLE_NAME
+        WHERE k.TABLE_SCHEMA = " . rv_quote( $conn, $db ) . "
+          AND k.REFERENCED_TABLE_SCHEMA = k.TABLE_SCHEMA AND k.REFERENCED_COLUMN_NAME = k.COLUMN_NAME
+          AND k.ORDINAL_POSITION = 1 AND r.DELETE_RULE = 'RESTRICT' AND r.UPDATE_RULE = 'RESTRICT'
+          AND NOT EXISTS ( SELECT 1 FROM information_schema.KEY_COLUMN_USAGE more
+              WHERE more.CONSTRAINT_SCHEMA = k.CONSTRAINT_SCHEMA AND more.TABLE_NAME = k.TABLE_NAME
+                AND more.CONSTRAINT_NAME = k.CONSTRAINT_NAME AND more.ORDINAL_POSITION > 1 )" );
+    return array_filter( row_version_foreign_keys(), function ( $key ) use ( $rows ) {
+        return !in_array( $key, (array) $rows, true );
+    } );
+}
+
+## Dumps can load with foreign_key_checks off. Re-enabling checks does not validate imported data.
+function rv_orphan_problems( $conn, $db, $before_backfill ) {
+    $problems = [];
+    foreach ( row_version_foreign_keys() as [ $table, $column, $parent ] ) {
+        if ( $before_backfill && !in_array( $column, rv_columns( $conn, $db, $table ), true ) ) {
+            continue;  // This table or column is added during the migration.
+        }
+        $sql = "SELECT c.$column FROM `$db`.$table c LEFT JOIN `$db`.$parent p ON p.$column = c.$column"
+             . " WHERE c.$column IS NOT NULL AND p.$column IS NULL";
+        if ( $before_backfill && $parent === 'autoflowStages' ) {
+            $sql .= " AND NOT EXISTS ( SELECT 1 FROM `$db`.autoflowHistory h WHERE h.ID = c.autoflowID )";
+        }
+        $rows = rv_rows( $conn, "$sql LIMIT 1" );
+        if ( $rows === null ) {
+            $problems[] = mysqli_error( $conn );
+        } elseif ( $rows ) {
+            $problems[] = "$db.$table.$column={$rows[0][0]} has no parent in $parent; repair the reference before retrying";
+        }
+    }
+    ## INSERT IGNORE would silently skip a reservation whose investigator is missing.
+    $rows = rv_rows( $conn, "SELECT ep.personID FROM `$db`.experimentPerson ep JOIN `$db`.experiment e USING (experimentID)"
+                          . " LEFT JOIN `$db`.people p ON p.personID = ep.personID WHERE p.personID IS NULL LIMIT 1" );
+    if ( $rows === null ) {
+        $problems[] = mysqli_error( $conn );
+    } elseif ( $rows ) {
+        $problems[] = "$db.experimentPerson.personID={$rows[0][0]} has no parent in people; repair before reserving run IDs";
+    }
+    return $problems;
 }
 
 ## Link tables that get a primary key: [ table => key columns ].
@@ -284,6 +341,8 @@ function row_version_preflight( $conn, $db, array $manifest, array $context ) {
         }
     }
 
+    $problems = array_merge( $problems, rv_orphan_problems( $conn, $db, true ) );
+
     ## Data the migration cannot repair by itself
     foreach ( row_version_link_keys() as $t => $key ) {
         if ( !isset( $info[ $t ] ) || rv_has_primary_key( $conn, $db, $t ) ) {
@@ -515,6 +574,17 @@ function row_version_run_step( $conn, $db, $step, array $manifest, $sql_dir, cal
                 . " LEFT JOIN `$db`.autoflowStages s ON s.autoflowID = h.ID WHERE s.autoflowID IS NULL" );
             return [ true, '' ];
 
+        case 'foreign-keys':
+            $problems = rv_orphan_problems( $conn, $db, false );
+            if ( $problems ) {
+                return [ false, implode( '; ', $problems ) ];
+            }
+            foreach ( rv_missing_foreign_keys( $conn, $db ) as [ $table, $column, $parent ] ) {
+                $run( "ALTER TABLE `$db`.$table ADD CONSTRAINT fk_{$table}_$column FOREIGN KEY ($column)"
+                    . " REFERENCES `$db`.$parent ($column) ON DELETE RESTRICT ON UPDATE RESTRICT" );
+            }
+            return [ true, '' ];
+
         case 'columns':
             ## In manifest order, so each live table and its history table are altered one after the other
             $copy = [];
@@ -589,6 +659,9 @@ function row_version_schema_complete( $conn, $db, array $manifest ) {
 ## $with_triggers also checks both version triggers on every manifest table.
 function row_version_problems( $conn, $db, array $manifest, $with_triggers ) {
     $problems = [];
+    foreach ( rv_missing_foreign_keys( $conn, $db ) as [ $table, $column, $parent ] ) {
+        $problems[] = "$db.$table.$column lacks its restrictive foreign key to $parent";
+    }
     $want = array_keys( row_version_columns() );
     foreach ( row_version_tables( $manifest ) as $t ) {
         $cols = rv_columns( $conn, $db, $t );
@@ -668,7 +741,7 @@ function row_version_import_finish( $conn, $db, $sql_dir ) {
     if ( $manifest === null ) {
         return [ false, "$sql_dir/us3_row_version_tables.tsv cannot be read" ];
     }
-    foreach ( [ 'link-keys', 'solution-guid', 'report-links', 'run-reservations', 'history-stages' ] as $step ) {
+    foreach ( [ 'link-keys', 'solution-guid', 'report-links', 'run-reservations', 'history-stages', 'foreign-keys' ] as $step ) {
         list( $ok, $why ) = row_version_run_step( $conn, $db, $step, $manifest, $sql_dir, function () { return [ true, '' ]; } );
         if ( !$ok ) {
             return [ false, "$step: $why" ];
@@ -686,7 +759,7 @@ function row_version_import_finish( $conn, $db, $sql_dir ) {
 ## The data steps, which an instance built from this release's us3.sql may still need for rows it
 ## was given (an import made before row_version_import_finish() existed). Safe to repeat.
 function row_version_data_steps() {
-    return [ 'report-links', 'run-reservations', 'history-stages' ];
+    return [ 'report-links', 'run-reservations', 'history-stages', 'foreign-keys' ];
 }
 
 ## The rest of an import after its data, as dbupgrade's stage2 and dbmigrate's stage3 run it:
