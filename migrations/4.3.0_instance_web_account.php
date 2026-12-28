@@ -1,6 +1,6 @@
 <?php
 ## Gives an instance upgraded in place what its account administration needs: the
-## restricted web account ('<dbuser>_web', granted by us3_sql's tools/web_runtime_account.sh), and the
+## restricted web account ('<dbuser>_web', granted by us3_sql's tools/web_runtime_grants.sh), and the
 ## overlay's web_dbusername and web_dbpasswd, which make the pages connect as that account. dbusername and
 ## dbpasswd stay the instance owner's, which these tools use. Creating the account needs MariaDB root's
 ## password, read from DBPW as for the gfac steps. An instance rebuilt by stage2 gets the same here.
@@ -15,7 +15,7 @@ return [
         $label   = $context[ 'label' ];
         $cfg     = $context[ 'cfg' ];
         $sql_dir = $context[ 'sql_dir' ];
-        $tool    = "$sql_dir/tools/web_runtime_account.sh";
+        $tool    = "$sql_dir/tools/web_runtime_grants.sh";
 
         if ( in_array( 'us3.sql', $context[ 'sql_missing' ] ?? [], true ) ) {
             return;
@@ -39,16 +39,17 @@ return [
         file_put_contents( $opts, "[client]\nhost=" . $cfg[ 'dbhost' ] . "\nuser=" . $cfg[ 'dbusername' ]
                                 . "\npassword=\"" . addcslashes( (string) $cfg[ 'dbpasswd' ], '"\\' ) . "\"\n" );
         ## The tool splits MYSQL on spaces, so the option file's path carries no quoting
-        $env = 'US3_WEB_ACCOUNT_KEY=' . escapeshellarg( (string) $cfg[ 'dbpasswd' ] )
-             . ' MYSQL=' . escapeshellarg( 'mysql --defaults-extra-file=' . $opts );
-        list( $statements, $err, $rc ) = capture( "$env bash " . escapeshellarg( $tool ) . ' ' . escapeshellarg( $db )
-                                                  . ' ' . escapeshellarg( $cfg[ 'dbusername' ] ) . ' -' );
-        unlink( $opts );
-        if ( $rc !== 0 ) {
-            report( 'FAIL', "$label ($db): could not work out the web account's grants: " . reason( $err ) );
+        try {
+            $statements = web_account_statements( $sql_dir, 'mysql --defaults-extra-file=' . $opts, $db,
+                                                  $cfg[ 'dbusername' ], $cfg[ 'dbpasswd' ] );
+        } finally {
+            unlink( $opts );
+        }
+        if ( !$statements ) {
+            report( 'FAIL', "$label ($db): could not generate web grants; check the owner name and mysql connection" );
             return;
         }
-        $want   = hash( 'sha256', $statements );
+        $want   = hash( 'sha256', implode( "\n", $statements ) );
         $marker = '';
         $res    = @mysqli_query( $conn, 'SELECT checksum FROM _dbutils_web_account LIMIT 1' );
         if ( $res && ( $row = mysqli_fetch_row( $res ) ) ) {
@@ -73,18 +74,19 @@ return [
                               . " (read -rsp 'MariaDB root password: ' DBPW; export DBPW), rerun, then unset DBPW" );
                 return;
             }
-            $root_opts = tempnam( sys_get_temp_dir(), 'dbutils-my' );
-            chmod( $root_opts, 0600 );
-            file_put_contents( $root_opts, "[client]\nhost=" . $cfg[ 'dbhost' ] . "\nuser=root\npassword=\""
-                                         . addcslashes( $root_pw, '"\\' ) . "\"\n" );
-            $mysql = 'mysql --defaults-extra-file=' . $root_opts;
-            list( $out, $err, $rc ) = capture( "bash -c " . escapeshellarg(
-                'set -o pipefail; US3_WEB_ACCOUNT_KEY=' . escapeshellarg( (string) $cfg[ 'dbpasswd' ] )
-              . ' MYSQL=' . escapeshellarg( $mysql ) . ' bash ' . escapeshellarg( $tool ) . ' ' . escapeshellarg( $db )
-              . ' ' . escapeshellarg( $cfg[ 'dbusername' ] ) . " - | $mysql" ) );
-            unlink( $root_opts );
-            if ( $rc !== 0 ) {
-                report( 'FAIL', "$label ($db): could not make the web account $web_user: " . reason( trim( $err . ' ' . $out ) ) );
+            try {
+                $root = @mysqli_connect( $cfg[ 'dbhost' ], 'root', $root_pw );
+            } catch ( mysqli_sql_exception $e ) {
+                $root = false;
+            }
+            if ( !$root ) {
+                report( 'FAIL', "$label ($db): cannot connect as root to apply web grants" );
+                return;
+            }
+            $ok = apply_web_account_statements( $root, $statements );
+            mysqli_close( $root );
+            if ( !$ok ) {
+                report( 'FAIL', "$label ($db): could not make the web account $web_user" );
                 return;
             }
             mysqli_query( $conn, 'CREATE TABLE IF NOT EXISTS _dbutils_web_account ( checksum CHAR(64) NOT NULL )' );

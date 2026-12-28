@@ -105,9 +105,12 @@ function migration( $id ) {
 }
 
 function take_backup( $db ) {
-    global $backup_dir;
+    global $backup_dir, $sock;
     sleep( 1 );
-    touch( "$backup_dir/$db-dump-" . date( 'Ymd-His' ) . ".sql.gz" );
+    $file = "$backup_dir/$db-dump-" . date( 'Ymd-His' ) . ".sql";
+    sh( "mysqldump --no-defaults -S $sock -u root --single-transaction --routines --triggers --events $db > $file" );
+    sh( "gzip -f $file" );
+    return "$file.gz";
 }
 
 function upgrade( $db, $apply ) {
@@ -163,15 +166,29 @@ $manifest = row_version_manifest( $sql_dir );
 $conn = instance_link( 'rv_pre' );
 $problems = row_version_preflight( $conn, 'rv_pre', $manifest, [ 'backup_dir' => $backup_dir ] );
 check( count( preg_grep( '/no backup of rv_pre found/', $problems ) ) === 1, "preflight: no backup refuses", implode( "\n", $problems ) );
-take_backup( 'rv_pre' );
+$dump = take_backup( 'rv_pre' );
+check( rv_complete_dump( $dump, 'rv_pre' ) && !rv_complete_dump( $dump, 'rv_other' ), 'compressed dump must identify the expected instance' );
 must( $root, "INSERT INTO rv_pre.lab ( labGUID, name ) VALUES ( UUID(), 'after the backup' )" );
 $problems = row_version_preflight( $conn, 'rv_pre', $manifest, [ 'backup_dir' => $backup_dir ] );
 check( count( preg_grep( '/is not later than its last change/', $problems ) ) === 1, "preflight: a backup older than the last write refuses", implode( "\n", $problems ) );
 ## A binary backup newer than the last write counts too
 sleep( 1 );
-mkdir( "$backup_dir/mariadb-binary-backup-" . date( 'YmdHis' ) );
-check( !preg_grep( '/backup/', row_version_preflight( $conn, 'rv_pre', $manifest, [ 'backup_dir' => $backup_dir ] ) ),
-       "preflight: a binary backup after the last write is accepted" );
+$binary = "$backup_dir/mariadb-binary-backup-" . date( 'YmdHis' );
+mkdir( $binary );
+check( (bool) row_version_backup_problems( $conn, 'rv_pre', $backup_dir ), 'an empty binary directory cannot authorize an upgrade' );
+$partial = "$backup_dir/rv_pre-dump-incomplete.sql.gz";
+touch( $partial );
+check( (bool) row_version_backup_problems( $conn, 'rv_pre', $backup_dir ), 'a zero-byte dump refuses' );
+file_put_contents( $partial, substr( file_get_contents( $dump ), 0, -8 ) );
+check( (bool) row_version_backup_problems( $conn, 'rv_pre', $backup_dir ), 'a compressed dump without its checksum refuses' );
+unlink( $partial );
+mkdir( "$binary/rv_pre" );
+file_put_contents( "$binary/BACKUP_MANIFEST.txt", "files: 1\nbytes: 4\nverification: per-file name+size match PASSED at noon\n" );
+file_put_contents( "$binary/FILE_MANIFEST.txt", "rv_pre/lab.ibd\t4\n" );
+check( (bool) row_version_backup_problems( $conn, 'rv_pre', $backup_dir ), 'missing binary data refuses even with a success manifest' );
+file_put_contents( "$binary/rv_pre/lab.ibd", 'data' );
+check( !row_version_backup_problems( $conn, 'rv_pre', $backup_dir ), 'a verified binary backup after the last write is accepted' );
+unlink( "$binary/BACKUP_MANIFEST.txt" );
 take_backup( 'rv_pre' );
 must( $root, "CREATE TRIGGER rv_pre.site_trigger BEFORE UPDATE ON rv_pre.lab FOR EACH ROW SET NEW.name = NEW.name" );
 must( $root, "INSERT INTO rv_pre.solution ( solutionGUID, description ) SELECT solutionGUID, 'copy' FROM rv_pre.solution WHERE description = 's-ok'" );

@@ -48,7 +48,9 @@ The `instance_web_account` migration on an instance upgraded in place. The tests
 - the overlay names the web account and keeps the owner for the tools;
 - a rerun finds nothing to do, a changed grant set is granted again, a missing root password is reported, and a legacy configuration gets a note.
 
-It needs `US3_SQL_DIR` with `tools/web_runtime_account.sh`.
+The import checks cover all three runtime logins, the destination issuer registration,
+a failed grant generator and a missing token procedure. The SQL checkout must include
+`tools/web_runtime_account.sh` and `tools/web_runtime_grants.sh`.
 
 ## host_migrations_test.php
 

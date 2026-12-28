@@ -70,7 +70,7 @@ require "../utility.php";
 require_once "../instance_grants.php";
 require_once "../row_versions.php";
 require_once "../charset.php";
-$row_version_failures = [];
+$import_failures = [];
 $charset_failures     = [];
 $charset_checked      = [];
 file_perms_must_be( $use_config_file );
@@ -354,7 +354,7 @@ if ( get_yn_answer( "create dbinstances" ) ) {
         ## remaining steps and the other instances, and lists what is left at the end
         if ( $error !== '' ) {
             echo "ERROR: $db: $error\n";
-            $row_version_failures[ $db ] = $error;
+            $import_failures[ $db ] = $error;
         }
         if ( $create_php ) {
             $cmds = [
@@ -388,11 +388,11 @@ if ( $charset_checked ) {
     }
 }
 
-if ( !empty( $row_version_failures ) ) {
+if ( !empty( $import_failures ) ) {
     echoline();
-    echo "Row versions are not complete in " . count( $row_version_failures ) . " instance(s); fix each as named,"
-       . " then run uslims_upgrade.php, whose step 9 finishes them:\n";
-    foreach ( $row_version_failures as $db => $error ) {
+    echo "Import incomplete in " . count( $import_failures ) . " instance(s); fix each as named,"
+       . " then run uslims_upgrade.php --apply:\n";
+    foreach ( $import_failures as $db => $error ) {
         echo "  $db: $error\n";
     }
     exit( 1 );

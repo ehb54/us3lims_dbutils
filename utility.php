@@ -1451,6 +1451,74 @@ function web_account_password( $db, $instance_password ) {
     return substr( hash_hmac( 'sha256', "us3-web:$db", (string) $instance_password ), 0, 32 );
 }
 
+## Keep the owner password and generated SQL out of command arguments and logs.
+## Match web_runtime_account.sh, using its grant policy and deriving the key in PHP.
+function web_account_statements( $sql_dir, $mysql, $db, $dbuser, $password ) {
+    sql_identifier_or_die( $db );
+    if ( (string) $dbuser === '' || strpbrk( $dbuser, "\r\n\0" ) !== false ) {
+        return [];
+    }
+    $web_user = str_replace( [ '\\', "'" ], [ '\\\\', "''" ], $dbuser . '_web' );
+    $tool = escapeshellarg( "$sql_dir/tools/web_runtime_grants.sh" );
+    $pw = web_account_password( $db, $password );
+    $statements = $grants = [];
+    foreach ( [ 'localhost', '%' ] as $host ) {
+        $account = "'$web_user'@'$host'";
+        $statements[] = "CREATE USER IF NOT EXISTS $account IDENTIFIED BY '$pw';";
+        $statements[] = "ALTER USER $account IDENTIFIED BY '$pw';";
+        $statements[] = "REVOKE ALL PRIVILEGES, GRANT OPTION FROM $account;";
+        list( $out, , $rc ) = capture( 'MYSQL=' . escapeshellarg( $mysql ) . " bash $tool "
+                                      . escapeshellarg( $db ) . ' ' . escapeshellarg( $account ) );
+        if ( $rc !== 0 || $out === '' ) {
+            return [];
+        }
+        $grants = array_merge( $grants, explode( "\n", $out ) );
+    }
+    return array_merge( $statements, $grants );
+}
+
+function apply_web_account_statements( $root, $statements ) {
+    foreach ( $statements as $statement ) {
+        try {
+            if ( !@mysqli_query( $root, $statement ) ) {
+                return false;
+            }
+        } catch ( mysqli_sql_exception $e ) {
+            return false;
+        }
+    }
+    return !empty( $statements );
+}
+
+## An import can target a new host or database name. Verify the credentials
+## derived for that destination even when MariaDB accepted all the grants.
+function restore_instance_accounts( $root, $db, $sql_dir, $mysql, $host, $user, $password ) {
+    $statements = web_account_statements( $sql_dir, $mysql, $db, $user, $password );
+    if ( !$statements ) {
+        return "cannot generate web grants; check the owner name, mysql connection and tools/web_runtime_grants.sh";
+    }
+    if ( !apply_web_account_statements( $root, $statements ) ) {
+        return "cannot apply web grants, error " . mysqli_errno( $root );
+    }
+    $error = apply_token_accounts( $root, $db, $user, $password );
+    if ( $error !== '' ) {
+        return "session token accounts: $error";
+    }
+    foreach ( [ 'web' => $user . '_web' ] + token_account_names( $user ) as $role => $name ) {
+        $pw = $role === 'web' ? web_account_password( $db, $password ) : token_account_password( $role, $db, $password );
+        try {
+            $probe = @mysqli_connect( $host, $name, $pw, $db );
+        } catch ( mysqli_sql_exception $e ) {
+            $probe = false;
+        }
+        if ( !$probe ) {
+            return "cannot sign in to $db as $name";
+        }
+        mysqli_close( $probe );
+    }
+    return '';
+}
+
 ## The sign-in session tables (us3_sql us3_sessions.sql), added in place by instance_token_accounts.
 function session_token_tables() {
     return [ 'authSession', 'authSessionIssuer', 'authPasswordFailure', 'authSigningGrant', 'authSetting' ];

@@ -139,7 +139,7 @@ require_once "../charset.php";
 require_once "../progress_db.php";
 $charset_failures = [];
 $charset_checked  = [];
-$row_version_failures = [];
+$import_failures = [];
 file_perms_must_be( $use_config_file );
 require $use_config_file;
 
@@ -422,29 +422,7 @@ if ( get_yn_answer( "create dbinstances?" ) ) {
         ## remaining steps and the other instances, and lists what is left at the end
         if ( $error !== '' ) {
             echo "ERROR: $db: $error\n";
-            $row_version_failures[ $db ] = $error;
-        }
-
-        ## The restricted web account's grants went with the dropped database; give them back, as the
-        ## procedures' callers (the pages) use that account. uslims_upgrade.php points the overlay at it.
-        $web_tool = "$limsdbpath/tools/web_runtime_account.sh";
-        if ( is_executable( $web_tool ) ) {
-            $web_cmd = "set -o pipefail; US3_WEB_ACCOUNT_KEY=" . escapeshellarg( (string) $dbpasswd )
-                     . " MYSQL=" . escapeshellarg( "mysql --defaults-file=$cwd/my.cnf -u root" )
-                     . " bash " . escapeshellarg( $web_tool ) . " " . escapeshellarg( $db ) . " " . escapeshellarg( (string) $dbuser )
-                     . " - | mysql --defaults-file=$cwd/my.cnf -u root";
-            echo "granting the web account on $db\n";
-            $res = run_cmd( "bash -c " . escapeshellarg( $web_cmd ) );
-            if ( trim( $res ) != '' ) {
-                echo "command returns: $res\n";
-            }
-        }
-
-        ## The token accounts and the issuer's registration went with the dropped database; make them again.
-        check_db();
-        $token_error = apply_token_accounts( $db_handle, $db, (string) $dbuser, (string) $dbpasswd );
-        if ( $token_error !== '' ) {
-            echo "ERROR: $db: the session token accounts: $token_error\n";
+            $import_failures[ $db ] = $error;
         }
 
         # The writer's own zone, captured at export time (stage1), not
@@ -510,11 +488,11 @@ if ( count( $dbnames_skipped ) ) {
        . "double-encoded text unrepaired, until a later upgrade converts it.\n";
 }
 
-if ( !empty( $row_version_failures ) ) {
+if ( !empty( $import_failures ) ) {
     echoline();
-    echo "Row versions are not complete in " . count( $row_version_failures ) . " instance(s); fix each as named,"
-       . " then run uslims_upgrade.php, whose step 9 finishes them:\n";
-    foreach ( $row_version_failures as $db => $error ) {
+    echo "Import incomplete in " . count( $import_failures ) . " instance(s); fix each as named,"
+       . " then run uslims_upgrade.php --apply:\n";
+    foreach ( $import_failures as $db => $error ) {
         echo "  $db: $error\n";
     }
     exit( 1 );

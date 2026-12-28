@@ -159,5 +159,24 @@ $access[ 'run' ]( $conn, $db, true, $context );
 $n = mysqli_fetch_row( mysqli_query( $root, "SELECT COUNT(*) FROM $db.access_policy_baseline" ) );
 check( (int) $n[ 0 ] === 12 && !reports_with( 'FAIL' ), 'an emptied baseline is filled again', report_text() );
 
+## Both importers use this path after loading procedures on the destination.
+$mysql = "mysql --no-defaults -S $sock -u root $db";
+$restore = function ( $command, $host = '127.0.0.1' ) use ( $root, $db, $sql_dir ) {
+    return restore_instance_accounts( $root, $db, $sql_dir, $command, $host, "import'owner", TEST_OWNER_PASSWORD );
+};
+ob_start();
+$error = $restore( 'false' );
+$output = ob_get_clean();
+check( $error !== '' && strpos( $error . $output, TEST_OWNER_PASSWORD ) === false
+       && strpos( $error . $output, web_account_password( $db, TEST_OWNER_PASSWORD ) ) === false,
+       'grant generation failure reports no credentials' );
+$error = $restore( $mysql );
+check( $error === '', 'import provisions and signs in all three destination accounts', $error );
+check( (int) mysqli_fetch_row( must( $root, "SELECT COUNT(*) FROM $db.authSessionIssuer WHERE dbUser='import''owner_tokiss'" ) )[0] === 1,
+       'import registers the destination issuer' );
+check( strpos( $restore( $mysql, '127.0.0.1:1' ), 'cannot sign in' ) !== false, 'a failed destination login fails import completion' );
+must( $root, "DROP PROCEDURE $db.create_session_for" );
+check( strpos( $restore( $mysql ), 'create_session_for' ) !== false, 'a token setup failure fails import completion' );
+
 echo $failures ? "\n$failures FAILED\n" : "\nall passed\n";
 exit( $failures ? 1 : 0 );

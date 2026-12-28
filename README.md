@@ -103,6 +103,11 @@ the tools ask (the backup tool and stage2 ask y/n). The blocks call `command cp`
    and stored procedures. It also converts every instance to utf8mb4 ("Character set
    conversion" below).
 
+   Both stage2 and dbmigrate stage3 restore the web, token issuer and token consumer
+   accounts and test their logins against the destination database. If any setup or
+   login fails, the importer lists the affected instances and exits with status 1.
+   Keep the site offline, correct the reported problem and run step 9 with DBPW set.
+
    To leave an instance out of stage2, such as a development instance carrying a column from a
    us3_sql branch that is not merged (stage2 refuses its dump as "not in the imported schema",
    dropping nothing), put `--skip-db <instance>` before `<dbhost>`, once for each one;
@@ -143,8 +148,13 @@ the tools ask (the backup tool and stage2 ask y/n). The blocks call `command cp`
    are among them: an instance stage2 rebuilt already has them, and any other gets them in place
    after a read-only preflight. The preflight wants a backup of the instance newer than its last
    change, so on a host that skips stage1 and stage2, take the backup in step 5 after stopping
-   the writers, with `uslims_daily_backup.php` or `uslims_db_binary_backup.php`. Where the
-   gfac account lacks CREATE, ALTER or INDEX on gfac (a host built before 4.3.0 has only
+   the writers, with `uslims_daily_backup.php` or `uslims_db_binary_backup.php`.
+   Preflight reads the dump through its completion footer and checks the database
+   name and decompression status. For binary backups it checks the completed
+   verification manifest and the presence and sizes of listed files, including
+   the instance. It does not repeat the binary checksum pass or test a restore.
+
+   Where the gfac account lacks CREATE, ALTER or INDEX on gfac (a host built before 4.3.0 has only
    SELECT, INSERT, UPDATE and DELETE there), `--check` says so and names
    `php uslims_permissions.php --gfac-grants --gfac-grants-fix`. Root runs that here, then
    `--check` again. It reads MariaDB root from `db_config.php`, as uslims_permissions.php's

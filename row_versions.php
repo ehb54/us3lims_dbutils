@@ -384,6 +384,88 @@ function row_version_preflight( $conn, $db, array $manifest, array $context ) {
     return $problems;
 }
 
+## Require a complete dump of this instance. Read in bounded chunks, including the
+## compressor's end-of-stream check. A failed dump can leave a recent partial file.
+function rv_complete_dump( $path, $db ) {
+    if ( !is_file( $path ) || !is_readable( $path ) || !filesize( $path ) ) {
+        return false;
+    }
+    $readers = [ 'sql' => [ 'cat' ], 'gz' => [ 'gzip', '-dc' ], 'xz' => [ 'xz', '-dc' ],
+                 'bz2' => [ 'bzip2', '-dc' ], 'zst' => [ 'zstd', '-dc' ] ];
+    $reader = $readers[ pathinfo( $path, PATHINFO_EXTENSION ) ] ?? null;
+    if ( !$reader ) {
+        return false;
+    }
+    $proc = proc_open( $reader, [ [ 'file', $path, 'r' ], [ 'pipe', 'w' ], [ 'file', '/dev/null', 'w' ] ], $pipes );
+    if ( !is_resource( $proc ) ) {
+        return false;
+    }
+    $first = $last = '';
+    while ( !feof( $pipes[1] ) ) {
+        $chunk = fread( $pipes[1], 65536 );
+        if ( $chunk === false ) {
+            break;
+        }
+        if ( strlen( $first ) < 65536 ) {
+            $first .= $chunk;
+        }
+        $last = substr( $last . $chunk, -1024 );
+    }
+    fclose( $pipes[1] );
+    return proc_close( $proc ) === 0
+        && preg_match( '/^-- (?:Host: .*Database: |Current Database: `?)' . preg_quote( $db, '/' ) . '`?\s*$/m', $first )
+        && strpos( $first, 'CREATE TABLE ' ) !== false
+        && preg_match( '/^-- Dump completed on [^\r\n]+\s*\z/m', $last );
+}
+
+## The binary tool makes the directory before it even stops MariaDB. Only its
+## final verification manifest establishes completion. Check the copied files
+## once per invocation, including the instance, before trusting its timestamp.
+function rv_binary_databases( $dir ) {
+    static $checked = [];
+    $path = "$dir/BACKUP_MANIFEST.txt";
+    $manifest = @file_get_contents( $path );
+    if ( !$manifest || !preg_match( '/^verification: per-file name\+(sha256|size) (?:content )?match PASSED at /m', $manifest, $mode )
+         || !preg_match( '/^files: ([0-9]+)$/m', $manifest, $files )
+         || !preg_match( '/^bytes: ([0-9]+)$/m', $manifest, $bytes )
+         || ( $mode[1] === 'sha256' && !@filesize( "$dir/SHA256SUMS.txt" ) ) ) {
+        return [];
+    }
+    $key = $dir . "\n" . $manifest;
+    if ( isset( $checked[ $key ] ) ) {
+        return $checked[ $key ];
+    }
+    $list = @fopen( "$dir/FILE_MANIFEST.txt", 'r' );
+    if ( !$list ) {
+        return [];
+    }
+    $databases = [];
+    $count = $size = 0;
+    try {
+        while ( ( $line = fgets( $list ) ) !== false ) {
+            $parts = explode( "\t", rtrim( $line, "\r\n" ) );
+            if ( count( $parts ) !== 2 || !ctype_digit( $parts[1] ) || strpos( $parts[0], '../' ) !== false ) {
+                return [];
+            }
+            $file = "$dir/{$parts[0]}";
+            if ( !is_file( $file ) || !is_readable( $file ) || @filesize( $file ) !== (int) $parts[1] ) {
+                return [];
+            }
+            $count++;
+            $size += (int) $parts[1];
+            if ( (int) $parts[1] > 0 && strpos( $parts[0], '/' ) !== false ) {
+                $databases[ dirname( $parts[0] ) ] = true;
+            }
+        }
+    } finally {
+        fclose( $list );
+    }
+    if ( $count !== (int) $files[1] || $size !== (int) $bytes[1] ) {
+        return [];
+    }
+    return $checked[ $key ] = $databases;
+}
+
 ## Whether a backup of $db exists from after its last write: a uslims_daily_backup.php dump of it in
 ## $backup_dir, or a uslims_db_binary_backup.php directory (mariadb-binary-backup-<time>, in
 ## $backup_dir or the dbutils directory). The last write is the latest table change the server
@@ -391,17 +473,33 @@ function row_version_preflight( $conn, $db, array $manifest, array $context ) {
 ## a binary backup from the day before it, since that backup stopped and restarted the server.
 function row_version_backup_problems( $conn, $db, $backup_dir ) {
     $remedy = "take one with uslims_daily_backup.php or uslims_db_binary_backup.php after stopping the writers, then rerun";
-    $dumps  = 0;
-    if ( $backup_dir !== '' && is_dir( $backup_dir ) ) {
-        foreach ( (array) glob( rtrim( $backup_dir, '/' ) . "/$db-dump-*.sql*" ) as $f ) {
-            $dumps = max( $dumps, (int) @filemtime( $f ) );
+    $dumps = $binary = 0;
+    $found = false;
+    foreach ( array_unique( array_filter( [ $backup_dir, __DIR__ ] ) ) as $dir ) {
+        $directories = glob( rtrim( $dir, '/' ) . '/mariadb-binary-backup-*', GLOB_ONLYDIR );
+        foreach ( array_reverse( $directories ?: [] ) as $d ) {
+            $found = true;
+            $time = (int) @filemtime( "$d/BACKUP_MANIFEST.txt" );
+            if ( $time > $binary && isset( rv_binary_databases( $d )[ $db ] ) ) {
+                $binary = $time;
+            }
         }
     }
-    $binary = 0;
-    foreach ( array_filter( [ $backup_dir, __DIR__ ] ) as $dir ) {
-        foreach ( (array) glob( rtrim( $dir, '/' ) . '/mariadb-binary-backup-*', GLOB_ONLYDIR ) as $d ) {
-            ## The directory's own time, which needs no time zone, unlike the time in its name
-            $binary = max( $binary, (int) @filemtime( $d ) );
+    $candidates = [];
+    if ( $backup_dir !== '' && is_dir( $backup_dir ) ) {
+        foreach ( (array) glob( rtrim( $backup_dir, '/' ) . "/$db-dump-*.sql*" ) as $f ) {
+            $candidates[ $f ] = (int) @filemtime( $f );
+        }
+    }
+    arsort( $candidates );
+    foreach ( $candidates as $path => $time ) {
+        $found = true;
+        if ( $time <= $binary ) {
+            break;
+        }
+        if ( rv_complete_dump( $path, $db ) ) {
+            $dumps = $time;
+            break;
         }
     }
     $state = rv_rows( $conn, "SELECT UNIX_TIMESTAMP( MAX( UPDATE_TIME ) ),"
@@ -415,6 +513,9 @@ function row_version_backup_problems( $conn, $db, $backup_dir ) {
     $started    = $state ? (int) $state[ 0 ][ 1 ] : time();
 
     if ( !$dumps && !$binary ) {
+        if ( $found ) {
+            return [ "no complete backup of $db found; check the dump or the binary backup manifests and files, then $remedy" ];
+        }
         return [ "no backup of $db found (dumps in " . ( $backup_dir !== '' ? $backup_dir : "db_config.php's \$backup_dir, which is not set" )
                . ", binary backups there or in " . __DIR__ . "); $remedy" ];
     }
@@ -823,10 +924,15 @@ function finish_instance_data_load( $db, $sql_dir, $mysql, $dbhost, $dbuser, $db
     check_db();
     $link = @mysqli_connect( $dbhost, $dbuser, $dbpasswd, $db );
     try {
-        return row_version_import_complete( $db_handle, $db, $sql_dir, $mysql, $link );
+        $error = row_version_import_complete( $db_handle, $db, $sql_dir, $mysql, $link );
     } finally {
         if ( $link ) {
             mysqli_close( $link );
         }
     }
+    if ( $error !== '' ) {
+        return $error;
+    }
+    echo "granting the web account on $db\n";
+    return restore_instance_accounts( $db_handle, $db, $sql_dir, $mysql, $dbhost, $dbuser, $dbpasswd );
 }
