@@ -57,6 +57,7 @@ a failed grant generator and a missing token procedure. The SQL checkout must in
 The `host_web_credentials` and `host_operator_list` migrations, and the PAM name check in `uslims_permissions.php`. The tests check that:
 
 - the web credential file gets only `[gfac]` and `[globalstats]`, with mode 0640, and the host file is left as it was;
+- the registry password goes into a separate mode 0640 newinst file even on a host with an existing web file;
 - an existing web file and an operator-set `$host_operators` are never replaced, and a rerun changes nothing;
 - the operator list holds the level 5 emails of every instance, and is not written at all when an instance cannot be read;
 - a name that could reach a service account or carries a quote is refused for a grant check or fix.

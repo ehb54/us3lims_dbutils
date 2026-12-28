@@ -51,7 +51,7 @@ $ini = "$work/home/lims/.us3lims.ini";
 file_put_contents( $ini, "[gfac]\nuser = \"gfac\"\npassword = \"gfacpw\"\n[newus3]\npassword = \"newpw\"\n[globalstats]\nuser = \"stats\"\npassword = \"statspw\"\n[grants]\npassword = \"HOSTONLY\"\n[root]\npassword = \"ROOTONLY\"\n" );
 chmod( $ini, 0600 );
 $web = "$work/home/lims/.us3lims-web.ini";
-$ctx = [ 'us3_home' => "$work/home", 'wwwpath' => "$work/www", 'web_group' => 'nogroupx' ];
+$ctx = [ 'us3_home' => "$work/home", 'wwwpath' => "$work/www", 'web_group' => filegroup( $ini ) ];
 
 run_it( 'host_web_credentials', false, $ctx );
 check( !is_file( $web ) && strpos( report_text(), '[todo]' ) !== false, 'web credentials: a dry run lists the work and writes nothing', report_text() );
@@ -64,10 +64,16 @@ $path0 = getenv( 'PATH' );
 putenv( "PATH=$bin:$path0" );
 run_it( 'host_web_credentials', true, $ctx );
 putenv( "PATH=$path0" );
-check( trim( (string) @file_get_contents( "$work/restorecon.log" ) ) === $web, 'web credentials: the new file is given its SELinux file context', (string) @file_get_contents( "$work/restorecon.log" ) );
+$registry = "$work/home/lims/.us3lims-newinst.ini";
+check( file( "$work/restorecon.log", FILE_IGNORE_NEW_LINES ) === [ $web, $registry ], 'web credentials: the new file is given its SELinux file context', (string) @file_get_contents( "$work/restorecon.log" ) );
 $text = (string) @file_get_contents( $web );
 check( is_file( $web ) && ( fileperms( $web ) & 0777 ) === 0640, 'web credentials: the file is made with mode 0640', sprintf( '%o', @fileperms( $web ) ) );
 $parsed = parse_ini_file( $web, true );
+check( !isset( $parsed['newus3'] ) && parse_ini_file( $registry, true ) === [ 'newus3' => [ 'password' => 'newpw' ] ]
+       && ( fileperms( $registry ) & 0777 ) === 0640, 'registry password has a separate restricted file' );
+unlink( $registry );
+run_it( 'host_web_credentials', true, $ctx );
+check( is_file( $registry ) && file_get_contents( $web ) === $text, 'existing web file does not prevent registry provisioning' );
 check( isset( $parsed[ 'gfac' ][ 'password' ] ) && $parsed[ 'gfac' ][ 'password' ] === 'gfacpw'
        && isset( $parsed[ 'globalstats' ][ 'password' ] ) && $parsed[ 'globalstats' ][ 'password' ] === 'statspw', 'web credentials: gfac and globalstats are copied', $text );
 check( strpos( $text, 'HOSTONLY' ) === false && strpos( $text, 'ROOTONLY' ) === false && !isset( $parsed[ 'grants' ] ) && !isset( $parsed[ 'root' ] ),

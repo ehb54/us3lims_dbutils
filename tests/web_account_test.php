@@ -174,6 +174,12 @@ $error = $restore( $mysql );
 check( $error === '', 'import provisions and signs in all three destination accounts', $error );
 check( (int) mysqli_fetch_row( must( $root, "SELECT COUNT(*) FROM $db.authSessionIssuer WHERE dbUser='import''owner_tokiss'" ) )[0] === 1,
        'import registers the destination issuer' );
+$other = $db . '_other';
+$collision = restore_instance_accounts( $root, $other, $sql_dir, $mysql, '127.0.0.1', "import'owner", TEST_OWNER_PASSWORD );
+check( strpos( $collision, 'ownership' ) !== false && runtime_accounts_match( $root, $db, "import'owner", TEST_OWNER_PASSWORD ),
+       'import refuses another database using the same owner before changing any account' );
+check( strpos( apply_token_accounts( $root, $other, "import'owner", TEST_OWNER_PASSWORD ), 'ownership' ) !== false,
+       'the token migration also refuses conflicting accounts' );
 check( strpos( $restore( $mysql, '127.0.0.1:1' ), 'cannot sign in' ) !== false, 'a failed destination login fails import completion' );
 must( $root, "DROP PROCEDURE $db.create_session_for" );
 check( strpos( $restore( $mysql ), 'create_session_for' ) !== false, 'a token setup failure fails import completion' );

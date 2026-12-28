@@ -548,3 +548,18 @@ the new release. Run it the way "Upgrading a host" says, from the same root logi
 ## Tests
 
 `tests/run.sh` runs regression tests in throwaway containers (docker or podman), on OL8 with MariaDB 10.3 and PHP 7.4 and on OL10 with MariaDB 10.11 and PHP 8.3. They never touch a real server. See `tests/README.md`.
+
+## New instance credentials and upgrades
+
+The host credential migration creates `~us3/lims/.us3lims-web.ini` for
+`gfac` and optional `globalstats`. If the host INI has a `newus3` password,
+it also creates `~us3/lims/.us3lims-newinst.ini` with just that password.
+Both files use mode 0640 and the configured web group. A rerun adds a
+missing file without overwriting either existing file. Update the local
+newinst configuration from its template and verify registry access before
+restricting the host INI to mode 0600.
+
+Use a unique database owner per instance. The web and token migrations
+and the importers check existing runtime logins on localhost and % against
+the credentials derived for that instance. If ownership cannot be verified,
+check for a shared owner or a previous password change before retrying.

@@ -83,6 +83,11 @@ return [
                 report( 'FAIL', "$label ($db): cannot connect as root to apply web grants" );
                 return;
             }
+            if ( !runtime_accounts_match( $root, $db, $cfg['dbusername'], $cfg['dbpasswd'] ) ) {
+                mysqli_close( $root );
+                report( 'FAIL', "$label ($db): cannot verify runtime account ownership; check for a shared owner" );
+                return;
+            }
             $ok = apply_web_account_statements( $root, $statements );
             mysqli_close( $root );
             if ( !$ok ) {

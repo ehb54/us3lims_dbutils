@@ -1451,6 +1451,22 @@ function web_account_password( $db, $instance_password ) {
     return substr( hash_hmac( 'sha256', "us3-web:$db", (string) $instance_password ), 0, 32 );
 }
 
+## The derived passwords bind each login to this database and owner. Check all
+## three names on both hosts before changing the first one, including on import.
+function runtime_accounts_match( $root, $db, $owner, $password ) {
+    $expected = [ $owner . '_web' => web_account_password( $db, $password ) ];
+    foreach ( token_account_names( $owner ) as $role => $name ) {
+        $expected[$name] = token_account_password( $role, $db, $password );
+    }
+    $conflicts = [];
+    foreach ( $expected as $name => $pw ) {
+        $conflicts[] = "(User = 0x" . bin2hex( $name ) . " AND NOT (Password <=> PASSWORD('$pw')))";
+    }
+    $result = mysqli_query( $root, "SELECT 1 FROM mysql.user WHERE Host IN ('localhost','%') AND ("
+                                   . implode( ' OR ', $conflicts ) . ") LIMIT 1" );
+    return $result && mysqli_num_rows( $result ) === 0;
+}
+
 ## Keep the owner password and generated SQL out of command arguments and logs.
 ## Match web_runtime_account.sh, using its grant policy and deriving the key in PHP.
 function web_account_statements( $sql_dir, $mysql, $db, $dbuser, $password ) {
@@ -1493,6 +1509,9 @@ function apply_web_account_statements( $root, $statements ) {
 ## An import can target a new host or database name. Verify the credentials
 ## derived for that destination even when MariaDB accepted all the grants.
 function restore_instance_accounts( $root, $db, $sql_dir, $mysql, $host, $user, $password ) {
+    if ( !runtime_accounts_match( $root, $db, $user, $password ) ) {
+        return "cannot verify runtime account ownership for $db; check for a shared owner before retrying";
+    }
     $statements = web_account_statements( $sql_dir, $mysql, $db, $user, $password );
     if ( !$statements ) {
         return "cannot generate web grants; check the owner name, mysql connection and tools/web_runtime_grants.sh";
@@ -1665,6 +1684,9 @@ function token_account_statements( $db, $dbuser, $instance_password, array $rout
 ## Makes the accounts on a connection that may grant (MariaDB root). '' when done, else the failed statement
 ## with its password hidden and the error number: the server's message can quote the password.
 function apply_token_accounts( $root, $db, $dbuser, $instance_password ) {
+    if ( !runtime_accounts_match( $root, $db, $dbuser, $instance_password ) ) {
+        return "cannot verify runtime account ownership for $db; check for a shared owner before retrying";
+    }
     sql_identifier_or_die( $db );
     $routines  = instance_routine_names( $root, $db, 'PROCEDURE' );
     $functions = instance_routine_names( $root, $db, 'FUNCTION' );
