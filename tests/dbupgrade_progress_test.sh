@@ -139,8 +139,8 @@ databases() { # $1 output file
     for db in uslims3_alpha uslims3_beta uslims3_gamma; do
         mysqldump --no-defaults -uroot -p"$PW" --skip-dump-date --routines --triggers --events --ignore-table=$db.$m --ignore-table=$db.$rv $db
         mysqldump --no-defaults -uroot -p"$PW" --skip-dump-date --no-data $db $m $rv
-        # Compare the completed steps, omitting only their per-run timestamps.
-        sql "SELECT step, doneAt IS NOT NULL FROM $db.$rv ORDER BY step"
+        # The base predates the foreign-keys marker. Check it separately below.
+        sql "SELECT step, doneAt IS NOT NULL FROM $db.$rv WHERE step <> 'foreign-keys' ORDER BY step"
         sql "SELECT * FROM $db.$m" | sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\t/(the run'"'"'s time)\t/'
     done | grep -v '^-- Dump completed' > "$1"
 }
@@ -185,6 +185,8 @@ awk '/^starting: exporting uslims3_alpha to /{a=NR} /^  export 1\/3 uslims3_alph
 # Compare every source count. The release adds empty tables and three
 # populated objects to the legacy schema (policy, issuer and version sequence).
 for name in alpha beta gamma; do
+    [ "$(sql "SELECT COUNT(*) FROM uslims3_$name._dbutils_row_versions WHERE step = 'foreign-keys' AND doneAt IS NOT NULL")" = 1 ] \
+        && ok "log: $name completed foreign-key validation" || bad "log: $name missing foreign-key validation"
     counts=testhost-uslims3_$name-record-counts.txt
     awk '
         NR == FNR { old[$1] = $2; next }
