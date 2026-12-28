@@ -1454,17 +1454,23 @@ function web_account_password( $db, $instance_password ) {
 ## The derived passwords bind each login to this database and owner. Check all
 ## three names on both hosts before changing the first one, including on import.
 function runtime_accounts_match( $root, $db, $owner, $password ) {
-    $expected = [ $owner . '_web' => web_account_password( $db, $password ) ];
-    foreach ( token_account_names( $owner ) as $role => $name ) {
-        $expected[$name] = token_account_password( $role, $db, $password );
+    $stmt = mysqli_prepare( $root, "SELECT 1 FROM mysql.user WHERE Host IN ('localhost','%') AND (
+        (User = ? AND NOT (Password <=> PASSWORD(?))) OR
+        (User = ? AND NOT (Password <=> PASSWORD(?))) OR
+        (User = ? AND NOT (Password <=> PASSWORD(?))) ) LIMIT 1" );
+    if ( !$stmt ) {
+        return false;
     }
-    $conflicts = [];
-    foreach ( $expected as $name => $pw ) {
-        $conflicts[] = "(User = 0x" . bin2hex( $name ) . " AND NOT (Password <=> PASSWORD('$pw')))";
-    }
-    $result = mysqli_query( $root, "SELECT 1 FROM mysql.user WHERE Host IN ('localhost','%') AND ("
-                                   . implode( ' OR ', $conflicts ) . ") LIMIT 1" );
-    return $result && mysqli_num_rows( $result ) === 0;
+    $web = $owner . '_web';
+    $web_pw = web_account_password( $db, $password );
+    $tokens = token_overlay_values( $db, $owner, $password );
+    $ok = mysqli_stmt_bind_param( $stmt, 'ssssss', $web, $web_pw,
+                                 $tokens['lims_token_issuer_user'], $tokens['lims_token_issuer_password'],
+                                 $tokens['token_save_user'], $tokens['token_save_password'] )
+          && mysqli_stmt_execute( $stmt ) && mysqli_stmt_store_result( $stmt )
+          && mysqli_stmt_num_rows( $stmt ) === 0;
+    mysqli_stmt_close( $stmt );
+    return $ok;
 }
 
 ## Keep the owner password and generated SQL out of command arguments and logs.
