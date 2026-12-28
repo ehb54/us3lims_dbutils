@@ -1453,7 +1453,7 @@ function web_account_password( $db, $instance_password ) {
 
 ## The sign-in session tables (us3_sql us3_sessions.sql), added in place by instance_token_accounts.
 function session_token_tables() {
-    return [ 'authSession', 'authSessionIssuer' ];
+    return [ 'authSession', 'authSessionIssuer', 'authPasswordFailure', 'authSigningGrant', 'authSetting' ];
 }
 
 ## The two database accounts of sign-in session tokens, named from the instance account's name.

@@ -98,8 +98,9 @@ function make_instance( $name, $drop_tokens ) {
     if ( $drop_tokens ) {
         must( $root, "DROP TRIGGER IF EXISTS `$db`.people_ends_sessions_on_update" );
         must( $root, "DROP TRIGGER IF EXISTS `$db`.people_ends_sessions_on_delete" );
-        must( $root, "DROP TABLE `$db`.authSession" );
-        must( $root, "DROP TABLE `$db`.authSessionIssuer" );
+        foreach ( session_token_tables() as $table ) {
+            must( $root, "DROP TABLE `$db`.$table" );
+        }
     }
     return $db;
 }
@@ -170,11 +171,13 @@ foreach ( discover_migrations() as $m ) {
     }
 }
 check( $migration !== null, 'the migration is discovered' );
-check( in_array( 'authSession', session_token_tables(), true ), 'the tables are in-place additions' );
+$declared = array_keys( release_instance_schema( $sql_dir, 'us3_sessions.sql' ) );
+check( !array_diff( $declared, session_token_tables() ) && !array_diff( session_token_tables(), $declared ),
+       'the in-place additions match all tables created by us3_sessions.sql' );
 
 ## The schema check leaves the missing session tables to this migration
 $mismatch = instance_schema_mismatches( $conn, $up, release_instance_schema( $sql_dir ), session_token_tables() );
-check( is_array( $mismatch ) && !preg_grep( '/authSession/', $mismatch ), 'the schema check ignores the session tables', var_export( $mismatch, true ) );
+check( is_array( $mismatch ) && !array_intersect( $declared, $mismatch ), 'the schema check ignores the session tables', var_export( $mismatch, true ) );
 
 $reports = [];
 $migration[ 'run' ]( $conn, $up, false, $context );
@@ -185,7 +188,7 @@ check( mysqli_num_rows( $gone ) === 0, 'and creates nothing' );
 $reports = [];
 $migration[ 'run' ]( $conn, $up, true, $context );
 check( !reports_with( 'FAIL' ), 'applying reports no failure', report_text() );
-check( mysqli_num_rows( mysqli_query( $conn, "SHOW TABLES LIKE 'authSession%'" ) ) === 2, 'the session tables exist' );
+check( !array_diff( $declared, array_column( mysqli_fetch_all( must( $conn, 'SHOW TABLES' ) ), 0 ) ), 'the session tables exist' );
 check_accounts( $up, "{$tag}u_own", 'upgrade' );
 
 $reports = [];
