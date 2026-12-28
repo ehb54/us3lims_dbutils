@@ -1,12 +1,11 @@
 <?php
 ## THE BUG this answers (the other half of migrations/4.3.0_common_dir_backfill.php). webinfo's
 ## and newinst's own config.php both carry a real database connection
-## (dbname 'newus3', dbutils' own registry database), so discover_lims_
-## instance_configs() finds them on the same glob pass as every real
-## instance -- then discards them, by design, since they are not LIMS
-## tenant databases at all (see that function's own comment). That also
-## means nothing ever ran the sibling instance migration above against
-## them: it only ever sees entries discover_lims_instance_configs() keeps.
+## (dbname 'newus3', dbutils' own registry database), not a LIMS tenant
+## database, so they are not instances: lims_instance_inventory() returns
+## them apart, as 'host_configs' (see that function's own comment). That
+## also means nothing ever ran the sibling instance migration above against
+## them: it only ever sees the tenants' configs.
 ## On an upgraded host, re-running us3lims-roles would eventually overwrite
 ## both files with the current, correct template anyway (their own ansible
 ## tasks have no "already exists" guard) -- but the upgrade script's own
@@ -15,7 +14,7 @@
 ## instead of relying on that.
 ##
 ## Native signal, same as the sibling migration: $cfg['common_dir'] either
-## is or is not already set in the config discover_lims_instance_configs()
+## is or is not already set in the config lims_instance_inventory()
 ## already parsed.
 return [
     'id'            => 'webinfo_newinst_common_dir_backfill',

@@ -34,10 +34,10 @@ Idempotent via a marker table inside each dbinstance (_dbutils_people_audit_utc_
 same as both of the above -- already-migrated dbinstances are reported
 'ok' and left untouched regardless of how many times this runs.
 
-Default mode discovers every LIMS instance on this host under --www
-(single-tenant and multi-tenant, same detection as uslims_upgrade.php step 9),
-using db_config.php's existing database-wide account to reconcile database membership,
-and connects with each instance's own config.php for the migration.
+Default mode migrates every LIMS instance on this host, as uslims_upgrade.php step 9 finds
+them: each uslims3_* database that db_config.php's existing database-wide account lists,
+served from --www's uslims3/<dbname>, whose config.php must name that database. It connects
+with each instance's own config.php for the migration.
 
 --db-host/--db-name/--db-user/--db-pass together migrate one dbinstance
 directly instead, with credentials of the caller's choosing: a dbinstance
@@ -126,10 +126,9 @@ if ( $explicit_given ) {
     sql_identifier_or_die( $db_name, '--db-name' );
 }
 
-## [ label => [ 'dbname'|'dbhost'|'dbusername'|'dbpasswd' => ... ] | [ 'error' => string ] ]
+## [ dbname => [ 'dbname'|'dbhost'|'dbusername'|'dbpasswd' => ... ] ]
 if ( !$explicit_given ) {
     $inventory = lims_instance_inventory( $wwwpath, $us3_home, __DIR__ . '/db_config.php' );
-    foreach ( $inventory[ 'notes' ] as $note ) { echo "[note] $note\n"; }
     foreach ( $inventory[ 'errors' ] as $error ) { echo "[FAIL] $error\n"; }
     if ( $inventory[ 'errors' ] ) { exit( 1 ); }
 }

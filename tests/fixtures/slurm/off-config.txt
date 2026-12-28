@@ -1,0 +1,11 @@
+Configuration data as of 2026-12-10T15:20:00
+DefMemPerNode           = UNLIMITED
+MaxMemPerNode           = UNLIMITED
+ProctrackType           = proctrack/pgid
+SelectType              = select/cons_tres
+SelectTypeParameters    = CR_CORE
+SLURM_VERSION           = 26.05.5
+TaskPlugin              = (null)
+TaskPluginParam         = (null type)
+
+Slurmctld(primary) at limshost is UP

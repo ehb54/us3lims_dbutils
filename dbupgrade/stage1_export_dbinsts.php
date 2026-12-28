@@ -6,6 +6,8 @@ $compresswith = "pigz --fast";
 $compressext  = "gz";
 
 include "../utility.php";
+require_once "../charset.php";
+require_once "../progress_db.php";
 
 $notes = <<<__EOD
 usage: $self {options} dbhost {config_file}
@@ -19,6 +21,7 @@ Options
 
 --help                 : print this information and exit
 --db                   : specify db to upgrade (can be specified multiple times)
+--keep-text db.table.column : leave this column's UTF-8 text stored in latin1 as it is (can be specified multiple times)
 
 
 __EOD;
@@ -27,6 +30,7 @@ $u_argv = $argv;
 array_shift( $u_argv ); # first element is program name
 
 $use_dbs             = [];
+$keep_text           = [];
 $debug               = 0;
 
 while( count( $u_argv ) && substr( $u_argv[ 0 ], 0, 1 ) == "-" ) {
@@ -41,6 +45,14 @@ while( count( $u_argv ) && substr( $u_argv[ 0 ], 0, 1 ) == "-" ) {
                 error_exit( "ERROR: option '$arg' requires an argument\n$notes" );
             }
             $use_dbs[] = array_shift( $u_argv );
+            break;
+        }
+        case "--keep-text": {
+            array_shift( $u_argv );
+            if ( !count( $u_argv ) ) {
+                error_exit( "ERROR: option '$arg' requires an argument\n$notes" );
+            }
+            $keep_text[] = array_shift( $u_argv );
             break;
         }
         case "--debug": {
@@ -148,6 +160,17 @@ foreach ( $dbnames_used as $k => $v ) {
 echo "All metadata found\n";
 echoline( '=' );
 
+## The text is read and written as utf8mb4; a unique key that would collide stops the export here.
+echo "Checking every dbinstance's text before the move to " . charset_target_collation() . "\n";
+$check_plan = [];
+foreach ( $dbnames_used as $db => $v ) {
+    $check_plan = array_merge( $check_plan, progress_db_check_plan( $db ) );
+}
+progress_db_sql_begin( "character set check", $check_plan, array_keys( $dbnames_used ) );
+$charset_repairs = charset_export_checks( $db_handle, array_keys( $dbnames_used ), charset_keep_by_db( $keep_text ) );
+progress_db_sql_end();
+echoline( '=' );
+
 # make & change to directory
 newfile_dir_init( "export-$use_dbhost" );
 if ( !chdir( $newfile_dir ) ) {
@@ -175,17 +198,19 @@ if ( strlen( $errors ) ) {
 # get record counts
 
 $reccounts = [];
+$counts = progress_db_counts_begin( "record counts", array_keys( $dbnames_used ) );
 foreach ( $dbnames_used as $db => $val ) {
     $reccount = "export-$use_dbhost-$db-record-counts.txt";
     echo "starting: table record counts from $db to $reccount\n";
     $cmd = "php ../../table_record_counts.php $db ../../db_config.php > $reccount";
-    run_cmd( $cmd );
+    progress_db_counts_run( $counts, $cmd, $db, $reccount );
     if ( !file_exists( $reccount ) ) {
         error_exit( "missing '$reccount'\n" );
     }
     echo "finished: table record counts from $db to $reccount\n";
     $reccounts[] = $reccount;
 }
+progress_db_finish( $counts );
 
 # get data
 echoline( '=' );
@@ -198,7 +223,7 @@ foreach ( $dbnames_used as $db => $val ) {
     run_cmd( $cmd );
 
     $dumpfile = "export-$use_dbhost-$db.sql";
-    $cmd = "mysqldump --defaults-file=../my.cnf -u root --no-create-info --complete-insert";
+    $cmd = "mysqldump --defaults-file=../my.cnf -u root --default-character-set=utf8mb4 --no-create-info --complete-insert";
 
     $schema_file = "../../schema_rev_tmp_$db.sql";
     if ( !file_exists( $schema_file ) ) {
@@ -223,17 +248,25 @@ foreach ( $dbnames_used as $db => $val ) {
     }
     $cmd .= " $db > $dumpfile";
     echo "starting: exporting $db to $dumpfile\n";
-    run_cmd( $cmd );
+    $place = progress_db_place( $db, array_keys( $dbnames_used ) );
+    progress_db_run_dump( "export $place", $cmd, $db, $ignore_tables );
     if ( !file_exists( $dumpfile ) ) {
         error_exit( "Error exporting '$dumpfile' terminating" );
     }
     echo "complete: exporting $db to $dumpfile\n";
     $dumped[] = $dumpfile;
 
+    $charsetfile = charset_package_file( $use_dbhost, $db );
+    echo "starting: the repair list and table fingerprints of $db to $charsetfile\n";
+    progress_db_sql_begin( "fingerprints", progress_db_record_plan( $db, $ignore_tables ), array_keys( $dbnames_used ) );
+    charset_write_record( $db_handle, $db, $charset_repairs[ $db ], $ignore_tables, $charsetfile );
+    progress_db_sql_end();
+    $extra_files[] = $charsetfile;
+
     $cdumpfile = "$dumpfile.$compressext";
     echo "starting: compressing $dumpfile with $compresswith\n";
     $cmd = "$compresswith $dumpfile";
-    run_cmd( $cmd );
+    progress_db_run_reading( "compress $place", $cmd, $dumpfile );
     if ( !file_exists( $cdumpfile ) ) {
         error_exit( "Error compressing '$cdumpfile' terminating" );
     }
@@ -288,7 +321,11 @@ foreach ( $dbnames_used as $db => $val ) {
 
 $cmd = "tar cf ../$pkgname " . implode( ' ', $cdumped ) . ' ' . implode( ' ', $reccounts ) . ' ' . implode( ' ', $extra_files );
 echo "starting: building complete package $pkgname\n";
-run_cmd( $cmd );
+$pkg_bytes = 0;
+foreach ( array_merge( $cdumped, $reccounts, $extra_files ) as $f ) {
+    $pkg_bytes += (int) filesize( $f );
+}
+progress_db_run_writing( "package", $cmd, "../$pkgname", $pkg_bytes );
 if ( !file_exists( "../$pkgname" ) ) {
     error_exit( "Error  creating '$pkgname' terminating" );
 }

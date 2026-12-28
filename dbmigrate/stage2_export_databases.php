@@ -22,15 +22,19 @@ Options
 
 --rename from_db_name to_db_name : optionally rename specific databases, can be specified multiple times
 
+--keep-text db.table.column      : leave this column's UTF-8 text stored in latin1 as it is, can be specified multiple times
+
 
 __EOD;
 
 require "../utility.php";
+require_once "../charset.php";
 
 $u_argv = $argv;
 array_shift( $u_argv );
 
 $db_rename = [];
+$keep_text = [];
 
 while( count( $u_argv ) && substr( $u_argv[ 0 ], 0, 1 ) == "-" ) {
     switch( $u_argv[ 0 ] ) {
@@ -58,6 +62,14 @@ while( count( $u_argv ) && substr( $u_argv[ 0 ], 0, 1 ) == "-" ) {
                 error_exit( "ERROR: --rename $from_name $to_name are both the same name" );
             }    
             $db_rename[ $from_name ] = $to_name;
+            break;
+        }
+        case "--keep-text": {
+            array_shift( $u_argv );
+            if ( !count( $u_argv ) ) {
+                error_exit( "--keep-text requires an argument" );
+            }
+            $keep_text[] = array_shift( $u_argv );
             break;
         }
       default:
@@ -226,13 +238,10 @@ foreach ( $dbnames_used as $db => $val ) {
 }
 
 # check config.php's
-## Each instance's config is found through the instance inventory: its docroot label need not
-## be its database name, and a migrated instance's values are in its overlay, not its shim.
+## Each instance's config is found through the instance inventory: uslims3/<dbname>/config.php,
+## whose values for a migrated instance are in its overlay, not its shim.
 $inventory = lims_instance_inventory( "/srv/www/htdocs", exec( "ls -d ~us3" ), $use_config_file );
-$config_of = [];
-foreach ( $inventory[ 'configs' ] as $label => $cfg ) {
-    $config_of[ $cfg[ 'dbname' ] ] = $inventory[ 'paths' ][ $label ];
-}
+$config_of = $inventory[ 'paths' ];
 foreach ( $dbnames_used as $db => $val ) {
     if ( array_key_exists( $db, $db_rename ) ) {
         $to_db = $db_rename[ $db ];
@@ -241,11 +250,11 @@ foreach ( $dbnames_used as $db => $val ) {
     }
     $destphp   = "export-$metadata_dbhost-$to_db-config.php";
     if ( !isset( $config_of[ $db ] ) ) {
-        $errors .= "no readable instance config names $db under /srv/www/htdocs/uslims3\n";
-        foreach ( $inventory[ 'errors' ] as $error ) {
-            if ( !$inventory[ 'membership_known' ] || strpos( $error, $db ) !== false ) {
-                $errors .= "  instance inventory: $error\n";
-            }
+        $errors .= "no config under /srv/www/htdocs/uslims3/$db names $db\n";
+        $why = isset( $inventory[ 'problems' ][ $db ] ) ? [ $inventory[ 'problems' ][ $db ] ]
+             : ( $inventory[ 'membership_known' ] ? [] : $inventory[ 'errors' ] );
+        foreach ( $why as $error ) {
+            $errors .= "  instance inventory: $error\n";
         }
     }
     if ( file_exists( $destphp ) ) {
@@ -256,6 +265,12 @@ foreach ( $dbnames_used as $db => $val ) {
 if ( strlen( $errors ) ) {
     error_exit( "ERRORS:\n" . $errors . "Terminating" );
 }
+
+## The text is read and written as utf8mb4; a unique key that would collide stops the export here.
+echo "Checking every database's text before the move to " . charset_target_collation() . "\n";
+open_db();
+$charset_repairs = charset_export_checks( $db_handle, array_keys( $dbnames_used ), charset_keep_by_db( $keep_text ) );
+echoline( '=' );
 
 # get config.php's
 
@@ -324,6 +339,11 @@ foreach ( $dbnames_used as $db => $val ) {
     }
     echo "complete: exporting $db to $dumpfile\n";
     $dumped[] = $dumpfile;
+
+    $charsetfile = charset_package_file( $metadata_dbhost, $to_db );
+    echo "starting: the repair list and table fingerprints of $db to $charsetfile\n";
+    charset_write_record( $db_handle, $db, $charset_repairs[ $db ], [], $charsetfile );
+    $extra_files[] = $charsetfile;
 
     $cdumpfile = "$dumpfile.$compressext";
     echo "starting: compressing $dumpfile with $compresswith\n";

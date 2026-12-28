@@ -31,9 +31,8 @@ return [
 
         ## Checked in --check too, so --check reports what --apply would fail on.
         if ( !gfac_runtime_table_create_privileged( mysqli_grant_rows( $gdb ) ) ) {
-            report( 'FAIL', 'the gfac account cannot create tables; as root, with DBPW set to the password of MariaDB root, run:'
-                          . " php -r 'require \"$schema\"; \$l = mysqli_connect(\"localhost\", \"root\", getenv(\"DBPW\"));"
-                          . " print_r(dispatch_schema_ensure(\$l, \"gfac\", \"$sql_file\"));'" );
+            ## A tool, not hand-typed SQL (ultrascan-tickets#1406); with CREATE, --apply makes the tables.
+            report( 'FAIL', 'the gfac account cannot create tables; ' . gfac_grants_remedy() );
             return;
         }
         report( 'todo', 'create gfac dispatch tables: ' . implode( '; ', $missing ) );
