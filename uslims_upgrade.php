@@ -150,12 +150,13 @@ Steps
     gfac.analysis.HPCAnalysisRequestID, listing any row from before it; then, in each dbinstance, using the running
     config.php (or overlay) it already connects with: migrates people_audit.created_at to
     UTC if not already done (idempotent, so a host dbupgrade/stage1+stage2 already migrated
-    is reported 'ok' here), creates the dispatch tables (us3_dispatch.sql), checks that it has
-    every table, column and enum value us3.sql defines (FAIL otherwise: an in-place upgrade
-    doesn't change the schema, so dbupgrade's stage1 and stage2 rebuild it), and then loads the
+    is reported 'ok' here), creates the dispatch tables and Optima chromatic profile history,
+    checks every table, column and enum value us3.sql defines (other schema differences
+    require a rebuild with dbupgrade's stage1 and stage2), and then loads the
     release's stored procedures (us3_procedures.sql) when they are not this release's
 10: runs dbinst's tools/check_installation.php and reports what it finds as notes, except a
-    backup copy of a credential file that step 7 did not list, which is a FAIL
+    backup copy of a credential file that step 7 did not list, which is a FAIL; then runs
+    uslims_db_checks.php --check-optima-profiles, whose findings are notes too
 
 Undoing it
 
@@ -5156,6 +5157,21 @@ if ( $installation_checker === '' ) {
         report( 'ok', "dbinst's installation check reports no failure"
                      . ( $installation_listed ? " but the $installation_listed backup(s) step 7 listed" : '' ) );
     }
+}
+
+## Read-only, and a note at most: a refused profile affects one instrument, not the upgrade.
+list( $profiles_out, $profiles_err, $profiles_rc ) =
+    capture( escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( __DIR__ . '/uslims_db_checks.php' )
+             . ' --check-optima-profiles ' . escapeshellarg( __DIR__ . '/db_config.php' ) );
+if ( preg_match_all( '/^invalid: (.*)$/m', $profiles_out, $m ) ) {
+    foreach ( $m[ 1 ] as $finding ) {
+        report( 'note', "Optima calibration: $finding", true );
+    }
+} elseif ( $profiles_rc === 0 ) {
+    report( 'ok', "uslims_db_checks.php finds no invalid Optima calibration profile" );
+}
+if ( $profiles_rc !== 0 ) {
+    report( 'note', "uslims_db_checks.php --check-optima-profiles did not finish: " . reason( trim( "$profiles_err $profiles_out" ) ) );
 }
 
 echo "\n";

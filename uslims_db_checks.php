@@ -30,6 +30,8 @@ Options
     
 --db                   : db to check, can be repeated
 --check-data-owner     : checks models for experiment person model person consistency
+--check-optima-profiles: lists undated Optima calibration profiles that the 4.3 desktop refuses; read-only,
+                         needs no my.cnf, exits 1 if a db could not be read
 --list-all             : list all data even if it is ok (exclusive of --fix)
 --fix                  : fix issues (exclusive of --list-all)
 
@@ -43,6 +45,7 @@ $anyargs             = false;
 
 $use_dbs             = [];
 $check_data_owner    = 0;
+$check_profiles      = 0;
 $list_all            = 0;
 $fix                 = 0;
 
@@ -66,6 +69,11 @@ while( count( $u_argv ) && substr( $u_argv[ 0 ], 0, 1 ) == "-" ) {
         case "--check-data-owner": {
             array_shift( $u_argv );
             $check_data_owner++;
+            break;
+        }
+        case "--check-optima-profiles": {
+            array_shift( $u_argv );
+            $check_profiles++;
             break;
         }
         case "--list-all": {
@@ -115,6 +123,35 @@ and edit with appropriate values
             
 file_perms_must_be( $use_config_file );
 require $use_config_file;
+
+if ( $check_profiles ) {
+    if ( $check_data_owner || $list_all || $fix ) {
+        error_exit( "--check-optima-profiles only takes --db" );
+    }
+    mysqli_report( MYSQLI_REPORT_OFF );
+    $existing_dbs = existing_dbs();
+    $unknown      = array_diff( $use_dbs, $existing_dbs );
+    if ( count( $unknown ) ) {
+        error_exit( "specified --db not found in database : " . implode( ' ', $unknown ) );
+    }
+    $use_dbs = $use_dbs ?: $existing_dbs;
+    $unread  = 0;
+    $invalid = 0;
+    foreach ( $use_dbs as $db ) {
+        $findings = optima_profile_findings( $db_handle, $db, $error );
+        if ( $findings === null ) {
+            $unread++;
+            echo "could not check $db: $error\n";
+            continue;
+        }
+        foreach ( $findings as $finding ) {
+            $invalid++;
+            echo "invalid: $finding\n";
+        }
+    }
+    echo count( $use_dbs ) - $unread . " db(s) checked, $invalid invalid Optima calibration profile(s)\n";
+    exit( $unread ? 1 : 0 );
+}
 
 $myconf = "my.cnf";
 if ( !file_exists( $myconf ) ) {

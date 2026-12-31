@@ -29,6 +29,20 @@ bad() { echo "FAIL $1"; fail=1; }
 has()   { grep -qF -- "$2" "$1" && ok "$3" || { bad "$3: no '$2' in $(basename "$1")"; }; }
 hasnt() { grep -qF -- "$2" "$1" && bad "$3: '$2' in $(basename "$1")" || ok "$3"; }
 
+# Only the intentionally skipped instance should fail the schema check.
+check_skipped_failure() {
+    local log=$1 label=$2 count
+    local -r marker='[FAIL'
+    local -r expected="[FAIL ] uslims3_skip (uslims3_skip): not on this release's schema"
+    count=$(grep -Fc -- "$marker" "$log")
+    if [[ $count == 1 ]] && grep -qF -- "$expected" "$log"; then
+        ok "$label: only the skipped instance failed the schema check"
+    else
+        bad "$label: expected only the skipped instance schema error, found ${count:-unknown} failure lines"
+        grep -F -- "$marker" "$log"
+    fi
+}
+
 work=$(mktemp -d)
 chmod 711 "$work"   # the server runs as mysql, with its datadir in here
 utils=$work/utils
@@ -269,16 +283,14 @@ grep -q "Per-instance catch-up (the test" "$C" && ok "--check reaches step 9" ||
 for d in uslims3_a uslims3_b; do
     has "$C" "[ok   ] $d ($d): has this release's tables, columns and enum values (us3.sql)" "--check: $d is on the release's schema"
 done
-has "$C" "[FAIL ] uslims3_skip (uslims3_skip): not on this release's schema" "--check: step 9 fails the skipped instance"
-[ "$(grep -c '\[FAIL' "$C")" = 1 ] && ok "--check: that is its only FAIL" || { bad "--check FAILs: $(grep -c '\[FAIL' "$C")"; grep '\[FAIL' "$C"; }
+check_skipped_failure "$C" "--check"
 [ $rc = 1 ] && grep -q "^SUMMARY failures=1 .*instance_failures=1$" "$C" && ok "--check exits 1, SUMMARY failures=1 instance_failures=1" || { bad "--check exit $rc, $(grep ^SUMMARY "$C")"; }
 
 php upgrade_step9.php --apply --web-user us3 > "$out/apply.out" 2>&1
 rc=$?
 A=$out/apply.out
 grep -q "Per-instance catch-up (the test" "$A" && ok "--apply is not refused by the FAIL and reaches step 9" || { bad "--apply reaches step 9 (exit $rc)"; tail -20 "$A"; }
-has "$A" "[FAIL ] uslims3_skip (uslims3_skip): not on this release's schema" "--apply: step 9 fails the skipped instance"
-[ "$(grep -c '\[FAIL' "$A")" = 1 ] && ok "--apply: that is its only FAIL" || { bad "--apply FAILs: $(grep -c '\[FAIL' "$A")"; grep '\[FAIL' "$A"; }
+check_skipped_failure "$A" "--apply"
 [ $rc = 1 ] && grep -q "^SUMMARY failures=1 .*instance_failures=1$" "$A" && ok "--apply exits 1, SUMMARY failures=1 instance_failures=1" || bad "--apply exit $rc, $(grep ^SUMMARY "$A")"
 hasnt "$A" "Finish the upgrade in this order" "--apply prints no closing steps after the FAIL"
 [ "$($Q "SELECT created_at_utc FROM uslims3_skip.people_audit")" = 1 ] && ok "--apply converted the skipped instance's people_audit to UTC in place" \
@@ -286,5 +298,22 @@ hasnt "$A" "Finish the upgrade in this order" "--apply prints no closing steps a
 [ "$($Q "SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = 'uslims3_skip' AND ROUTINE_NAME = 'skip_own_routine'")" = 1 ] \
     && [ "$($Q "SELECT asciiDescription FROM uslims3_skip.rawData")" = "work in progress" ] \
     && ok "--apply loaded no routines into the skipped instance: its own is still there, and its column's data" || bad "the skipped instance's routine or data after --apply"
+
+## uslims_db_checks.php --check-optima-profiles, on its own and from step 10: read-only, a note at most.
+$Q "INSERT INTO uslims3_a.instrument (instrumentID, labID, name, opsys1, opsys2, opsys3, chromaticAB)
+    SELECT 901, MIN(labID), 'Optima 1', 'UV/visible', '(not installed)', '(not installed)', '(190,0) (190,0)' FROM uslims3_a.lab"
+finding="uslims3_a: instrument 901 (Optima 1): entry 2 should be 191 nm with one number"
+php uslims_db_checks.php --check-optima-profiles > "$out/profiles.out" 2>&1
+rc=$?
+[ $rc = 0 ] && grep -qF "invalid: $finding" "$out/profiles.out" && grep -q " checked, 1 invalid Optima calibration profile" "$out/profiles.out" \
+    && ok "uslims_db_checks.php lists the invalid profile" || { bad "uslims_db_checks.php --check-optima-profiles (exit $rc)"; cat "$out/profiles.out"; }
+php uslims_db_checks.php --check-optima-profiles --db uslims3_b > "$out/profiles.out" 2>&1 \
+    && grep -q "^1 db(s) checked, 0 invalid" "$out/profiles.out" && ok "--db checks only that one" || { bad "--db uslims3_b"; cat "$out/profiles.out"; }
+php uslims_db_checks.php --check-optima-profiles --fix > "$out/profiles.out" 2>&1 && bad "--fix is accepted with it" || ok "--fix is refused with it"
+php upgrade_step9.php --check --web-user us3 > "$out/check.out" 2>&1
+has "$C" "[note ] Optima calibration: $finding" "step 10 notes the invalid profile"
+check_skipped_failure "$C" "invalid Optima profile"
+[ "$($Q "SELECT chromaticAB FROM uslims3_a.instrument WHERE instrumentID = 901")" = "(190,0) (190,0)" ] \
+    && ok "the profile is unchanged" || bad "the profile was changed"
 
 exit $fail
