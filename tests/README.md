@@ -22,6 +22,17 @@ It exits non-zero if a test fails. The first run builds the images, `us3lims-dbu
 
 `US3_SQL_BASE_REF` overrides the base, for example `US3_SQL_BASE_REF=origin/release-2026-Q3 tests/run.sh`. It must be a latin1 us3_sql: the test needs one as its "before" state. When the checkout lacks the base's commit (a shallow or older clone), `tests/run.sh` stops before any test, exit 1, naming the commit to fetch, rather than skipping `charset_test.php`; so it does for a previous release's ref it can't archive. The other tests use no us3_sql.
 
+## gmp_report_results_test.php (ultrascan-tickets#1366)
+
+The in-place add of `autoflowGMPReport.results` (`gmp_report_results.php`, used by the `gmp_report_results` migration). On a table as us3.sql defined it before the column, with a stored report, the tests check that:
+
+- the state is reported as no table, missing and present at each stage;
+- the add puts the column after `html_s`, as us3.sql does;
+- a stored report keeps `results` NULL and is otherwise unchanged, `timeCreated` included;
+- the column takes valid JSON and refuses other text;
+- a second add fails at the server, so the migration checks the state first;
+- a database name that is not an identifier is refused.
+
 ## grants_test.php (ultrascan-tickets#1290)
 
 The container starts two servers with `skip-name-resolve`, as config-lims-database sets it. The source server has an account at a host name, made before a restart, so the server ignores it.
