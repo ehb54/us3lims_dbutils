@@ -109,7 +109,7 @@ Steps
     and gridctl carries the version-2 artifacts the later steps need
 1 : preflight. The host must be idle: none of listen, manage-us3-pipe, submitctl, dispatchone
     or esign running (however they were started, not only via the us3-listen unit), no jobmonitor,
-    nothing from /opt/ultrascan3/bin, no unfinished job in gfac.analysis, no unsettled dispatch
+    nothing from /opt/ultrascan3/bin, no unfinished job in the job-tracking database, no unsettled dispatch
     request in any instance, no cleanup claim,
     an empty local Slurm queue with no node running work, no other client running a
     statement on MariaDB, nobody else logged in (a user --allow-login names is listed, not
@@ -2727,7 +2727,7 @@ $gdb = @mysqli_connect( $old_listen[ 'dbhost' ] ?? 'localhost',
                         $old_listen[ 'gpasswd' ] ?? '',
                         $old_listen[ 'gDB' ] ?? 'gfac' );
 if ( !$gdb ) {
-    error_exit( "cannot connect to the gfac database: " . mysqli_connect_error() );
+    error_exit( "cannot connect to the job-tracking database: " . mysqli_connect_error() );
 }
 
 ## Each failing check adds a line here; they are all reported before the script
@@ -2872,8 +2872,8 @@ if ( $webservers === null ) {
 ## -- a timeout and one marked failed that no cleanup closed out.
 $row = analysis_row_counts( $gdb, $old_listen[ 'gDB' ] ?? 'gfac' );
 if ( $row === null ) {
-    report( 'FAIL', "could not query gfac.analysis: " . mysqli_error( $gdb ) );
-    $busy[] = 'gfac.analysis unreadable';
+    report( 'FAIL', "could not query the job-tracking database: " . mysqli_error( $gdb ) );
+    $busy[] = 'job-tracking database unreadable';
 } else {
     $stranded = $row[ 'stranded' ];
     $unfinished = $row[ 'unfinished' ] - $stranded;
@@ -2881,18 +2881,18 @@ if ( $row === null ) {
         $listed = array_map( function ( $r ) {
             return "id {$r['id']}: job {$r['gfacID']} in {$r['us3_db']} on {$r['cluster']}, {$r['status']}";
         }, (array) analysis_stranded_rows( $gdb, $old_listen[ 'gDB' ] ?? 'gfac' ) );
-        report( 'FAIL', "$stranded job(s) in gfac.analysis ended without being closed out, or are parked at a"
+        report( 'FAIL', "$stranded job(s) in the job-tracking database ended without being closed out, or are parked at a"
                         . " timeout: " . implode( '; ', $listed ) . ( $stranded > count( $listed ) ? ' and ' . ( $stranded - count( $listed ) ) . ' more' : '' )
                         . ". " . analysis_stranded_remedy() );
         $busy[] = "$stranded job(s) not finished";
     }
     if ( $unfinished ) {
-        report_in_use( "$unfinished job(s) in gfac.analysis are not in a terminal status; "
+        report_in_use( "$unfinished job(s) in the job-tracking database are not in a terminal status; "
                         . ( gridctl_moved_early( $us3bin ) ? gridctl_early_move_recovery() . ". php uslims_jobs.php --busy lists each and what to do, then rerun"
                             : "php uslims_jobs.php --busy lists each and what to do, then rerun" ) );
         $busy[] = "$unfinished unfinished job(s)";
     } elseif ( !$stranded ) {
-        report( 'ok', "no unfinished job in gfac.analysis" );
+        report( 'ok', "no unfinished job in the job-tracking database" );
     }
 }
 
@@ -2917,7 +2917,7 @@ if ( $dispatch_busy ) {
 $claim_rows = analysis_job_keys( $gdb, $old_listen[ 'gDB' ] ?? 'gfac' );
 $claims     = $claim_rows === null ? null : cleanup_claims( cleanup_claim_dirs( "$us3_home/lims/etc/joblog", $claim_rows, $monitors ) );
 if ( $claims === null ) {
-    report( 'FAIL', "could not query gfac.analysis for the jobs that may hold a cleanup claim: " . mysqli_error( $gdb ) );
+    report( 'FAIL', "could not query the job-tracking database for the jobs that may hold a cleanup claim: " . mysqli_error( $gdb ) );
     $busy[] = 'cleanup claims unknown';
 } elseif ( $claims ) {
     report_in_use( count( $claims ) . " job(s) hold a cleanup claim: " . implode( ', ', $claims ) );
@@ -4064,7 +4064,7 @@ function runtime_prediction_create_outcome( $create_sql, $create_ok, $create_err
         ## pilot-scoped table, not an upgrade failure. uslims_permissions.php
         ## grants the account CREATE, and the next run creates the table
         ## (ultrascan-tickets#1406: a tool, not hand-typed SQL).
-        return runtime_pilot_gap( "gfac account lacks privilege to create the optional runtime advisory"
+        return runtime_pilot_gap( "job-tracking database account (gfac) lacks privilege to create the optional runtime advisory"
                         . " pilot table: " . reason( (string) $create_error )
                         . "; " . gfac_grants_remedy() . " (the table's SQL: $runtime_table_sql)", $advisory_on );
     }
@@ -4086,7 +4086,7 @@ function runtime_prediction_alter_outcome( $alter_sql, $alter_ok, $alter_errno, 
         return [ 'done', "gfac.runtime_prediction.prediction_cluster[_source] and maxwall_reference_seconds columns added" ];
     }
     if ( in_array( (int) $alter_errno, [ 1142, 1044 ], true ) ) {
-        return runtime_pilot_gap( "gfac account lacks privilege to add the optional runtime advisory"
+        return runtime_pilot_gap( "job-tracking database account (gfac) lacks privilege to add the optional runtime advisory"
                         . " pilot table's prediction_cluster and maxwall_reference_seconds columns, so every record will fail until they exist: "
                         . reason( (string) $alter_error )
                         . "; " . gfac_grants_remedy() . " (the columns' SQL: $runtime_table_alter_sql)", $advisory_on );
@@ -4228,7 +4228,7 @@ if ( !is_file( $runtime_table_sql ) ) {
             ## case below, for ALTER instead: a roles-built gfac account has
             ## neither, so without this, --check would report this as a
             ## pending change forever that --apply could never actually make.
-            list( $status, $message ) = runtime_pilot_gap( "gfac account lacks privilege to add the optional runtime advisory"
+            list( $status, $message ) = runtime_pilot_gap( "job-tracking database account (gfac) lacks privilege to add the optional runtime advisory"
                   . " pilot table's prediction_cluster and maxwall_reference_seconds columns, so every record will fail until they exist; "
                   . gfac_grants_remedy(), $advisory_on_after );
             report( $status, $message );
@@ -4264,7 +4264,7 @@ if ( !is_file( $runtime_table_sql ) ) {
         ## database. Applies to --apply too: the probe is
         ## reliable enough for --check alone to depend on, so it is
         ## reliable enough for --apply to skip the doomed attempt on too.
-        list( $status, $message ) = runtime_pilot_gap( "gfac account lacks privilege to create the optional runtime advisory"
+        list( $status, $message ) = runtime_pilot_gap( "job-tracking database account (gfac) lacks privilege to create the optional runtime advisory"
               . " pilot table; " . gfac_grants_remedy(), $advisory_on_after );
         report( $status, $message );
     } else {

@@ -3,7 +3,7 @@
 if ( !function_exists( 'gfac_analysis_report_rows_without_request' ) ) {
     function gfac_analysis_report_rows_without_request( $gdb, $db ) {
         if ( !preg_match( '/^\w+$/', (string) $db ) ) {
-            report( 'FAIL', "invalid gfac database name '$db'" );
+            report( 'FAIL', "invalid job-tracking database name '$db'" );
             return;
         }
         $rows = mysqli_query( $gdb, "SELECT id FROM `$db`.analysis WHERE HPCAnalysisRequestID IS NULL ORDER BY id" ); // NOSONAR $db is validated above
@@ -47,7 +47,7 @@ return [
         if ( !gfac_runtime_table_alter_privileged( mysqli_grant_rows( $gdb ) ) ) {
             ## An input, not a FAIL: --apply then changes nothing, since this release can't track a job without the column.
             ## A tool, not hand-typed SQL (ultrascan-tickets#1406); with ALTER, --apply adds the column.
-            report_input( "the gfac account cannot alter $db.analysis; " . gfac_grants_remedy(), false );
+            report_input( "the job-tracking database account (gfac) cannot alter $db.analysis; " . gfac_grants_remedy(), false );
             return;
         }
         report( 'todo', "add $db.analysis.HPCAnalysisRequestID" );
