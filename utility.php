@@ -1619,6 +1619,22 @@ function schema_extra_tables( array $db_tables, array $schema_tables ) {
     return array_values( array_diff( $db_tables, $schema_tables, dbutils_owned_tables(), dispatch_tables_newer_than_schema_revs() ) );
 }
 
+## Read counters directly. Sequence DDL in a schema dump can include ENGINE
+## without a corresponding CREATE TABLE, so pairing dump lines loses counters.
+function instance_auto_increments( $conn, $db ) {
+    $result = schema_query( $conn, "SELECT TABLE_NAME, AUTO_INCREMENT FROM information_schema.TABLES"
+                           . " WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = 'BASE TABLE' AND AUTO_INCREMENT IS NOT NULL"
+                           . " ORDER BY TABLE_NAME", $db );
+    if ( !$result ) {
+        return null;
+    }
+    $values = [];
+    while ( $row = mysqli_fetch_row( $result ) ) {
+        $values[$row[0]] = $row[1];
+    }
+    return $values;
+}
+
 ## Runs $sql with $schema bound to its one ? placeholder; the result set, or false.
 function schema_query( $db_handle, $sql, $schema ) {
     $stmt = mysqli_prepare( $db_handle, $sql );

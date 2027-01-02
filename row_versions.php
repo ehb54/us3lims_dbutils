@@ -24,6 +24,9 @@ function rv_checkout_problems( $dir ) {
             $errors[] = "$file is missing, empty or unreadable";
             continue;
         }
+        if ( $file === 'us3_claim_procs.sql' && !preg_match( '/^\s*CREATE\s+FUNCTION\s+`?claim_clock_utc`?\s*\(/mi', $text ) ) {
+            $errors[] = "$file lacks the server clock function claim_clock_utc";
+        }
         preg_match_all( '/^\s*SOURCE\s+([^;\s]+)\s*;?\s*$/mi', $text, $matches );
         $pending = array_merge( $pending, $matches[1] );
     }

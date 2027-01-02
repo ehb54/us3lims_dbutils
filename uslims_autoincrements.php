@@ -12,15 +12,6 @@ $cwd  = getcwd();
 # $debug = 1;
 
 $notes = <<<__EOD
-usage: $self {db_config_file}
-
-dumps all schemas & procedures
-
-my.cnf must exist in the current directory
-
-__EOD;
-
-$notes = <<<__EOD
 usage: $self {options}
 
 
@@ -130,15 +121,6 @@ and edit with appropriate values
 file_perms_must_be( $use_config_file );
 require $use_config_file;
 
-$myconf = "my.cnf";
-if ( !file_exists( $myconf ) ) {
-   error_exit( "create a file '$myconf' in the current directory with the following contents:\n" .
-   "[mysqldump]\n" .
-   "password=YOUR_ROOT_DB_PASSWORD\n"
-   );
-}
-file_perms_must_be( $myconf );
-
 $existing_dbs = existing_dbs();
 if ( !count( $use_dbs ) ) {
     $use_dbs = $existing_dbs;
@@ -207,35 +189,16 @@ if ( $autoflow ) {
 }
 
 foreach ( $use_dbs as $db ) {
-    $cmdres = run_cmd( "mysqldump --defaults-file=my.cnf -u root --no-data $db | grep -P '(CREATE TABLE|ENGINE=)'", true, true );
-
-    for ( $i = 0; $i < count($cmdres); $i += 2 ) {
-        if ( strpos( $cmdres[$i+1], 'AUTO_INCREMENT=' ) !== false ) {
-            $table   =
-                preg_replace(
-                    '/. \(.*$/'
-                    ,''
-                    ,preg_replace( '/^CREATE TABLE ./'
-                                   ,''
-                                   ,$cmdres[$i] )
-                );
-            $autoinc =
-                preg_replace(
-                    '/ .*$/', ''
-                    ,preg_replace( '/^.*AUTO_INCREMENT\=/'
-                                    ,''
-                                    , $cmdres[$i+1] )
-                );
-            if ( $sql ) {
-                if ( $sqlnodb ) {
-                    echo "alter table $table auto_increment=$autoinc;\n";
-                } else {
-                    echo "alter table $db.$table auto_increment=$autoinc;\n";
-                }
-            } else {
-                echo "$db.$table : $autoinc\n";
-            }
+    $counters = instance_auto_increments( $db_handle, $db );
+    if ( $counters === null ) {
+        error_exit( "Cannot read AUTO_INCREMENT values for $db" );
+    }
+    foreach ( $counters as $table => $autoinc ) {
+        if ( $sql ) {
+            $name = $sqlnodb ? $table : "$db.$table";
+            echo "alter table $name auto_increment=$autoinc;\n";
+        } else {
+            echo "$db.$table : $autoinc\n";
         }
     }
 }
-

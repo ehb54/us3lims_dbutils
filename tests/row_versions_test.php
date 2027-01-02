@@ -153,6 +153,9 @@ check( rv_checkout_problems( $sql_dir ) === [], "complete row-version checkout" 
 $partial_dir = '/var/tmp/rv-' . bin2hex( random_bytes( 8 ) );
 mkdir( $partial_dir );
 file_put_contents( "$partial_dir/us3_procedures.sql", "SOURCE nested_missing.sql\n" );
+file_put_contents( "$partial_dir/us3_claim_procs.sql", "SELECT 1;" );
+check( in_array( 'us3_claim_procs.sql lacks the server clock function claim_clock_utc', rv_checkout_problems( $partial_dir ), true ),
+       'refuse a checkout predating the server clock fix' );
 check( in_array( 'nested_missing.sql is missing, empty or unreadable', rv_checkout_problems( $partial_dir ), true ),
        'name a missing included file before changing the database' );
 
@@ -312,19 +315,22 @@ check( value( $root, "SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROU
                        AND ROUTINE_NAME IN ('claim_take','claim_renew','claim_verify','verify_experiment_permission')" ) == 4,
        'claim and experiment checks installed' );
 
-if ( value( $root, "SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = 'rv_up' AND ROUTINE_NAME = 'claim_clock_utc'" ) ) {
-    $conn = instance_link( 'rv_up' );
-    must( $conn, "SET timestamp = 946684800" );
-    check( value( $conn, 'SELECT YEAR(claim_clock_utc())' ) > 2000, 'claim clock ignores a shifted session timestamp' );
-    must( $conn, 'SET timestamp = DEFAULT' );
-    $owner = value( $conn, "SELECT personGUID FROM people WHERE personID = 2" );
-    check( value( $conn, "SELECT verify_experiment_permission('$owner', 'pw', 1)" ) == 0, 'owner retains experiment 1' );
-    must( $conn, "INSERT INTO people (personGUID, email, password, activated, userlevel, gmpReviewerRole, userNamePAM)
-                  VALUES (UUID(), 'other@example.org', MD5('pw'), 1, 1, 'NONE', 'other')" );
-    $other = value( $conn, "SELECT personGUID FROM people WHERE email = 'other@example.org'" );
-    check( value( $conn, "SELECT verify_experiment_permission('$other', 'pw', 1)" ) != 0, 'unrelated user refused experiment 1' );
-    mysqli_close( $conn );
-}
+$counters = instance_auto_increments( $root, 'rv_up' );
+check( isset( $counters['lab'], $counters['experiment'] ) && !isset( $counters['us3_row_version_seq'] )
+       && $counters['experiment'] > value( $root, 'SELECT MAX(experimentID) FROM rv_up.experiment' ),
+       'export retains live AUTO_INCREMENT counters alongside the sequence' );
+
+$conn = instance_link( 'rv_up' );
+must( $conn, "SET timestamp = 946684800" );
+check( value( $conn, 'SELECT YEAR(claim_clock_utc())' ) > 2000, 'claim clock ignores a shifted session timestamp' );
+must( $conn, 'SET timestamp = DEFAULT' );
+$owner = value( $conn, "SELECT personGUID FROM people WHERE personID = 2" );
+check( value( $conn, "SELECT verify_experiment_permission('$owner', 'pw', 1)" ) == 0, 'owner retains experiment 1' );
+must( $conn, "INSERT INTO people (personGUID, email, password, activated, userlevel, gmpReviewerRole, userNamePAM)
+              VALUES (UUID(), 'other@example.org', MD5('pw'), 1, 1, 'NONE', 'other')" );
+$other = value( $conn, "SELECT personGUID FROM people WHERE email = 'other@example.org'" );
+check( value( $conn, "SELECT verify_experiment_permission('$other', 'pw', 1)" ) != 0, 'unrelated user refused experiment 1' );
+mysqli_close( $conn );
 
 ## A rerun changes nothing
 $changes = 0;
