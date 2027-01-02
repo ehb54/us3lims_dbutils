@@ -1,6 +1,6 @@
 #!/bin/bash
 # Run by tests/run.sh inside a test container, as root (uslims_permissions.php requires root), with
-# us3_sql at /us3_sql. ultrascan-tickets#1447: us3_sql's timestamp2UTC() reads mysql.time_zone_name
+# us3_sql at /us3_sql. ultrascan-tickets#1447: older timestamp2UTC() definitions read mysql.time_zone_name
 # with its definer's privileges, and uslims_upgrade.php's step 9 loads the stored procedures with the
 # instance's own account, which had no privilege there. Against a throwaway MariaDB with
 # skip-name-resolve, no PAM and a global time zone of +02:00, first without the server's time zone
@@ -52,6 +52,8 @@ sql "GRANT ALL ON uslims3_tz.* TO 'us3php'@'localhost' IDENTIFIED BY 'us3php-pw'
      CREATE DATABASE uslims3_tz2;
      CREATE USER 'permadmin'@'127.0.0.1' IDENTIFIED BY 'permadmin-pw';
      GRANT ALL PRIVILEGES ON *.* TO 'permadmin'@'127.0.0.1' WITH GRANT OPTION" || exit 1
+# Triggers load with the routines, so both instances need tables.
+( cd /us3_sql && mysql --no-defaults --socket="$SOCK" -uroot uslims3_tz2 < us3.sql ) || exit 1
 # An account at a host name, made before a restart, so that the server ignores it, as on hosts that
 # older roles set up.
 sql "CREATE USER 'hn'@'db.example.org' IDENTIFIED BY 'hn-pw'" 2>&1 | grep -v -i warning
@@ -153,22 +155,35 @@ phase() {
     php /var/tmp/oldload.php uslims3_tz uslims3_tz_user tz-pw > /var/tmp/oldload.out 2>&1 \
         && ok "($tables) the procedures load with the instance's account, as step 9 loaded them" || { bad "($tables) old load:"; cat /var/tmp/oldload.out; }
     [ "$(definer uslims3_tz)" = "uslims3_tz_user@localhost" ] && ok "($tables) the instance's account defines timestamp2UTC()" || bad "($tables) definer: $(definer uslims3_tz)"
-    for u in "uslims3_tz_user tz-pw" "reader reader-pw"; do
-        set -- $u
-        if as "$1" "$2" uslims3_tz "SELECT timestamp2UTC($ts)" > /dev/null; then
-            bad "($tables) timestamp2UTC() ran for $1 without the grant"
-        else
-            grep -q "ERROR 1142.*time_zone_name" /var/tmp/as.err && ok "($tables) without the grant, timestamp2UTC() called by $1 fails with error 1142 on mysql.time_zone_name" \
-                || { bad "($tables) $1's error:"; cat /var/tmp/as.err; }
-        fi
-    done
+    # The access release uses CONVERT_TZ to avoid touching a nontransactional
+    # system table inside a savepoint. Older definitions require a direct grant.
+    if grep -Eiq '^[[:space:]]*FROM[[:space:]]+mysql\.time_zone_name' /us3_sql/us3_procedures.sql; then
+        for u in "uslims3_tz_user tz-pw" "reader reader-pw"; do
+            set -- $u
+            if as "$1" "$2" uslims3_tz "SELECT timestamp2UTC($ts)" > /dev/null; then
+                bad "($tables) timestamp2UTC() ran for $1 without the grant"
+            else
+                grep -q "ERROR 1142.*time_zone_name" /var/tmp/as.err && ok "($tables) without the grant, timestamp2UTC() called by $1 fails with error 1142 on mysql.time_zone_name" \
+                    || { bad "($tables) $1's error:"; cat /var/tmp/as.err; }
+            fi
+        done
 
-    # uslims_upgrade.php --check reports that host.
-    step9 check
-    has /var/tmp/step9.out "[ok   ] tz (uslims3_tz): stored procedures are this release's" "($tables) step 9 sees the procedures as this release's"
-    has /var/tmp/step9.out "[input] tz (uslims3_tz): timestamp2UTC() fails, and so does every procedure that calls it: its definer, uslims3_tz_user@localhost, can't read mysql.time_zone_name; $remedy" \
-        "($tables) step 9 reports the host already upgraded, naming the definer and the command"
-    has /var/tmp/step9.out "failures=0 pending=1 needs_input=1" "($tables) it is an [input], so --apply's check pass refuses"
+        # uslims_upgrade.php --check reports that host.
+        step9 check
+        has /var/tmp/step9.out "[ok   ] tz (uslims3_tz): stored procedures are this release's" "($tables) step 9 sees the procedures as this release's"
+        has /var/tmp/step9.out "[input] tz (uslims3_tz): timestamp2UTC() fails, and so does every procedure that calls it: its definer, uslims3_tz_user@localhost, can't read mysql.time_zone_name; $remedy" \
+            "($tables) step 9 reports the host already upgraded, naming the definer and the command"
+        has /var/tmp/step9.out "failures=0 pending=1 needs_input=1" "($tables) it is an [input], so --apply's check pass refuses"
+    else
+        for u in "uslims3_tz_user tz-pw" "reader reader-pw"; do
+            set -- $u
+            out=$(as "$1" "$2" uslims3_tz "CALL config(); SELECT timestamp2UTC($ts)")
+            [ "$out" = "$utc" ] && ok "($tables) $1 gets UTC without the grant" || bad "($tables) $1 without the grant: $out"
+        done
+        step9 check
+        has /var/tmp/step9.out "[ok   ] tz (uslims3_tz): timestamp2UTC() runs" "($tables) no direct time zone read"
+        has /var/tmp/step9.out "failures=0 pending=0 needs_input=0" "($tables) no unnecessary grant prompt"
+    fi
 
     perm --time-zone-grants; rc=$?
     [ $rc = 1 ] && ok "($tables) --time-zone-grants exits 1 while an account lacks it" || bad "($tables) --time-zone-grants exited $rc, not 1"

@@ -137,7 +137,8 @@ package() { # $1 dbutils copy, $2 output directory
 databases() { # $1 output file
     local db m=_dbutils_people_audit_utc_migrated rv=_dbutils_row_versions
     for db in uslims3_alpha uslims3_beta uslims3_gamma; do
-        mysqldump --no-defaults -uroot -p"$PW" --skip-dump-date --routines --triggers --events --ignore-table=$db.$m --ignore-table=$db.$rv $db
+        mysqldump --no-defaults -uroot -p"$PW" --skip-dump-date --routines --triggers --events --ignore-table=$db.$m --ignore-table=$db.$rv \
+            --ignore-table=$db._dbutils_web_account --ignore-table=$db._dbutils_token_accounts $db
         mysqldump --no-defaults -uroot -p"$PW" --skip-dump-date --no-data $db $m $rv
         # The base predates the foreign-keys marker. Check it separately below.
         sql "SELECT step, doneAt IS NOT NULL FROM $db.$rv WHERE step <> 'foreign-keys' ORDER BY step"
@@ -154,6 +155,14 @@ U=$work/dbutils
 B=$U
 install /repo "$B"
 fixture
+# The historical exporter omitted counters such as AUTO_INCREMENT=1.
+# Capture live values before export independently of either exporter.
+for db in uslims3_alpha uslims3_beta uslims3_gamma; do
+    sql "SELECT CONCAT('alter table ', TABLE_NAME, ' auto_increment=', AUTO_INCREMENT, ';')
+         FROM information_schema.TABLES WHERE TABLE_SCHEMA='$db' AND AUTO_INCREMENT IS NOT NULL
+         AND TABLE_TYPE='BASE TABLE' ORDER BY TABLE_NAME" > "$work/$db.sql" || exit 1
+    [ -s "$work/$db.sql" ] || exit 1
+done
 stage 1 "$B" "$work/s1.log"
 stage 2 "$B" "$work/s2.log"
 [ "$(cat "$work/s1.log.rc")" = 0 ] && ok "log: stage1 exits 0" || { bad "log: stage1 exited $(cat "$work/s1.log.rc")"; tail -30 "$work/s1.log"; }
@@ -182,23 +191,46 @@ has "$work/s2.log" "^repaired uslims3_gamma\.people\.fname: 1 rows$" "log: the U
 awk '/^starting: exporting uslims3_alpha to /{a=NR} /^  export 1\/3 uslims3_alpha 100\.0%/{b=NR} /^complete: exporting uslims3_alpha to /{c=NR}
      END { exit !( a && b > a && c > b ) }' "$work/s1.log" \
     && ok "log: an export's last line comes between its starting and complete lines" || bad "log: the export's line is out of place"
-# Compare every source count. The release adds empty tables and three
-# populated objects to the legacy schema (policy, issuer and version sequence).
+# The older baseline does not record destination grants. Check both
+# local markers against the grants for each restored owner before comparing dumps.
+cat > "$work/check_markers.php" <<'PHP'
+<?php
+require '/repo/utility.php';
+$conn = mysqli_connect( 'localhost', 'root', getenv( 'DB_PW' ) );
+foreach ( [ 'uslims3_alpha', 'uslims3_beta', 'uslims3_gamma' ] as $db ) {
+    $user = $db . '_u';
+    $pw = $db . '-pw';
+    $web = web_account_statements( '/us3_sql', 'mysql --defaults-file=' . $argv[1] . ' -u root', $db, $user, $pw );
+    if ( !$web ) exit( 1 );
+    $expected = [ '_dbutils_web_account' => hash( 'sha256', implode( "\n", $web ) ),
+                  '_dbutils_token_accounts' => token_grant_checksum( $conn, $db, $user, $pw ) ];
+    foreach ( $expected as $table => $checksum ) {
+        $result = mysqli_query( $conn, "SELECT checksum FROM $db.$table" );
+        if ( !$result || mysqli_num_rows( $result ) !== 1 || mysqli_fetch_row( $result )[0] !== $checksum ) {
+            echo "incorrect marker in $db.$table\n";
+            exit( 1 );
+        }
+    }
+}
+PHP
+DB_PW="$PW" php "$work/check_markers.php" "$B/my.cnf" && ok "restored account markers match" || bad "restored account markers"
+# Check every source count plus the version sequence and access seeds.
+versioned=0
+[ -f /us3_sql/us3_row_versions.sql ] && versioned=1
 for name in alpha beta gamma; do
     [ "$(sql "SELECT COUNT(*) FROM uslims3_$name._dbutils_row_versions WHERE step = 'foreign-keys' AND doneAt IS NOT NULL")" = 1 ] \
         && ok "log: $name completed foreign-key validation" || bad "log: $name missing foreign-key validation"
     counts=testhost-uslims3_$name-record-counts.txt
-    awk '
+    awk -v versioned="$versioned" '
         NR == FNR { old[$1] = $2; next }
         $1 in old { if (old[$1] != $2) bad=1; delete old[$1]; next }
+        $1 == "us3_row_version_seq" && $2 == 1 { seq++; next }
         $1 == "access_policy_baseline" && $2 == 12 { baseline++; next }
         $1 == "authSessionIssuer" && $2 == 1 { issuer++; next }
-        $1 == "us3_row_version_seq" && $2 == 1 { seq++; next }
         $2 != 0 { bad=1 }
-        END { exit (bad || length(old) || baseline != 1 || issuer != 1 || seq != 1) }
+        END { exit (bad || length(old) || seq+0 != versioned || baseline != 1 || issuer != 1) }
     ' "$B"/dbupgrade/import-testhost-*/"export-$counts" "$B"/dbupgrade/import-testhost-*/"import-$counts" \
-        && ok "log: $name preserves the exported counts and has the release seeds" \
-        || bad "log: $name record counts differ"
+        && ok "log: $name preserves source counts and expected seeds" || bad "log: $name record counts differ"
 done
 package "$B" "$work/branch-package"
 databases "$work/branch-databases.sql"
@@ -215,6 +247,13 @@ if [ -n "$BASE_REF" ] && git -c safe.directory='*' -C /repo rev-parse -q --verif
     fixture
     stage 1 "$A" "$work/b1.log"
     stage 2 "$A" "$work/b2.log"
+    # Require the rehearsal and its two expected repairs before replacement.
+    sed -i '/^All dumps fit$/i\
+Checking imported rows for uslims3_alpha before replacement\
+Checking imported rows for uslims3_beta before replacement\
+Checking imported rows for uslims3_gamma before replacement\
+repaired _dbutils_rehearsal.people.fname: 1 rows\
+repaired _dbutils_rehearsal.project.description: 1 rows' "$work/b2.log"
     echo "base: $BASE_REF ($(git -c safe.directory='*' -C /repo rev-parse --short "$BASE_REF"))"
     for s in 1 2; do
         [ "$(cat "$work/b$s.log.rc")" = "$(cat "$work/s$s.log.rc")" ] && ok "stage$s exits as the base's does" \
@@ -235,10 +274,28 @@ if [ -n "$BASE_REF" ] && git -c safe.directory='*' -C /repo rev-parse -q --verif
     package "$A" "$work/base-package"
     cmp -s "$work/base-package.list" "$work/branch-package.list" && ok "the package lists the base's files, in its order" \
         || { bad "the package's files differ from the base's:"; diff "$work/base-package.list" "$work/branch-package.list"; }
+    for db in uslims3_alpha uslims3_beta uslims3_gamma; do
+        cp "$work/$db.sql" "$work/base-package/export-testhost-$db-autoincrements.sql" || exit 1
+    done
     diff -r "$work/base-package" "$work/branch-package" > "$work/package.diff" \
-        && ok "every file in the package is the base's: dumps, record counts, repair lists and fingerprints, autoincrements, time zones" \
+        && ok "the exported counters match the source and all other files match the base" \
         || { bad "the package's files differ from the base's:"; short < "$work/package.diff"; }
     databases "$work/base-databases.sql"
+    # The access baseline already includes triggers. Only older baselines
+    # need the procedure-only marker upgraded before the exact dump comparison.
+    if [ -f /us3_sql/us3_row_version_triggers.sql ]; then
+        read -r old new < <(php -r '
+            require "/repo/utility.php";
+            $sql = sql_file_expanded("/us3_sql", "us3_procedures.sql");
+            $triggers = file_get_contents("/us3_sql/us3_row_version_triggers.sql");
+            if (!$sql || !$triggers) exit(1);
+            echo hash("sha256", $sql), " ", hash("sha256", $sql . $triggers), PHP_EOL;
+        ') || exit 1
+        if [ "$(grep -c "RETURN '$new:" "$work/base-databases.sql")" != 3 ]; then
+            [ "$(grep -c "RETURN '$old:" "$work/base-databases.sql")" = 3 ] || bad "expected three legacy procedure markers"
+            sed -i "s/RETURN '$old:/RETURN '$new:/" "$work/base-databases.sql"
+        fi
+    fi
     cmp -s "$work/base-databases.sql" "$work/branch-databases.sql" && ok "the imported databases are the base's, routines and triggers included" \
         || { bad "the imported databases differ from the base's:"; diff "$work/base-databases.sql" "$work/branch-databases.sql" | short; }
     mkdir -p "$work/base-counts" && cp "$A"/dbupgrade/import-testhost-*/import-testhost-*-record-counts.txt "$work/base-counts/"

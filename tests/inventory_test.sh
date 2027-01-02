@@ -112,6 +112,7 @@ PHP
 repo /home/us3/lims/bin us3lims_gridctl
 echo '<?php $class_dir = "/srv/www/htdocs/common/class/";' > /home/us3/lims/bin/listen-config.php
 repo /home/us3/lims/database/sql us3_sql
+source /repo/tests/upgrade_sql_fixture.sh
 repo /srv/www/htdocs/common us3lims_common
 mkdir -p /srv/www/htdocs/common/class
 cat > /srv/www/htdocs/common/global_config.php <<'PHP'
@@ -130,6 +131,15 @@ repo $WWW/uslims3_P us3lims_dbinst
 plain $WWW/uslims3_P uslims3_P 127.0.0.1
 repo $WWW/uslims3_O us3lims_dbinst
 shim $WWW/uslims3_O uslims3_O
+# The overlay tenant must support the six account settings checked before SQL.
+mkdir -p "$WWW/uslims3_O/lib"
+cat > "$WWW/uslims3_O/lib/dbinst_config_loader.php" <<'PHP'
+<?php
+function us3_dbinst_config_overlay_optional_types() {
+    return array_fill_keys( [ 'web_dbusername', 'web_dbpasswd', 'lims_token_issuer_user',
+        'lims_token_issuer_password', 'token_save_user', 'token_save_password' ], 'string' );
+}
+PHP
 mkdir -p /home/us3/lims/etc/config/instances
 cat > /home/us3/lims/etc/config/dbinst-base.v1.php <<'PHP'
 <?php
@@ -180,7 +190,7 @@ cd "$U"
 php uslims_upgrade.php --check --web-user us3 > /var/tmp/up.out 2>&1
 has /var/tmp/up.out "uslims3_P is 4.3.0 (" "uslims_upgrade.php --check reaches step 0 with the plain tenant"
 has /var/tmp/up.out "uslims3_O is 4.3.0 (" "... and the overlay tenant"
-has /var/tmp/up.out "gridctl is not the 4.3.0 contract" "... and stops at gridctl's contract, not at the inventory"
+has /var/tmp/up.out "$expected_error" "... and stops at the checkout check, not at the inventory"
 names_none /var/tmp/up.out "uslims_upgrade.php --check"
 php migrate_people_audit_utc.php > /var/tmp/mig.out 2>&1
 grep -q 'uslims3_P' /var/tmp/mig.out && grep -q 'uslims3_O' /var/tmp/mig.out && ok "migrate_people_audit_utc.php goes through both tenants" || { bad "migrate_people_audit_utc.php goes through both tenants"; sed 's/^/  | /' /var/tmp/mig.out; }
