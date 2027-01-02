@@ -1596,8 +1596,11 @@ function schema_query( $db_handle, $sql, $schema ) {
 function people_audit_utc_migration_done( $db_handle, $db ) {
     sql_identifier_or_die( $db );
 
-    $exists = mysqli_query( $db_handle, "SHOW TABLES IN $db LIKE 'people_audit'" ); // NOSONAR $db is validated above by sql_identifier_or_die(), not an untrusted value
-    if ( !$exists || mysqli_num_rows( $exists ) === 0 ) {
+    $exists = people_audit_table_exists( $db_handle, $db );
+    if ( $exists === null ) {
+        return false;
+    }
+    if ( !$exists ) {
         return true; # nothing to convert, ever, until the table exists
     }
 
@@ -1611,6 +1614,21 @@ function people_audit_utc_migration_done( $db_handle, $db ) {
                         . " WHERE created_at != '0000-00-00 00:00:00' AND created_at_utc = 0" );
     $row = $res ? mysqli_fetch_assoc( $res ) : null;
     return $row ? (int) $row[ 'n' ] === 0 : false;
+}
+
+## SHOW TABLES can hide tables the account cannot read. Only a missing
+## table (1146) is a safe skip. A failed probe must never mark a migration done.
+function people_audit_table_exists( $db_handle, $db ) {
+    sql_identifier_or_die( $db );
+    try {
+        if ( mysqli_query( $db_handle, "SELECT 1 FROM $db.people_audit LIMIT 0" ) ) { // NOSONAR validated identifier
+            return true;
+        }
+        $errno = mysqli_errno( $db_handle );
+    } catch ( mysqli_sql_exception $e ) {
+        $errno = $e->getCode();
+    }
+    return $errno === 1146 ? false : null;
 }
 
 ## Whether people_audit has its created_at_utc column; null when that can't be read.
@@ -1741,9 +1759,12 @@ function record_people_audit_utc_boundary( $db_handle, $db ) {
         return false;
     }
 
-    $exists = mysqli_query( $db_handle, "SHOW TABLES IN $db LIKE 'people_audit'" ); // NOSONAR $db is validated above by sql_identifier_or_die(), not an untrusted value
+    $exists = people_audit_table_exists( $db_handle, $db );
+    if ( $exists === null ) {
+        return false;
+    }
     $max_id = 0;
-    if ( $exists && mysqli_num_rows( $exists ) > 0 ) {
+    if ( $exists ) {
         $max_res = mysqli_query( $db_handle, "SELECT COALESCE( MAX( auditID ), 0 ) AS max_id FROM $db.people_audit" ); // NOSONAR $db is validated above by sql_identifier_or_die(), not an untrusted value
         $max_row = $max_res ? mysqli_fetch_assoc( $max_res ) : null;
         $max_id  = $max_row ? (int) $max_row[ 'max_id' ] : 0;
@@ -2025,8 +2046,12 @@ function preflight_instance_imports( $db_handle, $mysql, $limsdbpath, array $dum
 function migrate_people_audit_created_at_to_utc( $db_handle, $db, $writer_tz = null ) {
     sql_identifier_or_die( $db );
 
-    $exists = mysqli_query( $db_handle, "SHOW TABLES IN $db LIKE 'people_audit'" ); // NOSONAR $db is validated above by sql_identifier_or_die(), not an untrusted value
-    if ( !$exists || mysqli_num_rows( $exists ) === 0 ) {
+    $exists = people_audit_table_exists( $db_handle, $db );
+    if ( $exists === null ) {
+        echo "WARNING: cannot read $db.people_audit (errno " . mysqli_errno( $db_handle ) . "); check access before retrying.\n";
+        return false;
+    }
+    if ( !$exists ) {
         # Predates the audit feature entirely; nothing to migrate, but mark
         # it anyway -- if people_audit is added later, every row written
         # from then on is already UTC (4.3.0's write_audit_row()), so there

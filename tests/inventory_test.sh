@@ -189,6 +189,26 @@ php uslims_git_info.php > /var/tmp/git.out 2>&1
 grep -qE "^$WWW/uslims3_P +\|" /var/tmp/git.out && grep -qE "^$WWW/uslims3_O +\|" /var/tmp/git.out && grep -qE "^$WWW/uslims3_newlims +\|" /var/tmp/git.out \
     && ok "uslims_git_info.php lists both tenants' checkouts and newinst's" || { bad "uslims_git_info.php lists both tenants' checkouts and newinst's"; sed 's/^/  | /' /var/tmp/git.out; }
 names_none /var/tmp/git.out "uslims_git_info.php"
+# Stop before any real pull. The inventory includes both a plain and an overlay tenant.
+php uslims_git_info.php --update-pull lims > /var/tmp/audit-pull.out 2>&1
+if [ $? != 0 ] && grep -q 'people_audit.created_at_utc' /var/tmp/audit-pull.out && ! grep -q 'Updating: pull' /var/tmp/audit-pull.out; then
+    ok "missing audit column stops the update before the first checkout"
+else
+    bad "audit preflight missed an unprepared tenant"
+    tail -10 /var/tmp/audit-pull.out
+fi
+
+# Exercise the success path without contacting any git remote.
+sql "CREATE TABLE uslims3_P.people_audit (created_at_utc tinyint);
+     CREATE TABLE uslims3_O.people_audit (created_at_utc tinyint)" || exit 1
+sed '/^    foreach ( \$repos_to_update as \$k ) {/i\
+    echo "preflight complete\n"; exit(0);
+' uslims_git_info.php > preflight.php
+grep -q "preflight complete" preflight.php || exit 1
+php preflight.php --update-pull lims > /var/tmp/ready-pull.out 2>&1
+has /var/tmp/ready-pull.out "preflight complete" "prepared plain and overlay tenants pass the pull preflight"
+has /var/tmp/ready-pull.out "bf_window" "common update reminds the operator to check the scheduler"
+sql "DROP TABLE uslims3_P.people_audit; DROP TABLE uslims3_O.people_audit"
 # It asks before changing anything; every answer is no.
 yes n | timeout 120 php uslims_domain_info.php > /var/tmp/dom.out 2>&1
 has /var/tmp/dom.out "OK: All completed metadata dbs match existing mysql dbs" "uslims_domain_info.php gets past the instance check"

@@ -43,6 +43,8 @@ echo "MariaDB $($Q 'SELECT VERSION()'), PHP $(php -r 'echo PHP_VERSION;')"
 
 # 'limited' can do all the migration needs except ALTER
 $Q "CREATE USER 'lims'@'127.0.0.1' IDENTIFIED BY 'fixture'; GRANT ALL ON *.* TO 'lims'@'127.0.0.1';
+    CREATE USER 'blind'@'127.0.0.1' IDENTIFIED BY 'fixture';
+    GRANT INSERT ON uslims3_E.* TO 'blind'@'127.0.0.1';
     CREATE USER 'writer'@'127.0.0.1' IDENTIFIED BY 'fixture';
     GRANT SELECT, INSERT ON uslims3_E.* TO 'writer'@'127.0.0.1';
     CREATE USER 'limited'@'127.0.0.1' IDENTIFIED BY 'fixture';
@@ -92,6 +94,10 @@ echo "\n", $answer ? 'true' : 'false', "\n";
 PHP
 helper() { php -d include_path="$utils" "$work/helper.php" "$@" > "$work/helper.out" 2>&1; tail -1 "$work/helper.out"; }
 fixtures
+is "$(helper done blind uslims3_E)" false "unreadable audit data is not an absent table"
+is "$(helper migrate blind uslims3_E)" false "an unreadable table stops the migration"
+has "$work/helper.out" "cannot read uslims3_E.people_audit" "the warning names the instance"
+$Q "CREATE TABLE uslims3_A.peopleXaudit (id INT)" || exit 1
 before=$(writes)
 is "$(helper done lims uslims3_E)" false "the empty old table is not done"
 is "$(helper done lims uslims3_L)" false "the old table with a row is not done"
@@ -151,9 +157,17 @@ not_added "$work/sa-again.out" "a second --apply"
 is "$(writes)" "$before" "a second --apply writes nothing"
 
 echo "-- uslims_upgrade.php, step 9"
+# Step 9 also checks for the row-version SQL on releases that ship it.
+# Stub those inputs just like the other unrelated instance migrations.
+expected=3
+if grep -q "'instance_row_versions'" uslims_upgrade.php; then
+    touch "$SQL_DIR"/us3_row_version_tables.tsv "$SQL_DIR"/us3_row_versions.sql \
+          "$SQL_DIR"/us3_counter_reset.sql "$SQL_DIR"/us3_row_version_triggers.sql
+    expected=4
+fi
 awk '
     /^\$stack = upgrade_stack_checkouts\(/ { print "goto fixture_step_nine;" }
-    { sub( /\[ .(dispatch_instance_tables|instance_schema|instance_procedures). \]/, "[ \"fixture_none\" ]" ); print }
+    { sub( /\[ .(dispatch_instance_tables|instance_schema|instance_procedures|instance_row_versions). \]/, "[ \"fixture_none\" ]" ); print }
     /^\$dispatch_gfac_server = / {
         print "fixture_step_nine:"
         print "step( \"9. Per-instance catch-up (the test)\" );"
@@ -161,7 +175,7 @@ awk '
         print "$sql_dir = \"$us3_home/lims/database/sql\"; $dispatch_gfac_server = \"\";"
     }
 ' uslims_upgrade.php > upgrade_step9.php
-[ "$(grep -c fixture_step_nine upgrade_step9.php)" = 2 ] && [ "$(grep -c fixture_none upgrade_step9.php)" = 3 ] \
+[ "$(grep -c fixture_step_nine upgrade_step9.php)" = 2 ] && [ "$(grep -c fixture_none upgrade_step9.php)" = "$expected" ] \
     && ok "the copy of uslims_upgrade.php jumps to step 9" || { bad "the copy of uslims_upgrade.php: its anchors moved"; exit 1; }
 upgrade() { php upgrade_step9.php "$1" --web-user us3 > "$2" 2>&1; }
 todo="[todo ] uslims3_E (uslims3_E): migrate people_audit.created_at to UTC"
