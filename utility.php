@@ -1530,11 +1530,16 @@ function apply_web_account_statements( $root, $statements ) {
 ## Only record verified grants on the destination. Both loaders use the same checksum format.
 function record_account_grants( $conn, $db, $role, $checksum ) {
     sql_identifier_or_die( $db );
-    $table = $role === 'web' ? '_dbutils_web_account' : '_dbutils_token_accounts';
-    $name = "`$db`.`$table`";
-    if ( !mysqli_query( $conn, "CREATE TABLE IF NOT EXISTS $name ( checksum CHAR(64) NOT NULL )" )
-         || !mysqli_query( $conn, "DELETE FROM $name" ) ) {
+    $tables = [ 'web' => '_dbutils_web_account', 'token' => '_dbutils_token_accounts' ];
+    if ( !isset( $tables[$role] ) ) {
         return false;
+    }
+    $name = "`$db`.`{$tables[$role]}`";
+    foreach ( [ "CREATE TABLE IF NOT EXISTS $name ( checksum CHAR(64) NOT NULL )", "DELETE FROM $name" ] as $sql ) {
+        $stmt = mysqli_prepare( $conn, $sql );
+        if ( !$stmt || !mysqli_stmt_execute( $stmt ) ) {
+            return false;
+        }
     }
     $stmt = mysqli_prepare( $conn, "INSERT INTO $name (checksum) VALUES (?)" );
     return $stmt && mysqli_stmt_bind_param( $stmt, 's', $checksum ) && mysqli_stmt_execute( $stmt );

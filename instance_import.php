@@ -26,7 +26,9 @@ function row_version_import_finish( $conn, $db, $sql_dir ) {
         return [ false, mysqli_error( $conn ) ];
     }
     ## An older export may contain the source host's completed steps.
-    if ( !mysqli_query( $conn, "DELETE FROM `$db`._dbutils_row_versions" ) ) {
+    sql_identifier_or_die( $db );
+    $clear = mysqli_prepare( $conn, "DELETE FROM `$db`._dbutils_row_versions" );
+    if ( !$clear || !mysqli_stmt_execute( $clear ) ) {
         return [ false, mysqli_error( $conn ) ];
     }
     foreach ( array_merge( [ 'link-keys', 'solution-guid' ], row_version_data_steps() ) as $step ) {
@@ -121,9 +123,10 @@ function finish_instance_data_load( $db, $sql_dir, $mysql, $dbhost, $dbuser, $db
 ## Stage2 replaces live data. Rehearse each trusted stage1 dump in its own temporary
 ## schema before grants or drops. At most one extra instance occupies disk at a time.
 function rehearse_instance_data( $conn, $mysql, $sql_dir, $file, $record ) {
-    $scratch = '_dbutils_rehearsal_' . bin2hex( random_bytes( 8 ) );
-    if ( !mysqli_query( $conn, "CREATE DATABASE `$scratch` CHARACTER SET utf8mb4 COLLATE " . charset_target_collation() ) ) {
-        return [ 'cannot create the rehearsal database' ];
+    ## Exclusive creation refuses concurrent rehearsals and leaves any prior schema intact.
+    $scratch = '_dbutils_rehearsal';
+    if ( !mysqli_query( $conn, 'CREATE DATABASE _dbutils_rehearsal CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci' ) ) {
+        return [ 'cannot create _dbutils_rehearsal. Check for another run or a previous interruption' ];
     }
     try {
         list( , , $rc ) = capture( 'cd ' . escapeshellarg( $sql_dir ) . " && $mysql $scratch < us3.sql" );
@@ -146,7 +149,7 @@ function rehearse_instance_data( $conn, $mysql, $sql_dir, $file, $record ) {
         $errors = charset_import_finish( $conn, $scratch, $record );
         return array_merge( $errors, rv_data_problems( $conn, $scratch ) );
     } finally {
-        if ( !mysqli_query( $conn, "DROP DATABASE `$scratch`" ) ) {
+        if ( !mysqli_query( $conn, 'DROP DATABASE _dbutils_rehearsal' ) ) {
             error_exit( "Cannot remove $scratch. Stop and clean up the rehearsal database." );
         }
     }

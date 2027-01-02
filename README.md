@@ -114,7 +114,9 @@ the tools ask (the backup tool and stage2 ask y/n). The blocks call `command cp`
    For a rebuild, allow temporary space for one extra copy of the largest
    instance plus its indexes. Stage2 loads each stage1 dump into a temporary
    database, checks its content and references, then removes the temporary copy.
-   Resolve any errors and repeat the export before replacing the live instances.
+   If `_dbutils_rehearsal` already exists, stage2 stops. Check for a running
+   upgrade and confirm who owns that database before clearing an interrupted
+   rehearsal. Resolve any data errors and repeat the export before replacement.
    Stage1 and dbmigrate omit the source host's account and migration completion
    records. The destination records successful steps and verified grants itself.
 

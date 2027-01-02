@@ -418,12 +418,13 @@ foreach ( [ '_dbutils_web_account', '_dbutils_token_accounts' ] as $table ) {
 }
 check( access_checkout_problems( $sql_dir ) === [], 'complete access checkout' );
 check( in_array( 'us3.sql lacks access_entitlement', access_checkout_problems( $partial_dir ), true ), 'fail before loading an incomplete access checkout' );
-$dump_cmd = dbmigrate_export_command( 'rv_up', '/var/tmp/rv_up.sql' );
+$export_path = '/var/tmp/rv_up.sql';
+$dump_cmd = dbmigrate_export_command( 'rv_up', $export_path );
 sh( str_replace( '--defaults-file=my.cnf', "--no-defaults -S $sock", $dump_cmd ) );
 foreach ( instance_local_markers() as $table ) {
-    check( strpos( file_get_contents( '/var/tmp/rv_up.sql' ), $table ) === false, "export excludes $table" );
+    check( strpos( file_get_contents( $export_path ), $table ) === false, "export excludes $table" );
 }
-check( strpos( file_get_contents( '/var/tmp/rv_up.sql' ), 'CREATE TRIGGER' ) === false, "the export carries no triggers" );
+check( strpos( file_get_contents( $export_path ), 'CREATE TRIGGER' ) === false, "the export carries no triggers" );
 load( $sql_dir, 'rv_import', 'us3.sql' );
 load( $sql_dir, 'rv_import', 'us3_procedures.sql' );
 check( prepare_imported_instance_schema( $root, 'rv_import' ), "prepare_imported_instance_schema" );
@@ -458,8 +459,13 @@ foreach ( [ 'rv_up', 'rv_pre' ] as $source ) {
     check( $source === 'rv_up' ? !$issues : (bool) preg_grep( '/share GUID/', $issues ),
            "stage2 rehearses $source before replacement", implode( "\n", $issues ) );
 }
-check( value( $root, "SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME LIKE '_dbutils_rehearsal_%'" ) == 0,
+check( value( $root, "SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = '_dbutils_rehearsal'" ) == 0,
        'rehearsal removes its scratch database after success and refusal' );
+
+must( $root, 'CREATE DATABASE _dbutils_rehearsal' );
+check( (bool) rehearse_instance_data( $root, $client, $sql_dir, $trial, $trial_record ),
+       'refuse a concurrent rehearsal' );
+must( $root, 'DROP DATABASE _dbutils_rehearsal' );
 
 ## An import whose counter reset fails leaves that step for uslims_upgrade.php
 must( $root, "DROP DATABASE IF EXISTS rv_import_fail" );
