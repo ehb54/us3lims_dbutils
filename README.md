@@ -1,5 +1,30 @@
 # us3lims_dbutils
 
+## In-place run reservation upgrade (#1567)
+
+For an existing instance already on the pre-row-version schema (including the
+co-sedimenting buffer changes) with the required character set, use the matching
+us3_sql checkout containing #49 and #55. This path skips the stage1/stage2 rebuild
+in step 7 below. Keep the host idle throughout the upgrade and follow the other
+host prerequisites below. Keep the full rollback backup from step 5.
+
+Before step 9, stop all writers and verify a recent backup. For a logical backup,
+use the updated `uslims_daily_backup.php` after the last write. Preserve any earlier
+backup with the same filename first. The upgrade checks the dump start marker,
+since a dump can finish after a change it missed. A verified backup from
+`uslims_db_binary_backup.php` also qualifies.
+
+Run `php uslims_upgrade.php --check` as root. Resolve any reported problems before
+running `php uslims_upgrade.php --apply`. Step 9 upgrades the schema and counters,
+then loads routines and triggers. Let it perform that loading in order. It preserves
+experiment 1 and existing investigator links. Multiple experiments with the same
+investigator and run ID share one reservation and are reported for review.
+
+After an interruption, keep writers stopped, correct the reported problem and
+rerun the check and apply commands. Completed steps are recorded per instance.
+To roll back, restore the full pre-upgrade backup and matching code together.
+Cross-host moves and rebuilds are separate from this in-place procedure.
+
 ## Upgrading a host
 
 `uslims_upgrade.php` runs inside the usual upgrade sequence: check each checkout for local
