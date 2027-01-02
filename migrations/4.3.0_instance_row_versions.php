@@ -33,41 +33,64 @@ return [
         }
         sql_identifier_or_die( $db );
 
+        $blockers = rv_deployment_problems( $conn, $db );
+        if ( $blockers ) {
+            foreach ( $blockers as $problem ) {
+                report( 'FAIL', "$label ($db): $problem" );
+            }
+            return;
+        }
+        $run_file = function ( $file ) use ( $context, $sql_dir ) {
+            return load_instance_sql_file( $context[ 'cfg' ], $sql_dir, $file, $context[ 'mysql_options' ] ?? '' );
+        };
         $done    = row_version_steps_done( $conn, $db );
         $pending = array_diff_key( row_version_steps(), $done );
-        ## A completed installation predating the new keys needs a fresh backup.
-        ## A missing key on an otherwise current installation also needs repair.
-        if ( isset( $done[ 'counters' ] ) && rv_missing_foreign_keys( $conn, $db, $sql_dir ) ) {
-            $pending[ 'foreign-keys' ] = row_version_steps()[ 'foreign-keys' ];
-            $later_tables = true;
-        }
         ## An instance built from this release's us3.sql (newinst, dbupgrade, dbmigrate) needs none of the steps
         if ( !$done && row_version_schema_complete( $conn, $db, $manifest, $sql_dir ) ) {
-            if ( $apply ) {
-                ## Its rows may still need the backfills, which only add links and rows
-                foreach ( row_version_data_steps() as $step ) {
-                    list( $ok, $message ) = row_version_run_step( $conn, $db, $step, $manifest, $sql_dir, function () { return [ true, '' ]; } );
-                    if ( !$ok ) {
-                        report( 'FAIL', "$label ($db): row versions, step $step: " . reason( $message ) );
-                        return;
-                    }
-                }
-                foreach ( array_keys( row_version_steps() ) as $step ) {
-                    row_version_mark_done( $conn, $db, $step );
+            $orphans = rv_orphan_problems( $conn, $db, true );
+            if ( $orphans ) {
+                report( 'FAIL', implode( '; ', $orphans ) );
+                return;
+            }
+            if ( !$apply ) {
+                report( 'todo', "$label ($db): reset counters before recording the existing schema" );
+                return;
+            }
+            ## Its rows may still need the backfills, which only add links and rows
+            foreach ( array_merge( [ 'counters' ], row_version_data_steps() ) as $step ) {
+                list( $ok, $message ) = row_version_run_step( $conn, $db, $step, $manifest, $sql_dir, $run_file );
+                if ( !$ok ) {
+                    report( 'FAIL', "$label ($db): row versions, step $step: " . reason( $message ) );
+                    return;
                 }
             }
+            $issues = rv_counter_problems( $conn, $db, $manifest );
+            if ( $issues ) {
+                report( 'FAIL', implode( '; ', $issues ) );
+                return;
+            }
+            foreach ( array_keys( row_version_steps() ) as $step ) {
+                if ( !row_version_mark_done( $conn, $db, $step ) ) {
+                    report( 'FAIL', "$label ($db): cannot record $step" );
+                    return;
+                }
+            }
+            $changes++;
             report( 'ok', "$label ($db): has the row-version schema" );
             return;
         }
         if ( !$pending ) {
-            if ( !row_version_problems( $conn, $db, $manifest, false, $sql_dir ) ) {
+            $issues = row_version_problems( $conn, $db, $manifest, false, $sql_dir, true, $repair );
+            if ( !$issues ) {
                 report( 'ok', "$label ($db): has the row-version schema" );
                 return;
             }
-            ## A later release's manifest names tables this one did not: they get their columns,
-            ## and the counters are raised again, after the whole preflight, backup included.
-            ## Anything else still missing is reported below.
-            $pending = array_intersect_key( row_version_steps(), [ 'enum-defaults' => true, 'columns' => true, 'counters' => true ] );
+            report( 'note', implode( '; ', $issues ) );
+            if ( !$repair || isset( $repair['manual'] ) ) {
+                report( 'FAIL', "$label ($db): restore the matching schema before retrying: " . implode( '; ', $issues ) );
+                return;
+            }
+            $pending = array_intersect_key( row_version_steps(), $repair );
             $later_tables = true;
         }
 
@@ -92,9 +115,6 @@ return [
             return;
         }
 
-        $run_file = function ( $file ) use ( $context, $sql_dir ) {
-            return load_instance_sql_file( $context[ 'cfg' ], $sql_dir, $file, $context[ 'mysql_options' ] ?? '' );
-        };
         foreach ( array_keys( $pending ) as $step ) {
             list( $ok, $message ) = row_version_run_step( $conn, $db, $step, $manifest, $sql_dir, $run_file );
             if ( !$ok || !row_version_mark_done( $conn, $db, $step ) ) {

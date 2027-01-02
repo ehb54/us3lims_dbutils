@@ -2,6 +2,12 @@
 
 ## In-place run reservation upgrade (#1567)
 
+**Prerequisites.** Even `--check` stops at step 0 with SQL main until it contains
+both us3_sql #49 and #55. When binary logging is enabled require
+`binlog_format=ROW` globally and for writing sessions. Use this release’s stage1/stage2
+or dbmigrate for rebuilds. Older loaders lack the import preflight. Incompatible data
+can fail to load after the instance has already been dropped.
+
 For an existing instance already on the pre-row-version schema (including the
 co-sedimenting buffer changes) with the required character set, use the matching
 us3_sql checkout containing #49 and #55. For this access release, also include the
@@ -19,18 +25,29 @@ since a dump can finish after a change it missed. A verified backup from
 Run `php uslims_upgrade.php --check` as root. Resolve any reported problems before
 running `php uslims_upgrade.php --apply`. Step 9 upgrades the schema and counters,
 then loads routines and triggers. Let it perform that loading in order. It preserves
-experiment 1 and existing investigator links. Multiple experiments with the same
-investigator and run ID share one reservation and are reported for review.
+experiment 1 and existing investigator links. Both check and apply list shared run names by investigator and experiment
+IDs. Resolve them before procedure loading. Older clients can silently use
+velocity and hardware defaults for an ambiguous lookup. On rebuilt instances
+the counter reset precedes completion markers. Keep writers stopped until
+the first post-restore version is known to exceed the restored values.
 
 After an interruption, keep writers stopped, correct the reported problem and
 rerun the check and apply commands. Completed steps are recorded per instance.
 To roll back, restore the full pre-upgrade backup and matching code together.
 Cross-host moves and rebuilds are separate from this in-place procedure.
 
+### Buffer link recovery
+
+Use `uslims_bufferlink_recover.php` with the matching bufferLink.frm and
+bufferLink.ibd from each backup. The bundled c_parser reads the clustered
+index of 16 KiB file-per-table backups. Check the recovery preview before
+using `--update`. Restore only the business columns, letting the destination
+triggers assign versions.
+
 ## Upgrading a host
 
 `uslims_upgrade.php` runs inside the usual upgrade sequence: check each checkout for local
-changes with `uslims_git_info.php`, pull, build, run dbupgrade's stage1 and stage2, then
+changes with `uslims_git_info.php`, pull, build, follow the applicable in-place or rebuild path in step 7, then
 validate. That sequence starts from an idle host with gfac.analysis empty. Steps 1 to 5 below
 get the host there for this release, since its jobs have to finish under the code that
 started them. What `uslims_upgrade.php` itself checks and fixes is under its own entry below.
@@ -120,7 +137,7 @@ the tools ask (the backup tool and stage2 ask y/n). The blocks call `command cp`
    Stage1 and dbmigrate omit the source host's account and migration completion
    records. The destination records successful steps and verified grants itself.
 
-7. Run dbupgrade's stage1 and stage2 (see dbupgrade below), from `dbupgrade/` as root with its
+7. **Skip this step for in-place row-version upgrades.** For rebuilds run dbupgrade's stage1 and stage2 (see dbupgrade below), from `dbupgrade/` as root with its
    `my.cnf`. Stage1 reads its `[mysqldump]` section and stage2 its `[client]` section; if
    `dbupgrade/my.cnf` doesn't exist yet, this creates it, mode 600, asking for MariaDB root's
    password:
