@@ -148,7 +148,8 @@ Steps
     sizing gate rather than refusing every job
 9 : creates the gfac dispatch tables (us3_sql's gfac/gfac_dispatch.sql) and adds
     gfac.analysis.HPCAnalysisRequestID, listing any row from before it; then, in each dbinstance, using the running
-    config.php (or overlay) it already connects with: migrates people_audit.created_at to
+    config.php (or overlay) it already connects with: adds people_audit's created_at_utc
+    column if it is missing (to an empty table too) and migrates people_audit.created_at to
     UTC if not already done (idempotent, so a host dbupgrade/stage1+stage2 already migrated
     is reported 'ok' here), creates the dispatch tables (us3_dispatch.sql), checks that it has
     every table, column and enum value us3.sql defines (FAIL otherwise: an in-place upgrade

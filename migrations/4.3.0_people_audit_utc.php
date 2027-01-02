@@ -1,7 +1,7 @@
 <?php
 ## Converts an instance's people_audit.created_at from local time to UTC.
-## Done when no dated row lacks its created_at_utc flag (people_audit_utc_migration_done(),
-## utility.php), so a host dbupgrade/stage1+stage2 already migrated reports 'ok' here. The
+## Done when the created_at_utc column exists and no dated row lacks its flag, or there is no
+## people_audit table (people_audit_utc_migration_done(), utility.php), so a host dbupgrade/stage1+stage2 already migrated reports 'ok' here. The
 ## conversion itself is migrate_people_audit_created_at_to_utc(), shared with
 ## migrate_people_audit_utc.php and dbupgrade/stage2_import_dbinsts.php.
 return [

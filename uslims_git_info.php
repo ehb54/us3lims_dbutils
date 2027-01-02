@@ -137,6 +137,8 @@ Options
 --skip-unknown        : suppress reporting of discovered Use:unknown repos
 --update-branch       : update branch to default branch (when changing to a new branch might require --update-pull first)
 --update-pull use     : update repos by use, currently $known_use_list or all
+                        Before a tenant pull, verify people_audit.created_at_utc with the instance account.
+                        For older installations run php migrate_people_audit_utc.php --apply first.
 --update-pull-build   : recompile buildible repos. requires --update-pull also be specified
 --cores #             : use core count instead of discoverd count for --update-pull-build if supported
 
@@ -982,6 +984,30 @@ if ( $update_pull ) {
     }
     if ( $inventory_skipped ) {
         $notes .= "NOTICE: not updated because of the instance inventory problems above: " . implode( ' ', $inventory_skipped ) . "\n";
+    }
+
+    ## Preflight every selected tenant before changing even the first checkout.
+    ## Pulling pages does not run migrations. The web account cannot perform DDL.
+    foreach ( $inventory['dirs'] ?? [] as $db => $dir ) {
+        if ( !in_array( $dir, $repos_to_update, true ) ) {
+            continue;
+        }
+        $cfg = $inventory['configs'][$db];
+        $conn = @mysqli_connect( $cfg['dbhost'], $cfg['dbusername'], $cfg['dbpasswd'], $db );
+        if ( !$conn ) {
+            error_exit( "Cannot check the audit schema on $db. Check the instance connection before pulling." );
+        }
+        $ready = people_audit_has_utc_flag_column( $conn, $db );
+        mysqli_close( $conn );
+        if ( !$ready ) {
+            error_exit( "Cannot verify $db.people_audit.created_at_utc. No checkout updated. Restore a missing table from the release schema and check access,"
+                      . " run php migrate_people_audit_utc.php --apply with the upgrade account and verify --check before pulling." );
+        }
+    }
+    if ( in_array( "$wwwpath/common", $repos_to_update, true ) ) {
+        echo "NOTICE: Before deploying local Slurm submissions, verify sched/backfill and bf_window in scontrol show config."
+           . " Allow at least 2880 minutes and cover the longest request. Review legacy maxtime=60000;"
+           . " it exceeds Slurm's maximum window. Run upgrade-slurm-playbook.yml on the idle cluster first.\n";
     }
 
     foreach ( $repos_to_update as $k ) {
