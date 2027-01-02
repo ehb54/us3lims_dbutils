@@ -3,12 +3,12 @@
 # user defines
 
 $undrop_code_dir    = "undrop-for-innodb";
-$stream_parser      = "$undrop_code_dir/stream_parser";
 $c_parser           = "$undrop_code_dir/c_parser";
 
 # end user defines
 
 require_once "utility.php";
+require_once __DIR__ . "/row_versions.php";
 
 $self = __FILE__;
 $cwd  = getcwd();
@@ -97,7 +97,7 @@ $use_config_file does not exist
 
 to fix:
 
-cp ${config_file}.template $use_config_file
+cp {$config_file}.template $use_config_file
 and edit with appropriate values
 ")
         ;
@@ -124,9 +124,8 @@ if ( !is_dir( $undrop_code_dir ) ) {
     error_exit( "Directory $undrop_code_dir is missing, this is required" );
 }
 
-if ( !file_exists( $stream_parser )
-     || !file_exists( $c_parser ) ) {
-    error_exit( "$stream_parser & $c_parser do not exist, please run 'git submodule update --init' and then 'make' in $undrop_code_dir and try again" );
+if ( !is_executable( $c_parser ) ) {
+    error_exit( "$c_parser is required. Run 'git submodule update --init' and 'make c_parser' in $undrop_code_dir" );
 }
 
 open_db();
@@ -153,7 +152,7 @@ if ( $dbres ) {
 
         $bufferID          = intval  ( $orow->bufferID );
         $bufferComponentID = intval  ( $orow->bufferComponentID );
-        $concentration     = round( floatval( $orow->concentration ), 4 );
+        $concentration     = $orow->concentration === null ? null : round( (float) $orow->concentration, 4 );
 
         if ( isset( $currentrecs[ $bufferID ] ) ) {
             if ( isset( $currentrecs[ $bufferID ][ $bufferComponentID ] ) ) {
@@ -193,7 +192,7 @@ CREATE TABLE bufferLink (
   bufferID int(11) NOT NULL ,
   bufferComponentID int(11) NOT NULL ,
   concentration FLOAT NULL ,
-  INDEX ndx_bufferLink_bufferID (bufferID ASC) ,
+__ROW_VERSION_COLUMNS__  INDEX ndx_bufferLink_bufferID (bufferID ASC) ,
   INDEX ndx_bufferLink_bufferComponentID (bufferComponentID ASC) ,
   CONSTRAINT fk_bufferLink_bufferID
     FOREIGN KEY (bufferID )
@@ -224,7 +223,6 @@ function count_entries( $recs ) {
 
 ## extract each ibd found and accumulate into $addrecs
 
-$warnings = [];
 
 foreach ( $bl_ibds as $v ) {
     if ( !$quiet ) {
@@ -246,88 +244,79 @@ foreach ( $bl_ibds as $v ) {
     ## the bufferLink-create.sql is needed by the undrop code to extract data from the ibd
     
     $bufferLink_create_file = "bufferLink-create.sql";
-    if ( !file_put_contents( "$newfile_dir/$bufferLink_create_file", $bufferLink_create_contents ) ) {
+    ## A backup from after row versions has their four columns; its .frm next to the .ibd names them
+    $frm = preg_replace( '/\.ibd$/', '.frm', $v );
+    $definition = @file_get_contents( $frm );
+    if ( !$definition || strpos( $definition, 'concentration' ) === false ) {
+        error_exit( "Cannot determine bufferLink layout from $frm" );
+    }
+    $row_version_columns = '';
+    if ( strpos( $definition, 'rowVersion' ) !== false ) {
+        foreach ( row_version_columns() as $column => $type ) {
+            if ( strpos( $definition, $column ) === false ) {
+                error_exit( "Incomplete row-version layout in $frm" );
+            }
+            $row_version_columns .= "  $column $type ,\n";
+        }
+    }
+    $create = str_replace( "__ROW_VERSION_COLUMNS__", $row_version_columns, $bufferLink_create_contents );
+    if ( !file_put_contents( "$newfile_dir/$bufferLink_create_file", $create ) ) {
         error_exit( "error creating $newfile_dir/$bufferLink_create_file" );
     }
 
-    ## run the undrop parser
-    
-    $cmd = "cd $newfile_dir && ../$stream_parser -f ../$v";
+    ## The stream scanner skips full_crc32 pages. Read the clustered index
+    ## directly from a 16 KiB file-per-table backup, excluding secondary indexes.
+    $root = file_get_contents( $v, false, null, 3 * 16384, 74 );
+    if ( strlen( $root ) !== 74 || substr( $root, 4, 4 ) !== pack( 'N', 3 )
+         || substr( $root, 24, 2 ) !== pack( 'n', 17855 ) ) {
+        error_exit( "Cannot identify the bufferLink clustered index in $v" );
+    }
+    $index = implode( ':', unpack( 'N2', substr( $root, 66, 8 ) ) );
+    $cmd = "cd $newfile_dir && ../$c_parser -6 -T $index -f " . escapeshellarg( "../$v" )
+         . " -t $bufferLink_create_file -o stdout -l stderr";
     run_cmd( $cmd );
+    $pagecontent = file( "$newfile_dir/stdout", FILE_IGNORE_NEW_LINES );
+    $recs = preg_grep( '/\tbufferLink\t/', $pagecontent );
+    $stats = file_get_contents( "$newfile_dir/stderr" );
+    if ( !preg_match( '/-- STATUS (.+) STATUS END/', $stats, $match )
+         || !( $summary = json_decode( $match[1], true ) ) || $summary['records_lost']
+         || $summary['records_expected'] !== count( $recs ) ) {
+        error_exit( "Incomplete recovery from $v. Check $newfile_dir/stderr" );
+    }
+    foreach ( $recs as $rec ) {
 
-    ## find all the .page files the undrop parser produced
-    
-    $cmd = "cd $newfile_dir && find pages-bufferLink.ibd/FIL_PAGE_INDEX -name '*.page'";
-    $res = run_cmd( $cmd, true, true );
-    debug_json( "res", $res, 1 );
+        $fields = explode( "\t", explode( "\tbufferLink\t", $rec, 2 )[1] );
+        if ( count( $fields ) < 3 || !ctype_digit( $fields[0] ) || !ctype_digit( $fields[1] )
+             || ( $fields[2] !== 'NULL' && !is_numeric( $fields[2] ) ) ) {
+            error_exit( "Invalid bufferLink record in $v" );
+        }
+        $bufferID = (int) $fields[0];
+        $bufferComponentID = (int) $fields[1];
+        $concentration = $fields[2] === 'NULL' ? null : round( (float) $fields[2], 4 );
 
-    ## extract data from each .page file produced by the undrop parser
-    
-    foreach ( $res as $page ) {
-        $cmd = "cd $newfile_dir && ( ../$c_parser -6f $page -t $bufferLink_create_file | grep -v '2147483647' ) > stdout 2> stderr ";
-        run_cmd( $cmd );
-        $pagecontent = run_cmd( "cat $newfile_dir/stdout", true, true );
-        debug_json( "page $page:",  $pagecontent, 1 );
-        $recs = preg_grep( '/Link\t\d+/', $pagecontent );
-        debug_json( "recs:",  $recs, 1 );
-        foreach ( $recs as $rec ) {
-            
-            ## if you examine the actual output, some lines can be trucated, so I searched for a good matching character string
+        # create the $addrecs data
 
-            $userec = preg_replace( '/^.*Link/', 'bufferLink', $rec );
-
-            $recarray = preg_split( '/\s+/', $userec );
-
-            # record validation checks
-
-            if ( count( $recarray ) < 4 ) {
-                $warnings[ "WARNING: skipped : possible mangeled record '$rec'" ] = true;
-                continue;
-            }
-            if ( !preg_match( '/\d$/', $userec ) ) {
-                $warnings[ "WARNING: included : possible mangeled record '$rec'" ] = true;
-            }
-
-            $bufferID          = intval  ( $recarray[ 1 ] );
-            $bufferComponentID = intval  ( $recarray[ 2 ] );
-            $concentration     = round( floatval( $recarray[ 3 ] ), 4 );
-
-            if ( $bufferID == 0 ) {
-                $warnings[ "WARNING: skipped : record with bufferID of zero '$userec'" ] = true;
-                continue;
-            }
-
-            # create the $addrecs data
-
-            if ( isset( $addrecs[ $bufferID ] ) ) {
-                if ( isset( $addrecs[ $bufferID ][ $bufferComponentID ] ) ) {
-                    ## check to see if we already had this entry with a different concentration
-                    if ( $addrecs[ $bufferID ][ $bufferComponentID ] != $concentration ) {
-                        error_exit( "bufferID $bufferID bufferComponentID $bufferComponentID concentration mismatch $addrecs[$bufferID][$bufferComponentID] != $concentration" );
-                    } else {
-                        ## ok, duplicate
-                    }
+        if ( isset( $addrecs[ $bufferID ] ) ) {
+            if ( isset( $addrecs[ $bufferID ][ $bufferComponentID ] ) ) {
+                ## check to see if we already had this entry with a different concentration
+                if ( $addrecs[ $bufferID ][ $bufferComponentID ] != $concentration ) {
+                    error_exit( "bufferID $bufferID bufferComponentID $bufferComponentID concentration mismatch $addrecs[$bufferID][$bufferComponentID] != $concentration" );
                 } else {
-                    ## found new bufferID bufferComponentID pair
-                    $addrecs[ $bufferID ][ $bufferComponentID ] = $concentration;
+                    ## ok, duplicate
                 }
             } else {
-                ## found new bufferID
-                $addrecs[ $bufferID ] = [];
+                ## found new bufferID bufferComponentID pair
                 $addrecs[ $bufferID ][ $bufferComponentID ] = $concentration;
             }
+        } else {
+            ## found new bufferID
+            $addrecs[ $bufferID ] = [];
+            $addrecs[ $bufferID ][ $bufferComponentID ] = $concentration;
         }
     }
 }
 
 debug_json( "addrecs count_entries() = " . count_entries( $addrecs ), $addrecs, 1 );
-
-if ( count( $warnings ) ) {
-    echoline();
-    echo "WARNINGS EXIST\n";
-    echo implode( "\n", array_keys( $warnings ) ) . "\n";
-    echoline();
-}
 
 ## prune addrecs (newly found from ibd) if already in currentrecs (those in the active database) and equal, die if differ
 
@@ -382,7 +371,8 @@ if ( $update ) {
     echo "Updating database $db\n";
     foreach ( $addrecs as $bufferID => $v ) {
         foreach ( $v as $bufferComponentID => $concentration ) {
-            $query = "insert into $db.bufferLink values ($bufferID,$bufferComponentID,$concentration);";
+            $concentration = $concentration ?? 'NULL';
+            $query = "insert into $db.bufferLink ( bufferID, bufferComponentID, concentration ) values ($bufferID,$bufferComponentID,$concentration);";
             $res = mysqli_query( $db_handle, $query );
             if ( !$res ) {
                 error_exit( "db query failed : $query\ndb query error: " . mysqli_error($db_handle) );

@@ -27,8 +27,15 @@ function rv_checkout_problems( $dir ) {
         if ( $file === 'us3_claim_procs.sql' && !preg_match( '/^\s*CREATE\s+FUNCTION\s+`?claim_clock_utc`?\s*\(/mi', $text ) ) {
             $errors[] = "$file lacks the server clock function claim_clock_utc";
         }
-        preg_match_all( '/^\s*SOURCE\s+([^;\s]+)\s*;?\s*$/mi', $text, $matches );
-        $pending = array_merge( $pending, $matches[1] );
+        foreach ( preg_split( '/\R/', $text ) as $line ) {
+            if ( preg_match( '/^\s*(?:SOURCE\b|\\\\\.)/i', $line ) ) {
+                if ( preg_match( '/^\s*(?:SOURCE|\\\\\.)\s+([a-z0-9_.-]+\.sql)\s*;?\s*(?:(?:--\s|#).*)?$/i', $line, $match ) ) {
+                    $pending[] = $match[1];
+                } else {
+                    $errors[] = "$file has an unsupported SOURCE directive: " . trim( $line );
+                }
+            }
+        }
     }
     if ( !$errors && !row_version_manifest( $dir ) ) {
         $errors[] = "check us3_row_version_tables.tsv and the experimentRunReservation definition in us3.sql";
@@ -514,7 +521,7 @@ function rv_binary_databases( $dir ) {
 ## $backup_dir, or a uslims_db_binary_backup.php directory (mariadb-binary-backup-<time>, in
 ## $backup_dir or the dbutils directory). The last write is the latest table change the server
 ## recorded. When it recorded none since it started, a dump from after the start counts, and so does
-## a binary backup from the day before it, since that backup stopped and restarted the server.
+## a recent binary backup only if the local data files confirm no later changes.
 function row_version_backup_problems( $conn, $db, $backup_dir ) {
     $remedy = "take one with uslims_daily_backup.php or uslims_db_binary_backup.php after stopping the writers, then rerun";
     $dumps = $binary = 0;
@@ -570,22 +577,55 @@ function row_version_backup_problems( $conn, $db, $backup_dir ) {
         return [ "the newest backup of $db (" . date( 'Y-m-d H:i:s', max( $dumps, $binary ) ) . ") is not later than its last"
                . " change (" . date( 'Y-m-d H:i:s', $last_write ) . "); $remedy" ];
     }
-    if ( $dumps > $started || ( $binary && $binary <= $started && $binary > $started - 86400 ) ) {
+    if ( $dumps > $started ) {
+        return [];
+    }
+    if ( $binary && $binary <= $started && $binary > $started - 86400 ) {
+        ## A restart clears InnoDB UPDATE_TIME. Never infer freshness from age alone.
+        $datadir = rv_value( $conn, 'SELECT @@datadir' );
+        $files = $datadir ? glob( rtrim( $datadir, '/' ) . "/$db/*.ibd" ) : [];
+        if ( !$files ) {
+            return [ "cannot verify $db data file times after restart; take a fresh logical backup" ];
+        }
+        foreach ( $files as $file ) {
+            if ( preg_match( '/^(_dbutils_|people_audit\.|dispatch_(request|attempt|event)\.)/', basename( $file ) ) ) {
+                continue;
+            }
+            $mtime = @filemtime( $file );
+            if ( !$mtime || $mtime > $binary ) {
+                return [ "binary backup freshness uncertain for " . basename( $file ) . "; take a fresh logical backup" ];
+            }
+        }
         return [];
     }
     return [ "no backup of $db from after its last change: the server has recorded no change since it started at "
-           . date( 'Y-m-d H:i:s', $started ) . ", and there is no dump since then or binary backup from the day before; $remedy" ];
+           . date( 'Y-m-d H:i:s', $started ) . ", and there is no verified backup since the last write; $remedy" ];
 }
 
-## Notes about data the migration keeps as it is: reports with no single profile, existing duplicate run IDs.
+## Check every instance, including rebuilt schemas and completed migrations.
+function rv_deployment_problems( $conn, $db ) {
+    $problems = [];
+    $vars = rv_rows( $conn, 'SELECT @@log_bin, @@binlog_format, @@global.binlog_format' );
+    if ( !$vars ) {
+        $problems[] = 'cannot verify binary logging settings';
+    } elseif ( $vars[0][0] && ( $vars[0][1] !== 'ROW' || $vars[0][2] !== 'ROW' ) ) {
+        $problems[] = 'binary logging requires binlog_format=ROW on the server and in writing sessions';
+    }
+    ## An identical duplicate link is not a second experiment.
+    $shared = rv_rows( $conn, "SELECT ep.personID, e.runID, GROUP_CONCAT(DISTINCT e.experimentID ORDER BY e.experimentID)"
+                            . " FROM `$db`.experiment e JOIN `$db`.experimentPerson ep ON ep.experimentID = e.experimentID"
+                            . " GROUP BY ep.personID, e.runID HAVING COUNT(DISTINCT e.experimentID) > 1" );
+    if ( $shared === null ) {
+        $problems[] = 'cannot check investigator run names';
+    }
+    foreach ( (array) $shared as [ $person, $run, $ids ] ) {
+        $problems[] = "personID=$person runID=" . json_encode( $run ) . " experimentIDs=$ids: resolve shared names before loading procedures";
+    }
+    return $problems;
+}
+
 function row_version_notes( $conn, $db ) {
     $notes = [];
-    $dup = rv_value( $conn, "SELECT COUNT(*) FROM ( SELECT ep.personID, e.runID FROM `$db`.experiment e"
-                          . " JOIN `$db`.experimentPerson ep ON ep.experimentID = e.experimentID"
-                          . " GROUP BY ep.personID, e.runID HAVING COUNT(*) > 1 ) d" );
-    if ( (int) $dup > 0 ) {
-        $notes[] = "$db: $dup run ID(s) are used by more than one experiment of the same investigator; they share one reservation";
-    }
     $unlinked = rv_value( $conn, "SELECT COUNT(*) FROM `$db`.autoflowReport WHERE aprofileID IS NULL" );
     if ( (int) $unlinked > 0 ) {
         $notes[] = "$db: $unlinked report(s) are named by no profile or by several, and stay unlinked;"
@@ -784,17 +824,9 @@ function row_version_run_step( $conn, $db, $step, array $manifest, $sql_dir, cal
 
 ## Whether $db already has everything the steps add, as an instance built from this release's us3.sql does.
 function row_version_schema_complete( $conn, $db, array $manifest, $sql_dir ) {
-    if ( row_version_problems( $conn, $db, $manifest, false, $sql_dir ) ) {
-        return false;
-    }
     $q = rv_quote( $conn, $db );
-    foreach ( row_version_indexes() as $t => $indexes ) {
-        foreach ( array_keys( $indexes ) as $name ) {
-            if ( !(int) rv_value( $conn, "SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = $q"
-                                       . " AND TABLE_NAME = " . rv_quote( $conn, $t ) . " AND INDEX_NAME = " . rv_quote( $conn, $name ) ) ) {
-                return false;
-            }
-        }
+    if ( row_version_problems( $conn, $db, $manifest, false, $sql_dir, false ) ) {
+        return false;
     }
     return (int) rv_value( $conn, "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = $q AND TABLE_NAME = 'autoflowReport'"
                                 . " AND COLUMN_NAME = 'aprofileID'" ) === 1
@@ -804,40 +836,82 @@ function row_version_schema_complete( $conn, $db, array $manifest, $sql_dir ) {
                                 . " AND COLUMN_NAME = 'solutionGUID' AND IS_NULLABLE = 'NO'" ) === 1;
 }
 
+## A read-only check cannot consume NEXT VALUE. A cached upper bound cannot
+## prove the next value is safe, so a restored schema always runs the reset.
+function rv_counter_problems( $conn, $db, array $manifest ) {
+    $problems = [];
+    $selects = [];
+    foreach ( row_version_tables( $manifest ) as $table ) {
+        $selects[] = "SELECT MAX(rowVersion) AS v FROM `$db`.`$table`";
+    }
+    $max = implode( ' UNION ALL ', $selects );
+    if ( !rv_value( $conn, "SELECT next_not_cached_value > (SELECT COALESCE(MAX(v),0) FROM ($max) versions)"
+                         . " FROM `$db`.us3_row_version_seq" ) ) {
+        $problems[] = "$db.us3_row_version_seq must exceed restored rowVersion values";
+    }
+    foreach ( row_version_history_pairs() as $live => $history ) {
+        $id = $live === 'autoflowAnalysis' ? 'requestID' : 'ID';
+        if ( !rv_value( $conn, "SELECT AUTO_INCREMENT > (SELECT COALESCE(MAX($id),0) FROM `$db`.`$history`)"
+                             . " FROM information_schema.TABLES WHERE TABLE_SCHEMA = " . rv_quote( $conn, $db )
+                             . " AND TABLE_NAME = " . rv_quote( $conn, $live ) ) ) {
+            $problems[] = "$db.$live AUTO_INCREMENT must exceed $history.$id";
+        }
+    }
+    return $problems;
+}
+
 ## What $db lacks of the row-version schema once migrated and loaded, as messages; [] when complete.
 ## $with_triggers also checks both version triggers on every manifest table.
-function row_version_problems( $conn, $db, array $manifest, $with_triggers, $sql_dir ) {
+function row_version_problems( $conn, $db, array $manifest, $with_triggers, $sql_dir, $check_counters = true, &$repair = null ) {
     $problems = [];
+    $repair = [];
     foreach ( rv_missing_foreign_keys( $conn, $db, $sql_dir ) as [ $table, $column, $parent, $on_delete ] ) {
+        $repair['foreign-keys'] = true;
         $problems[] = "$db.$table.$column lacks its foreign key to $parent with ON DELETE $on_delete";
     }
     ## A restored step log alone does not prove the keys survived the restore.
     foreach ( array_keys( row_version_link_keys() ) as $table ) {
         if ( !rv_has_primary_key( $conn, $db, $table ) ) {
+            $repair['link-keys'] = true;
             $problems[] = "$db.$table lacks its primary key";
         }
     }
     $schema = rv_quote( $conn, $db );
     if ( !rv_value( $conn, "SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = $schema"
                   . " AND TABLE_NAME = 'solution' AND COLUMN_NAME = 'solutionGUID' AND NON_UNIQUE = 0" ) ) {
+        $repair['manual'] = true;
         $problems[] = "$db.solution lacks a unique solutionGUID";
+    }
+    foreach ( row_version_indexes() as $table => $indexes ) {
+        foreach ( array_keys( $indexes ) as $name ) {
+            if ( !rv_value( $conn, "SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = $schema"
+                           . " AND TABLE_NAME = " . rv_quote( $conn, $table ) . " AND INDEX_NAME = " . rv_quote( $conn, $name ) ) ) {
+                $repair['indexes'] = true;
+                $problems[] = "$db.$table lacks index $name";
+            }
+        }
     }
     $want = array_keys( row_version_columns() );
     foreach ( row_version_tables( $manifest ) as $t ) {
         $cols = rv_columns( $conn, $db, $t );
         if ( !$cols ) {
+            $repair['manual'] = true;
             $problems[] = "$db.$t is missing";
         } elseif ( array_slice( $cols, -4 ) !== $want ) {
+            $repair['columns'] = true;
+            $repair['counters'] = true;
             $problems[] = "$db.$t lacks the row-version columns as its last columns";
         }
     }
     foreach ( row_version_history_pairs() as $live => $history ) {
         if ( rv_columns( $conn, $db, $live ) !== rv_columns( $conn, $db, $history ) ) {
+            $repair['manual'] = true;
             $problems[] = "$db.$live and $db.$history do not have the same columns in the same order";
         }
     }
     $enums = row_version_enums_without_default( $conn, $db, $manifest );
     if ( $enums === null ) {
+        $repair['manual'] = true;
         $problems[] = "could not read the enum columns of $db";
     } elseif ( $enums ) {
         $cols = [];
@@ -846,17 +920,26 @@ function row_version_problems( $conn, $db, array $manifest, $with_triggers, $sql
                 $cols[] = "$t.$name";
             }
         }
+        $repair['enum-defaults'] = true;
         $problems[] = "$db has NOT NULL enums without a default: " . implode( ', ', array_slice( $cols, 0, 10 ) )
                     . ( count( $cols ) > 10 ? ' and ' . ( count( $cols ) - 10 ) . ' more' : '' );
     }
     foreach ( [ 'operationRecord', 'autoflowReportRunState', 'experimentRunReservation' ] as $t ) {
         if ( !rv_columns( $conn, $db, $t ) ) {
+            $repair['manual'] = true;
             $problems[] = "$db.$t is missing";
         }
     }
     if ( rv_value( $conn, "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = " . rv_quote( $conn, $db )
                         . " AND TABLE_NAME = 'us3_row_version_seq' AND TABLE_TYPE = 'SEQUENCE'" ) != 1 ) {
+        $repair['manual'] = true;
         $problems[] = "$db has no us3_row_version_seq sequence";
+    }
+    if ( $check_counters && !$problems ) {
+        $problems = rv_counter_problems( $conn, $db, $manifest );
+        if ( $problems ) {
+            $repair['counters'] = true;
+        }
     }
     if ( $with_triggers ) {
         $have = [];

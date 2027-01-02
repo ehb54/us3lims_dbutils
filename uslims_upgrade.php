@@ -83,7 +83,10 @@ gives the whole procedure, in this order:
        \$repo_branches, "git fetch" and check out that branch in each, then, as
        root from a login shell ("sudo -i"), "php uslims_git_info.php --update-pull all
        --update-pull-build".
-    7. Run dbupgrade's stage1_export_dbinsts.php and stage2_import_dbinsts.php: stage2 puts
+    7. With SQL #49 and #55, skip this step on a compatible in-place upgrade.
+       Do not use stage1/stage2 or dbmigrate with that schema until dbutils #77
+       is installed. An incompatible rebuild can fail after dropping the instance.
+       For supported rebuilds run dbupgrade's stage1_export_dbinsts.php and stage2_import_dbinsts.php: stage2 puts
        every instance on the release's schema (us3.sql), which step 9 checks, and converts
        it to utf8mb4.
     8. Convert the shared databases ("php uslims_charset.php --convert-shared", then with
@@ -197,7 +200,10 @@ except db_config.php, which the backout put back from pre-upgrade-db_config.php:
      lims-deny-backups.conf when this script created it (a copy in the backup directory means
      it replaced one: put that back), since no release serves backup files.
 
-Restoring the full backup undoes all of this in the databases. Without it, nothing else
+If step 9 has started adding row versions, restore the full pre-upgrade backup
+and matching code together. Never load older procedures over the new keys,
+reservations, step markers and triggers. The following applies only to databases
+that never started the row-version upgrade. Without the backup, nothing else
 needs undoing there, with these exceptions. Step 9's dispatch tables (the 6
 gfac.dispatch_* tables, and dispatch_request, dispatch_attempt and dispatch_event in each
 dbinstance) and gfac.analysis.HPCAnalysisRequestID are additive: the release before this one

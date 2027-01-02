@@ -73,7 +73,7 @@ function old_instance( $db ) {
          VALUES ( 40, 'p', 'r', 'E-SIGNATURES', 'NO', 'NO', 'YES', 'NO', 'VELOCITY' ),
                 ( 41, 'p', 'r', 'E-SIGNATURES', 'NO', 'NO', 'YES', 'NO', 'VELOCITY' )",
         "INSERT INTO $d.experiment ( experimentID, instrumentID, experimentGUID, runID, type, runType, runTemp, label, comment, centrifugeProtocol )
-         VALUES ( 7, 1, UUID(), 'dup-run', 'velocity', 'RA', 20, 'l', '', '' ), ( 8, 1, UUID(), 'dup-run', 'velocity', 'RA', 20, 'l', '', '' ),
+         VALUES ( 7, 1, UUID(), 'dup-run', 'velocity', 'RA', 20, 'l', '', '' ), ( 8, 1, UUID(), 'other-run', 'velocity', 'RA', 20, 'l', '', '' ),
                 ( 1, 1, UUID(), 'one-run', 'velocity', 'RA', 20, 'l', '', '' )",
         "INSERT INTO $d.experimentPerson VALUES ( 7, 2 ), ( 7, 2 ), ( 8, 2 ), ( 1, 2 )",
         "SET FOREIGN_KEY_CHECKS = 1",
@@ -152,12 +152,15 @@ function schema_shape( $db ) {
 check( rv_checkout_problems( $sql_dir ) === [], "complete row-version checkout" );
 $partial_dir = '/var/tmp/rv-' . bin2hex( random_bytes( 8 ) );
 mkdir( $partial_dir );
-file_put_contents( "$partial_dir/us3_procedures.sql", "SOURCE nested_missing.sql\n" );
+file_put_contents( "$partial_dir/us3_procedures.sql", "SOURCE nested_missing.sql; -- note\n\\. another_missing.sql\n" );
 file_put_contents( "$partial_dir/us3_claim_procs.sql", "SELECT 1;" );
 check( in_array( 'us3_claim_procs.sql lacks the server clock function claim_clock_utc', rv_checkout_problems( $partial_dir ), true ),
        'refuse a checkout predating the server clock fix' );
 check( in_array( 'nested_missing.sql is missing, empty or unreadable', rv_checkout_problems( $partial_dir ), true ),
        'name a missing included file before changing the database' );
+
+check( in_array( 'another_missing.sql is missing, empty or unreadable', rv_checkout_problems( $partial_dir ), true ),
+       'check shorthand include directives' );
 
 ## ------------------------------------------------------------------ fresh install, for comparison
 must( $root, "DROP DATABASE IF EXISTS rv_fresh" );
@@ -254,6 +257,13 @@ mysqli_close( $conn );
 
 ## ------------------------------------------------------------------ the migration
 old_instance( 'rv_up' );
+must( $root, "UPDATE rv_up.experiment SET runID='DUP-RUN' WHERE experimentID=8" );
+foreach ( [ false, true ] as $apply ) {
+    upgrade( 'rv_up', $apply );
+    check( reports_with( 'FAIL' ) && stripos( report_text(), 'dup-run' ) !== false && strpos( report_text(), '7,8' ) !== false,
+           "name both experiments before any procedure load", report_text() );
+}
+must( $root, "UPDATE rv_up.experiment SET runID='other-run' WHERE experimentID=8" );
 take_backup( 'rv_up' );
 $changes = 0;
 upgrade( 'rv_up', false );
@@ -276,9 +286,8 @@ check( value( $root, "SELECT GROUP_CONCAT( reportID, ':', COALESCE( aprofileID, 
        "reports linked to their one profile; a report named twice or never stays unlinked" );
 check( value( $root, "SELECT GROUP_CONCAT( autoflowID, ':', reporting ORDER BY autoflowID ) FROM rv_up.autoflowStages" ) === '40:COMPLETED,41:COMPLETED',
        "history runs got a stages row with reporting COMPLETED" );
-check( value( $root, "SELECT GROUP_CONCAT( runID ORDER BY runID ) FROM rv_up.experimentRunReservation WHERE personID = 2" ) === 'dup-run,one-run',
-       "one reservation per investigator and run ID, the duplicate sharing one" );
-check( count( preg_grep( '/share one reservation/', array_column( reports_with( 'note' ), 1 ) ) ) === 1, "the duplicate run ID is noted" );
+check( value( $root, "SELECT GROUP_CONCAT( runID ORDER BY runID ) FROM rv_up.experimentRunReservation WHERE personID = 2" ) === 'dup-run,one-run,other-run',
+       "one reservation per investigator and run ID" );
 check( value( $root, "SELECT COUNT(*) FROM rv_up.lab WHERE rowVersion <> 0 OR rowUpdatedAt IS NOT NULL" ) == 0, "existing rows read version 0 with no time" );
 $conn = instance_link( 'rv_up' );
 must( $conn, "SET @US3_ACTING_ID = 2, @US3_CLIENT = 'test/rv'" );
@@ -310,7 +319,7 @@ $row = mysqli_fetch_assoc( must( $root, "SELECT rowVersion, rowUpdatedBy, rowUpd
 
 check( value( $root, "SELECT COUNT(*) FROM rv_up.experiment JOIN rv_up.experimentPerson USING (experimentID)
                       WHERE experimentID = 1 AND personID = 2 AND runID = 'one-run'" ) == 1, 'experiment 1 and owner preserved' );
-check( value( $root, "SELECT COUNT(*) FROM rv_up.experiment WHERE runID = 'dup-run'" ) == 2, 'legacy duplicates preserved' );
+check( value( $root, "SELECT COUNT(*) FROM rv_up.experiment WHERE experimentID IN (7,8)" ) == 2, 'both experiments preserved' );
 check( value( $root, "SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = 'rv_up'
                        AND ROUTINE_NAME IN ('claim_take','claim_renew','claim_verify','verify_experiment_permission')" ) == 4,
        'claim and experiment checks installed' );
@@ -389,14 +398,16 @@ if ( rv_reservation_rule( $sql_dir ) === 'CASCADE' ) {
     take_backup( 'rv_resume' );
     upgrade( 'rv_resume', true );
     check( !reports_with( 'FAIL' ) && !rv_missing_foreign_keys( $root, 'rv_resume', $sql_dir ), "update only the reservation rule", report_text() );
-    check( value( $root, "SELECT COUNT(*) FROM rv_resume.experimentRunReservation" ) == 2, "keep reservations during upgrade" );
+    check( value( $root, "SELECT COUNT(*) FROM rv_resume.experimentRunReservation" ) == 3, "keep reservations during upgrade" );
 }
 
 ## Recorded steps cannot stand in for keys lost during a restore.
 must( $root, "ALTER TABLE rv_resume.projectPerson DROP PRIMARY KEY" );
 upgrade( 'rv_resume', false );
-check( reports_with( 'todo' ) || reports_with( 'FAIL' ), "missing key cannot report complete", report_text() );
-must( $root, "ALTER TABLE rv_resume.projectPerson ADD PRIMARY KEY (projectID, personID)" );
+check( strpos( report_text(), 'projectPerson' ) !== false, "check identifies the missing key", report_text() );
+take_backup( 'rv_resume' );
+upgrade( 'rv_resume', true );
+check( !reports_with( 'FAIL' ) && rv_has_primary_key( $root, 'rv_resume', 'projectPerson' ), "apply restores the missing key", report_text() );
 
 ## A previously completed migration lacks the new keys. Orphans must stop it before any DDL.
 foreach ( row_version_foreign_keys( rv_reservation_rule( $sql_dir ) ) as [ $table, $column, $parent ] ) {
@@ -425,8 +436,32 @@ $reports = [];
 $changes = 0;
 $conn = instance_link( 'rv_fresh' );
 migration( 'instance_row_versions' )( $conn, 'rv_fresh', true, context( 'rv_fresh', '/nonexistent' ) );
-check( !reports_with( 'FAIL' ) && !reports_with( 'todo' ) && $changes === 0, "a fresh instance needs no steps and no backup", report_text() );
+check( !reports_with( 'FAIL' ) && !reports_with( 'todo' ) && $changes === 1, "a fresh instance verifies counters without a backup", report_text() );
 check( count( row_version_steps_done( $conn, 'rv_fresh' ) ) === count( $steps ), "and is recorded as done" );
+## Rebuilt instances and completed migrations must still check the run names.
+must( $root, "INSERT INTO rv_fresh.people (personID,personGUID,email,password,activated,userlevel,gmpReviewerRole,userNamePAM)
+               VALUES (2,UUID(),'rebuilt@example.org',MD5('pw'),1,2,'NONE','rebuilt')" );
+must( $root, "SET FOREIGN_KEY_CHECKS=0" );
+must( $root, "INSERT INTO rv_fresh.experiment (experimentID,instrumentID,experimentGUID,runID,type,runType,dateBegin,runTemp,label,comment,centrifugeProtocol)
+               VALUES (7,1,UUID(),'rebuilt','velocity','RA',CURDATE(),20,'l','',''), (8,1,UUID(),'rebuilt','velocity','RA',CURDATE(),20,'l','','')" );
+must( $root, "INSERT INTO rv_fresh.experimentPerson (experimentID,personID) VALUES (7,2),(8,2)" );
+must( $root, "SET FOREIGN_KEY_CHECKS=1" );
+migration( 'instance_row_versions' )( $conn, 'rv_fresh', false, context( 'rv_fresh', '/nonexistent' ) );
+check( reports_with( 'FAIL' ) && strpos( report_text(), 'rebuilt' ) !== false && strpos( report_text(), '7,8' ) !== false,
+       'rebuilt instance reports ambiguous runs', report_text() );
+$reports = [];
+must( $root, "UPDATE rv_fresh.experiment SET runID='resolved' WHERE experimentID=8" );
+
+## A data-only restore can leave a new sequence below the restored versions.
+must( $root, "INSERT INTO rv_fresh.lab (labGUID,name) VALUES(UUID(),'restored')" );
+$version = value( $root, "SELECT MAX(rowVersion) FROM rv_fresh.lab" );
+must( $root, "ALTER SEQUENCE rv_fresh.us3_row_version_seq RESTART WITH 1" );
+check( (bool) row_version_problems( $conn, 'rv_fresh', $manifest, false, $sql_dir ), "detect stale sequence" );
+must( $root, "DROP TABLE rv_fresh._dbutils_row_versions" );
+migration( 'instance_row_versions' )( $conn, 'rv_fresh', true, context( 'rv_fresh', '/nonexistent' ) );
+must( $root, "UPDATE rv_fresh.lab SET name='edited' WHERE name='restored'" );
+check( !reports_with( 'FAIL' ) && value( $root, "SELECT rowVersion FROM rv_fresh.lab WHERE name='edited'" ) > $version,
+       "first edit after restore advances the version", report_text() );
 mysqli_close( $conn );
 
 foreach ( [ 'rv_fresh', 'rv_pre', 'rv_up', 'rv_resume', 'rv_old', 'rv_off', 'rv_audit' ] as $db ) {
