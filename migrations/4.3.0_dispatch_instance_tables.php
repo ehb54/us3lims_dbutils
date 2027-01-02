@@ -30,7 +30,7 @@ return [
         $gfac_server = $context[ 'gfac_server' ] ?? '';
         $here = dispatch_server_identity( $conn );
         if ( $gfac_server === '' || $here === '' || $here !== $gfac_server ) {
-            report( 'FAIL', "$label ($db): its database is not on the gfac database server"
+            report( 'FAIL', "$label ($db): its database is not on the job-tracking database server"
                           . " ($here vs $gfac_server); the dispatcher requires one server" );
             return;
         }

@@ -119,10 +119,10 @@ file_perms_must_be( $myconf );
 open_db();
 $analysis = analysis_row_counts( $db_handle );
 if ( $analysis === null ) {
-    error_exit( "could not read gfac.analysis: " . mysqli_error( $db_handle ) );
+    error_exit( "could not read the job-tracking database: " . mysqli_error( $db_handle ) );
 }
 if ( $analysis[ 'unfinished' ] ) {
-    error_exit( "{$analysis['unfinished']} job(s) in gfac.analysis are not closed out; the export needs an idle host. "
+    error_exit( "{$analysis['unfinished']} job(s) in the job-tracking database are not closed out; the export needs an idle host. "
                 . analysis_stranded_remedy() . ". Nothing was exported" );
 }
 
