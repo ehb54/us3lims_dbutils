@@ -223,7 +223,8 @@ foreach ( $dbnames_used as $db => $val ) {
     run_cmd( $cmd );
 
     $dumpfile = "export-$use_dbhost-$db.sql";
-    $cmd = "mysqldump --defaults-file=../my.cnf -u root --default-character-set=utf8mb4 --no-create-info --complete-insert";
+    ## No triggers: stage2 loads them after the data and the counter reset.
+    $cmd = "mysqldump --defaults-file=../my.cnf -u root --default-character-set=utf8mb4 --no-create-info --complete-insert --skip-triggers";
 
     $schema_file = "../../schema_rev_tmp_$db.sql";
     if ( !file_exists( $schema_file ) ) {
@@ -246,7 +247,7 @@ foreach ( $dbnames_used as $db => $val ) {
     foreach ( $ignore_tables as $ignore_table ) {
         $cmd .= " --ignore-table=$db.$ignore_table";
     }
-    $cmd .= " $db > $dumpfile";
+    $cmd .= instance_export_exclusions( $db ) . " $db > $dumpfile";
     echo "starting: exporting $db to $dumpfile\n";
     $place = progress_db_place( $db, array_keys( $dbnames_used ) );
     progress_db_run_dump( "export $place", $cmd, $db, $ignore_tables );

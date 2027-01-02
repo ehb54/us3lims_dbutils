@@ -1,0 +1,127 @@
+<?php
+## Gives an instance upgraded in place what its account administration needs: the
+## restricted web account ('<dbuser>_web', granted by us3_sql's tools/web_runtime_grants.sh), and the
+## overlay's web_dbusername and web_dbpasswd, which make the pages connect as that account. dbusername and
+## dbpasswd stay the instance owner's, which these tools use. Creating the account needs MariaDB root's
+## password, read from DBPW as for the gfac steps. An instance rebuilt by stage2 gets the same here.
+return [
+    'id'            => 'instance_web_account',
+    'since_version' => '4.3.0',
+    'scope'         => 'instance',
+    'description'   => "Makes each instance's restricted web account and its overlay entries.",
+    'run'           => function ( $conn, $db, $apply, $context ) {
+        global $changes;
+
+        $label   = $context[ 'label' ];
+        $cfg     = $context[ 'cfg' ];
+        $sql_dir = $context[ 'sql_dir' ];
+        $tool    = "$sql_dir/tools/web_runtime_grants.sh";
+
+        if ( in_array( 'us3.sql', $context[ 'sql_missing' ] ?? [], true ) ) {
+            return;
+        }
+        if ( !is_executable( $tool ) ) {
+            report( 'FAIL', "$label ($db): $tool is missing; update the us3_sql checkout first" );
+            return;
+        }
+        foreach ( [ 'dbhost', 'dbusername', 'dbpasswd' ] as $key ) {
+            if ( strpbrk( (string) $cfg[ $key ], "\r\n" ) !== false ) {
+                report( 'FAIL', "$label ($db): $key contains a line break; make its web account by hand" );
+                return;
+            }
+        }
+
+        ## 1. The web account and its grants, current when its marker matches what the tool would grant now
+        $web_user = $cfg[ 'dbusername' ] . '_web';
+        $web_pw   = web_account_password( $db, $cfg[ 'dbpasswd' ] );
+        $opts     = tempnam( sys_get_temp_dir(), 'dbutils-my' );
+        chmod( $opts, 0600 );
+        file_put_contents( $opts, "[client]\nhost=" . $cfg[ 'dbhost' ] . "\nuser=" . $cfg[ 'dbusername' ]
+                                . "\npassword=\"" . addcslashes( (string) $cfg[ 'dbpasswd' ], '"\\' ) . "\"\n" );
+        ## The tool splits MYSQL on spaces, so the option file's path carries no quoting
+        try {
+            $statements = web_account_statements( $sql_dir, 'mysql --defaults-extra-file=' . $opts, $db,
+                                                  $cfg[ 'dbusername' ], $cfg[ 'dbpasswd' ] );
+        } finally {
+            unlink( $opts );
+        }
+        if ( !$statements ) {
+            report( 'FAIL', "$label ($db): could not generate web grants; check the owner name and mysql connection" );
+            return;
+        }
+        $want   = hash( 'sha256', implode( "\n", $statements ) );
+        $marker = '';
+        $res    = @mysqli_query( $conn, 'SELECT checksum FROM _dbutils_web_account LIMIT 1' );
+        if ( $res && ( $row = mysqli_fetch_row( $res ) ) ) {
+            $marker = (string) $row[ 0 ];
+        }
+        $probe  = @mysqli_connect( $cfg[ 'dbhost' ], $web_user, $web_pw, $db );
+        $usable = (bool) $probe;
+        if ( $probe ) {
+            mysqli_close( $probe );
+        }
+        if ( $marker === $want && $usable ) {
+            report( 'ok', "$label ($db): the web account $web_user has this release's grants" );
+        } else {
+            report( 'todo', "$label ($db): make the web account $web_user and grant it this release's privileges"
+                          . " (needs MariaDB root's password in DBPW)" );
+            if ( !$apply ) {
+                return;
+            }
+            $root_pw = getenv( 'DBPW' );
+            if ( $root_pw === false ) {
+                report( 'FAIL', "$label ($db): the web account $web_user needs MariaDB root's password; set it without echoing it"
+                              . " (read -rsp 'MariaDB root password: ' DBPW; export DBPW), rerun, then unset DBPW" );
+                return;
+            }
+            try {
+                $root = @mysqli_connect( $cfg[ 'dbhost' ], 'root', $root_pw );
+            } catch ( mysqli_sql_exception $e ) {
+                $root = false;
+            }
+            if ( !$root ) {
+                report( 'FAIL', "$label ($db): cannot connect as root to apply web grants" );
+                return;
+            }
+            if ( !runtime_accounts_match( $root, $db, $cfg['dbusername'], $cfg['dbpasswd'] ) ) {
+                mysqli_close( $root );
+                report( 'FAIL', "$label ($db): cannot verify runtime account ownership; check for a shared owner" );
+                return;
+            }
+            $ok = apply_web_account_statements( $root, $statements );
+            mysqli_close( $root );
+            if ( !$ok ) {
+                report( 'FAIL', "$label ($db): could not make the web account $web_user" );
+                return;
+            }
+            if ( !record_account_grants( $conn, $db, 'web', $want ) ) {
+                report( 'FAIL', "$label ($db): could not record the account migration checksum" );
+                return;
+            }
+            $changes++;
+            report( 'done', "$label ($db): made the web account $web_user with this release's grants" );
+        }
+
+        ## 2. The overlay entries, once the account exists: legacy config.php files cannot carry them
+        $path = $context[ 'instance_path' ] ?? null;
+        $contract = read_overlay_contract( $path );
+        if ( !is_array( $contract ) || !isset( $contract[ 'values' ] ) ) {
+            report( 'note', "$label ($db): its configuration is not a base+overlay one, so the pages keep connecting as"
+                          . " {$cfg['dbusername']}; migrate it with dbinst's tools/migrate_instance_config.php to use the web account" );
+            return;
+        }
+        $values = $contract[ 'values' ];
+        if ( ( $values[ 'web_dbusername' ] ?? null ) === $web_user && ( $values[ 'web_dbpasswd' ] ?? null ) === $web_pw ) {
+            report( 'ok', "$label ($db): the overlay makes the pages connect as $web_user" );
+            return;
+        }
+        report( 'todo', "$label ($db): point the overlay's web_dbusername and web_dbpasswd at $web_user" );
+        if ( !$apply ) {
+            return;
+        }
+        $contract[ 'values' ][ 'web_dbusername' ] = $web_user;
+        $contract[ 'values' ][ 'web_dbpasswd' ]   = $web_pw;
+        write_overlay_contract( $path, $contract );
+        report( 'done', "$label ($db): the pages now connect as $web_user" );
+    },
+];

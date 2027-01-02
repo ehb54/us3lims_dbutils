@@ -4,13 +4,15 @@
 
 **Prerequisites.** Even `--check` stops at step 0 with SQL main until it contains
 both us3_sql #49 and #55. When binary logging is enabled require
-`binlog_format=ROW` globally and for writing sessions. Do not use stage1/stage2
-or dbmigrate with that SQL until dbutils #77 is installed. Incompatible data
+`binlog_format=ROW` globally and for writing sessions. Use this release’s stage1/stage2
+or dbmigrate for rebuilds. Older loaders lack the import preflight. Incompatible data
 can fail to load after the instance has already been dropped.
 
 For an existing instance already on the pre-row-version schema (including the
 co-sedimenting buffer changes) with the required character set, use the matching
-us3_sql checkout containing #49 and #55. This path skips the stage1/stage2 rebuild
+us3_sql checkout containing #49 and #55. For this access release, also include the
+access tables and grant tools from #59 on top of that schema. Check that each dbinst
+loader supports the web and token settings before upgrading (dbinst #98). This path skips the stage1/stage2 rebuild
 in step 7 below. Keep the host idle throughout the upgrade and follow the other
 host prerequisites below. Keep the full rollback backup from step 5.
 
@@ -98,7 +100,7 @@ the tools ask (the backup tool and stage2 ask y/n). The blocks call `command cp`
    release changes.
 3. Move this repo only to the new release, as us3: `git fetch`, `git checkout <release branch>`,
    then `git pull --ff-only`. This works from the release branch, another branch or a tag.
-   Keep a copy of this README outside the checkout (`cp README.md ~us3/lims/etc/upgrade-README.md`):
+   Keep a copy of this README outside the checkout (`command cp README.md ~us3/lims/etc/upgrade-README.md`, since root's `cp` may be aliased to ask before overwriting):
    once a backout's step 2 has run, this repo is the old release's, which has no backout section.
 4. Finish every job. `php uslims_jobs.php --busy` lists each one and what to do; repeat
    until it says idle. This has to come before gridctl and common move: this release's
@@ -122,9 +124,20 @@ the tools ask (the backup tool and stage2 ask y/n). The blocks call `command cp`
    owner, `git fetch`, then `git checkout <its release branch>`; then, as root from
    a login shell (`sudo -i`, which the builds' `module` needs), `php uslims_git_info.php
    --update-pull all --update-pull-build` pulls each to its branch's head and builds. The code has to be in place before the next steps.
-7. **Skip this step for in-place row-version upgrades. Do not use stage1/stage2 or
-   dbmigrate with SQL #49 and #55 until dbutils #77 is installed.** For supported
-   rebuilds run dbupgrade's stage1 and stage2 (see dbupgrade below), from `dbupgrade/` as root with its
+   Before stage2 or an in-place upgrade installs triggers, review the output of
+   `mysql "$instance_db" < ~us3/lims/database/sql/tools/gmp_integrity_report.sql`
+   with `instance_db` set to each production database name where the report is available. Keep writers stopped.
+
+   For a rebuild, allow temporary space for one extra copy of the largest
+   instance plus its indexes. Stage2 loads each stage1 dump into a temporary
+   database, checks its content and references, then removes the temporary copy.
+   If `_dbutils_rehearsal` already exists, stage2 stops. Check for a running
+   upgrade and confirm who owns that database before clearing an interrupted
+   rehearsal. Resolve any data errors and repeat the export before replacement.
+   Stage1 and dbmigrate omit the source host's account and migration completion
+   records. The destination records successful steps and verified grants itself.
+
+7. **Skip this step for in-place row-version upgrades.** For rebuilds run dbupgrade's stage1 and stage2 (see dbupgrade below), from `dbupgrade/` as root with its
    `my.cnf`. Stage1 reads its `[mysqldump]` section and stage2 its `[client]` section; if
    `dbupgrade/my.cnf` doesn't exist yet, this creates it, mode 600, asking for MariaDB root's
    password:
@@ -146,6 +159,11 @@ the tools ask (the backup tool and stage2 ask y/n). The blocks call `command cp`
    us3.sql, which is what puts each one on the release's schema: tables, columns, enum values
    and stored procedures. It also converts every instance to utf8mb4 ("Character set
    conversion" below).
+
+   Both stage2 and dbmigrate stage3 restore the web, token issuer and token consumer
+   accounts and test their logins against the destination database. If any setup or
+   login fails, the importer lists the affected instances and exits with status 1.
+   Keep the site offline, correct the reported problem and run step 9 with DBPW set.
 
    To leave an instance out of stage2, such as a development instance carrying a column from a
    us3_sql branch that is not merged (stage2 refuses its dump as "not in the imported schema",
@@ -183,8 +201,17 @@ the tools ask (the backup tool and stage2 ask y/n). The blocks call `command cp`
    is next to a shared database that is not converted.
 9. `php uslims_upgrade.php --check` as root to see what it would do, then `--apply` to make
    the changes. Its step 9 refuses an instance that lacks anything us3.sql defines, naming
-   stage1 and stage2: it adds only this release's own tables and columns in place. Where the
-   gfac account lacks CREATE, ALTER or INDEX on gfac (a host built before 4.3.0 has only
+   stage1 and stage2: it adds only this release's own tables and columns in place. Row versions
+   are among them: an instance stage2 rebuilt already has them, and any other gets them in place
+   after a read-only preflight. The preflight wants a backup of the instance newer than its last
+   change, so on a host that skips stage1 and stage2, take the backup in step 5 after stopping
+   the writers, with `uslims_daily_backup.php` or `uslims_db_binary_backup.php`.
+   Preflight reads the dump through its completion footer and checks the database
+   name and decompression status. For binary backups it checks the completed
+   verification manifest and the presence and sizes of listed files, including
+   the instance. It does not repeat the binary checksum pass or test a restore.
+
+   Where the gfac account lacks CREATE, ALTER or INDEX on gfac (a host built before 4.3.0 has only
    SELECT, INSERT, UPDATE and DELETE there), `--check` says so and names
    `php uslims_permissions.php --gfac-grants --gfac-grants-fix`. Root runs that here, then
    `--check` again. It reads MariaDB root from `db_config.php`, as uslims_permissions.php's
@@ -196,6 +223,13 @@ the tools ask (the backup tool and stage2 ask y/n). The blocks call `command cp`
    `php uslims_permissions.php --time-zone-grants --time-zone-grants-fix`; a host whose
    timestamp2UTC() already fails that way is reported too. Root runs that here as well, then
    `--check` again.
+
+   When creating or refreshing web or token accounts, `--apply` needs MariaDB root's password in `DBPW` and fails that
+   step without it. Set it without echoing it first, with `read -rsp 'MariaDB root password: ' DBPW; export DBPW`, and `unset DBPW` after `--apply`.
+
+   On a host whose instances already have the web account, `--apply` also rewrites its grants as MariaDB root when this release changes them, so `DBPW` is needed there too.
+
+
 10. Finish as `--apply` prints at its end: turn the LIMS cron lines back on with
     `php uslims_upgrade.php --cron-on --apply`. It turns on each line marked `#lims-upgrade#`, the
     dispatch heartbeat check `--apply` added among them, and lists them. A leftover `gridctl.php`,
@@ -495,7 +529,7 @@ the new release. Run it the way "Upgrading a host" says, from the same root logi
    - read-only: the engines, character sets and collations in use, per database and for the whole server
  - ```php uslims_charset.php --check [--db dbname]```
    - read-only, per dbinstance (all of them without --db): for each latin1 column with text outside ASCII, how many rows are real latin1 and how many hold UTF-8, with samples of how the UTF-8 rows read now and once repaired, and samples of the rows converted as latin1 (real latin1 reads correctly there; UTF-8 that was cut short or damaged does not); the columns with UTF-8 are the ones the conversion repairs
-   - also lists utf8mb4 columns holding UTF-8 that was read as latin1 and copied there (for example people_audit rows written by triggers); these are a record of what was stored at the time and are left as they are
+   - also lists utf8mb4 columns holding UTF-8 that was read as latin1 and copied there (for example people_audit rows written by the triggers); these are a record of what was stored at the time and are left as they are
    - also lists unique keys whose values would be equal under utf8mb4_unicode_ci (jurgen and jürgen, for example), both as the load first writes them and as the repair leaves them, comparing only the prefix of a prefix key; exits 1 when there are any. The keys checked are the dbinstance's own; a key that only the new us3.sql adds is not checked. Change one value of each pair by hand before the export: the export refuses to start while any remain
    - real latin1 text that happens to form valid UTF-8 cannot be told apart from it; check the samples, and pass ```--keep-text dbname.table.column``` to leave a column as stored (the export takes the same option)
  - ```php uslims_charset.php --convert-shared [--db dbname] [--apply]```
@@ -534,7 +568,7 @@ the new release. Run it the way "Upgrading a host" says, from the same root logi
    - ```php -d mysqli.allow_local_infile=On stage3_import_databases.php export_dbhost this_dbhost ipaddress_of_this_dbhost```
      - the -d mysqli is needed for importing metadata from the xml
      - refuses, before creating anything, a package without each database's repair list (one an older release's dbutils exported: export it again as above), or with a text value that would no longer fit its column in the new us3.sql once loaded as utf8mb4 (a long TEXT value grows, and UTF-8 stored in latin1 doubles until it is repaired; the load would cut it short without an error)
-     - creates each database as utf8mb4_unicode_ci, loads us3.sql and the data as utf8mb4, repairs the listed columns, then loads the routines (us3_procedures.sql); then compares every table's content with the fingerprints from the export and lists the tables that differ (exit 1). Stage3 drops nothing: the exporting host keeps each database as it was, so the way back from a table that differs is to drop the new database here and import again
+     - creates each database as utf8mb4_unicode_ci, loads us3.sql and the data as utf8mb4, repairs the listed columns, then loads the routines (us3_procedures.sql, whose GMP evidence triggers would refuse the repair of a signed record), the counter reset and the row-version triggers; then compares every table's content with the fingerprints from the export and lists the tables that differ (exit 1). Stage3 drops nothing: the exporting host keeps each database as it was, so the way back from a table that differs is to drop the new database here and import again
      - a FLOAT or DOUBLE value is compared as the server writes it as text, which can differ between MariaDB releases, so a moved table with such columns may be listed as differing when its values are the same
    - ```php uslims_people.php --update```
      - to set the newus3.people and pws in the newly created databases
@@ -555,17 +589,33 @@ the new release. Run it the way "Upgrading a host" says, from the same root logi
   - stage2_import_dbinsts.php
     - drops dbinstance databases, creates new from latest us3_sql, imports stage1 exported data, compares record counts
     - `--skip-db <db>` (repeatable) leaves that dbinstance exactly as it is, and `--db <db>` (repeatable) processes only those; each name must be on the server and in the package, and the two cannot be combined. A db left out is not dropped, recreated, imported, repaired, checked or compared, and its newus3.metadata row and grants are not touched, so one not yet upgraded keeps its old schema and character set (step 7 of "Upgrading a host" says what the rest of the upgrade then reports for it). With either option, a command with no dbhost after it exits non-zero with the usage (without an option, the usage still exits 0)
-    - the character set conversion: refuses, before the drop, a package without each dbinstance's repair list or with a text value that would no longer fit its new column once loaded as utf8mb4; creates each database as utf8mb4_unicode_ci and loads us3.sql and the data as utf8mb4; after the data, and before the routines (us3_procedures.sql), repairs the UTF-8 stored in latin1 in the listed columns (only rows outside ASCII that are valid UTF-8, keeping each ON UPDATE timestamp); then compares every table's content with the export's fingerprints and lists the tables that differ next to the record counts (exit 1). Each database was dropped before its load, so the way back from a table that differs is the full backup taken in step 5 of "Upgrading a host" (`uslims_db_binary_backup.php`), restored as step 3 of "Backing out a failed upgrade" says
+    - the character set conversion: refuses, before the drop, a package without each dbinstance's repair list or with a text value that would no longer fit its new column once loaded as utf8mb4; creates each database as utf8mb4_unicode_ci and loads us3.sql and the data as utf8mb4; after the data, and before the routines (us3_procedures.sql), the counter reset and the row-version triggers, repairs the UTF-8 stored in latin1 in the listed columns (only rows outside ASCII that are valid UTF-8, keeping each ON UPDATE timestamp); then compares every table's content with the export's fingerprints and lists the tables that differ next to the record counts (exit 1). Each database was dropped before its load, so the way back from a table that differs is the full backup taken in step 5 of "Upgrading a host" (`uslims_db_binary_backup.php`), restored as step 3 of "Backing out a failed upgrade" says
     - before the drop, checks every dump's tables (empty ones included) and columns against the latest us3_sql schema and stops, dropping nothing, if any is missing (stage3_import_databases.php does the same before creating any dbinstance)
     - before the drop, applies every dbinstance's grants (defined once in instance_grants.php) and stops, dropping nothing, if one fails (stage3_import_databases.php does the same before creating any dbinstance); grants go to localhost and '%' only, never to the server's host name, which MariaDB ignores under skip-name-resolve
     - the dispatch tables (dispatch_request, dispatch_attempt, dispatch_event) are defined once in us3_sql's us3_dispatch.sql, which us3.sql loads and uslims_upgrade.php applies in place, and dbmigrate exports them even when its schema rev predates them
     - converts each dbinstance's people_audit.created_at to UTC from the zone the original exporting host actually wrote those rows in, captured by stage1 into a per-dbinstance timezone file and carried across the export/import round trip -- falls back to the stage2 connection's own session time zone for a package made before this file existed, once per dbinstance -- each row's created_at_utc flag travels with the data, so a later re-import does not shift already-correct rows again; a named zone always converts row-by-row in PHP (DateTimeZone), since CONVERT_TZ() returns NULL without the server's time zone tables -- no zone tables and no privilege on mysql.time_zone_name required
     - a row actually written during the repeated local hour when clocks fall back (e.g. 1:30am occurring twice) is ambiguous by nature; accepted, since the original data carries no way to tell the two occurrences apart. Which occurrence a conversion resolves it to depends on the path, and is not uniform across zones: confirmed directly (MariaDB, named zone 'America/Chicago', west of UTC) CONVERT_TZ() resolves it to daylight time (the first occurrence), not standard, so a row genuinely written during the standard-time occurrence converts up to 60 minutes off. The default zone, 'SYSTEM', resolves the same ambiguous hour the other way on that same host (confirmed directly: a server with its OS zone set to 'America/Chicago' reads @@system_time_zone as 'CDT' but CONVERT_TZ(..., 'SYSTEM', '+00:00') against the repeated 01:30 applies the -6h CST offset, not -5h CDT) -- so for SYSTEM there, it is the daylight-time occurrence that converts up to 60 minutes off instead. A named zone east of UTC does not necessarily follow 'America/Chicago''s pattern either: PHP's own DateTime (the path a named zone actually takes -- see above) resolves 'Europe/Berlin''s repeated hour (its clocks fall back in October) to standard time (the second occurrence), confirmed directly, the opposite of 'America/Chicago''s CONVERT_TZ result. It is a real, accepted gap either way, just not a single, predictable direction
   - uslims_upgrade.php's step 9 runs this same people_audit UTC migration in place, against every LIMS instance on the host (found as "Instance discovery during upgrades" describes), using each instance's own config.php for the migration
-  - step 9 also loads the release's stored procedures (us3_procedures.sql) into each instance whose procedures are not this release's, with the instance's own account; _dbutils_procedures_checksum() in the instance records the release's checksum and a fingerprint of the routines as loaded, so a later change to them (a rollback) is reloaded
+  - step 9 also loads the release's stored procedures (us3_procedures.sql), then its row-version triggers (us3_row_version_triggers.sql), into each instance whose procedures or triggers are not this release's, with the instance's own account, which is then the triggers' definer; _dbutils_procedures_checksum() in the instance records the release's checksum and a fingerprint of the routines and triggers as loaded, so a later change to them (a rollback) is reloaded
+  - stage2 (and dbmigrate's stage3) follow us3_sql's loading order: us3.sql, the data, text repair and content checks, the procedures, then us3_counter_reset.sql and us3_row_version_triggers.sql, so imported versions and attribution are kept and new ones start above them. stage1 exports data without triggers. Before the data, they drop the link tables' primary keys and the unique solution GUID, which an older dump's duplicates would break; after it, they make the same repairs and backfills as the in-place migration, which put those keys back, and they stop before recording the triggers as loaded when any versioned table lacks its columns or triggers
   - that account then defines the routines, and timestamp2UTC() reads mysql.time_zone_name with its definer's privileges, so instance_grants.php (stage2 here, and dbmigrate's stage3) grants the instance's account SELECT on it; on a host set up before, `php uslims_permissions.php --time-zone-grants --time-zone-grants-fix` grants it to every account that defines, or can create, routines in an instance's database, through a global, database or database-pattern grant or a role, and reports routines whose definer has no account or is at a host name, which fail whatever is granted (ultrascan-tickets#1447)
   - migrate_people_audit_utc.php runs the migration by itself, with none of uslims_upgrade.php's or stage2's other machinery: for a host already upgraded in-place before step 9 existed, or to fix one dbinstance by hand
 
 ## Tests
 
 `tests/run.sh` runs regression tests in throwaway containers (docker or podman), on OL8 with MariaDB 10.3 and PHP 7.4 and on OL10 with MariaDB 10.11 and PHP 8.3. They never touch a real server. See `tests/README.md`.
+
+## New instance credentials and upgrades
+
+The host credential migration creates `~us3/lims/.us3lims-web.ini` for
+`gfac` and optional `globalstats`. If the host INI has a `newus3` password,
+it also creates `~us3/lims/.us3lims-newinst.ini` with just that password.
+Both files use mode 0640 and the configured web group. A rerun adds a
+missing file without overwriting either existing file. Update the local
+newinst configuration from its template and verify registry access before
+restricting the host INI to mode 0600.
+
+Use a unique database owner per instance. The web and token migrations
+and the importers check existing runtime logins on localhost and % against
+the credentials derived for that instance. If ownership cannot be verified,
+check for a shared owner or a previous password change before retrying.

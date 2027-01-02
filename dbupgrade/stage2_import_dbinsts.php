@@ -134,12 +134,18 @@ and edit with appropriate values
             
 require "../utility.php";
 require_once "../instance_grants.php";
+require_once "../instance_import.php";
 require_once "../charset.php";
 require_once "../progress_db.php";
 $charset_failures = [];
 $charset_checked  = [];
+$import_failures = [];
 file_perms_must_be( $use_config_file );
 require $use_config_file;
+$missing_sql = access_checkout_problems( $limsdbpath );
+if ( $missing_sql ) {
+    error_exit( "Incomplete SQL checkout in $limsdbpath: " . implode( ', ', $missing_sql ) . ". Nothing was imported." );
+}
 
 # migrate_people_audit_created_at_to_utc() now lives in ../utility.php: both
 # this import pipeline and uslims_upgrade.php's in-place path call the same
@@ -292,6 +298,13 @@ progress_db_reader_end();
 if ( strlen( $errors ) ) {
     error_exit( "ERRORS (nothing was dropped):\n" . $errors . "Terminating" );
 }
+foreach ( $dumps as $db => $files ) {
+    echo "Checking imported rows for $db before replacement\n";
+    $issues = rehearse_instance_data( $db_handle, "mysql --defaults-file=$cwd/my.cnf -u root", $limsdbpath, $files[0], $charset_files[$db] );
+    if ( $issues ) {
+        error_exit( "$db: " . implode( "\n", $issues ) . "\nNo instance was dropped." );
+    }
+}
 echo "All dumps fit\n";
 echoline( '=' );
 
@@ -384,37 +397,10 @@ if ( get_yn_answer( "create dbinstances?" ) ) {
             }
         }
         ## the grants were applied before the drop
-        $querys = [
-    "delete from $db.abstractCenterpiece"
-    ,"delete from $db.abstractRotor"
-    ,"delete from $db.bufferComponent"
-    ,"delete from $db.editedData"
-    ,"delete from $db.lab"
-    ,"delete from $db.rotor"
-    ,"delete from $db.rotorCalibration"
-        ];
-        foreach ( $querys as $q ) {
-    # echo "query: $q\n";
-            check_db();
-            $res = mysqli_query( $db_handle, $q );
-            if ( !$res ) {
-                error_exit( "db query failed : $q\ndb query error: " . mysqli_error($db_handle) );
-            }
-        }
-        ## So the next uslims_upgrade.php --apply does not load them again. Recorded as the instance
-        ## account, which reads the routines as that check does (a non-definer sees no bodies).
-        $inst_link = @mysqli_connect( $dbhost, $dbuser, $dbpasswd, $db );
-        if ( !$inst_link || !record_instance_procedures_marker( $inst_link, $db, $limsdbpath ) ) {
-            echo "note: could not record $db's stored procedures as this release's; the next uslims_upgrade.php --apply reloads them\n";
-        }
-        if ( $inst_link ) {
-            mysqli_close( $inst_link );
-        }
-
-        # The data-only dump carries rows for objects us3.sql does not define.
         check_db();
-        if ( !prepare_imported_instance_schema( $db_handle, $db ) ) {
-            error_exit( "could not prepare $db for import: " . mysqli_error( $db_handle ) );
+        list( $relaxed, $why ) = prepare_instance_data_load( $db_handle, $db, $charset_files[ $db ] );
+        if ( !$relaxed ) {
+            error_exit( "could not prepare $db for import: $why" );
         }
 
         $cmds = [
@@ -441,12 +427,13 @@ if ( get_yn_answer( "create dbinstances?" ) ) {
             $charset_failures[ $db ] = $charset_problems;
         }
 
-        ## The routines after the repair and the content check
-        $c = "cd $limsdbpath && mysql --defaults-file=$cwd/my.cnf -u root $db < us3_procedures.sql";
-        echo "running: $c\n";
-        $res = run_cmd( $c );
-        if ( trim( $res ) != '' ) {
-            echo "command returns: $res\n";
+        $error = finish_instance_data_load( $db, $limsdbpath, "mysql --defaults-file=$cwd/my.cnf -u root $db",
+                                            $dbhost, $dbuser, $dbpasswd );
+        ## The old database is already gone, so the import carries on with this instance's
+        ## remaining steps and the other instances, and lists what is left at the end
+        if ( $error !== '' ) {
+            echo "ERROR: $db: $error\n";
+            $import_failures[ $db ] = $error;
         }
 
         # The writer's own zone, captured at export time (stage1), not
@@ -510,6 +497,16 @@ if ( count( $dbnames_skipped ) ) {
     echo "Left untouched this run: " . implode( ' ', $dbnames_skipped ) . "\n"
        . "Any of these not yet upgraded is still on its old schema and character set, with its\n"
        . "double-encoded text unrepaired, until a later upgrade converts it.\n";
+}
+
+if ( !empty( $import_failures ) ) {
+    echoline();
+    echo "Import incomplete in " . count( $import_failures ) . " instance(s); fix each as named,"
+       . " then run uslims_upgrade.php --apply:\n";
+    foreach ( $import_failures as $db => $error ) {
+        echo "  $db: $error\n";
+    }
+    exit( 1 );
 }
 if ( !empty( $charset_failures ) ) {
     exit( 1 );

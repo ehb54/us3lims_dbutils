@@ -25,6 +25,12 @@ function report_text() {
     global $reports;
     return implode( "\n", array_map( function ( $r ) { return "[{$r[0]}] {$r[1]}"; }, $reports ) );
 }
+## uslims_upgrade.php's own writer keeps a backup; the test needs only the write.
+function write_file( $path, $contents ) {
+    global $changes;
+    file_put_contents( $path, $contents );
+    $changes++;
+}
 function must( $h, $sql ) {
     $r = mysqli_query( $h, $sql );
     if ( !$r ) {

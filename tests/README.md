@@ -16,8 +16,9 @@ It exits non-zero if a test fails. The first run builds the images, `us3lims-dbu
 
 | Mounted at | What | Default | Used by |
 |---|---|---|---|
-| `/us3_sql` | the checkout itself, as it is: the standard (utf8mb4) | `US3_SQL_DIR` | `charset_test.php`, `stage2_skip_db_test.sh`, `dbupgrade_progress_test.sh` |
+| `/us3_sql` | the checkout itself, as it is: the standard (utf8mb4) with row versions, the claim clock, access and session tables and grant tools | `US3_SQL_DIR` | `row_versions_test.php`, `web_account_test.php`, `token_accounts_test.php`, `host_migrations_test.php`, `charset_test.php`, `stage2_skip_db_test.sh`, `dbupgrade_progress_test.sh` |
 | `/us3_sql_base` | `US3_SQL_BASE_REF` from that checkout (`git archive`): a latin1 instance | `dfa9746`, us3_sql's last latin1 commit (main just before ehb54/us3_sql#62 made it utf8mb4) | `charset_test.php`, `dbupgrade_progress_test.sh` |
+| `/us3_sql_row_base` | `US3_SQL_ROW_BASE_REF` before row versions, including co-sedimenting buffers | `09db803` | `row_versions_test.php` |
 | `/us3_sql_prev` | `US3_SQL_PREV_REF` from that checkout (`git archive`): the previous release's | `origin/release-2026-Q3` | `stage2_skip_db_test.sh` |
 
 `US3_SQL_BASE_REF` overrides the base, for example `US3_SQL_BASE_REF=origin/release-2026-Q3 tests/run.sh`. It must be a latin1 us3_sql: the test needs one as its "before" state. When the checkout lacks the base's commit (a shallow or older clone), `tests/run.sh` stops before any test, exit 1, naming the commit to fetch, rather than skipping `charset_test.php`; so it does for a previous release's ref it can't archive. The other tests use no us3_sql.
@@ -39,6 +40,31 @@ The container starts two servers with `skip-name-resolve`, as config-lims-databa
   - with a password policy that rejects every password, each grant is reported as error 1819;
   - neither report holds any part of a password.
 
+## web_account_test.php
+
+The `instance_web_account` migration on an instance upgraded in place. The tests check that:
+
+- a dry run lists the work and changes nothing;
+- applying creates `<dbuser>_web`, which connects with the derived password, reads `people`, updates a contact field and opens a sign-in through its procedure, and cannot change a role, a password, the schema, delete a person or read the sign-in table;
+- the overlay names the web account and keeps the owner for the tools;
+- a rerun finds nothing to do, a changed grant set is granted again, a missing root password is reported, and a legacy configuration gets a note.
+
+The import checks cover all three runtime logins, the destination issuer registration,
+a failed grant generator and a missing token procedure. The SQL checkout must include
+`tools/web_runtime_account.sh` and `tools/web_runtime_grants.sh`.
+
+## host_migrations_test.php
+
+The `host_web_credentials` and `host_operator_list` migrations, and the PAM name check in `uslims_permissions.php`. The tests check that:
+
+- the web credential file gets only `[gfac]` and `[globalstats]`, with mode 0640, and the host file is left as it was;
+- the registry password goes into a separate mode 0640 newinst file even on a host with an existing web file;
+- an existing web file and an operator-set `$host_operators` are never replaced, and a rerun changes nothing;
+- the operator list holds the level 5 emails of every instance, and is not written at all when an instance cannot be read;
+- a name that could reach a service account or carries a quote is refused for a grant check or fix.
+
+It needs `US3_SQL_DIR` only to decide whether to run its database part.
+
 ## charset_test.php
 
 The move to utf8mb4 (`charset.php`, `uslims_charset.php`, dbupgrade stage1 and stage2, dbmigrate stage2 and stage3). The source is a latin1 instance built from `US3_SQL_BASE_DIR`, holding text as each client writes it: UTF-8 sent over a latin1 connection (a name, four-byte text, a 600-byte value), real latin1, text copied into a utf8mb4 audit column, and two names equal under utf8mb4_unicode_ci. The tests check that:
@@ -46,16 +72,16 @@ The move to utf8mb4 (`charset.php`, `uslims_charset.php`, dbupgrade stage1 and s
 - the report lists each database's default, engines, character sets and collations;
 - the check finds the columns holding UTF-8 (the long value too), leaves real latin1 out of the repair, shows samples of the rows converted as latin1 (in a repaired column too), reports the copied audit text, and finds the colliding names; `--check` exits 1 on them, and `--keep-text` keeps a column;
 - the export stops on the collision before anything is written;
-- after a utf8mb4 dump and a load into an instance built from `US3_SQL_DIR`, the repair restores the UTF-8 text (signed GMP e-signature records too), leaves real latin1 and the audit text as they were, keeps the ON UPDATE timestamps, adds no audit row, and the content matches the export's fingerprints; the routines then load;
+- after a utf8mb4 dump and a load into an instance built from `US3_SQL_DIR`, the repair restores the UTF-8 text (signed GMP e-signature records too), leaves real latin1 and the audit text as they were, keeps the ON UPDATE timestamps, adds no audit row, and the content matches the export's fingerprints; the routines and the row-version steps then load and complete; with the routines loaded first, the evidence triggers refuse the repair;
 - the import preflight refuses a TEXT value that would no longer fit once loaded as utf8mb4, and passes values that fit;
 - the fingerprint digest is an exact integer, the same for an InnoDB table and a MyISAM copy filled in reverse order;
 - the collision check finds values equal only as loaded (before the repair) and values equal in a prefix key;
 - a changed row and a missing row are reported per table; a package without the repair list is refused, the refusal saying to export it with this release's dbutils;
-- the stages run the checks before writing anything and the repair after the utf8mb4 load and before the routines;
+- the stages run the checks before writing anything and the repair after the utf8mb4 load and before the triggers;
 - `--convert-shared` leaves every table converted before a failed ALTER repaired;
 - `--convert-shared` is a dry run by default, stops on a collision before any change, converts the text columns keeping type, default, comment and ON UPDATE timestamps, leaves a JSON column as utf8mb4_bin, repairs the UTF-8, and changes nothing on a second run.
 
-It needs `US3_SQL_DIR` (us3_sql with the standard) and `US3_SQL_BASE_DIR` (us3_sql before it), which tests/run.sh mounts.
+It needs `US3_SQL_DIR` and `US3_SQL_BASE_DIR`, as row_versions_test.php does.
 
 ## upgrade_log_test.sh
 
@@ -87,8 +113,8 @@ The `--quiet` checks are in `upgrade_log_test.sh`: `--check --quiet` prints no `
 
 Runs as root in the same images, with `US3_SQL_DIR` mounted (skipped without it), against a server with `skip-name-resolve`, no PAM and a global time zone of +02:00. The instance `uslims3_tz` has its accounts as `instance_grants.php` made them before #1447: ALL on its database at localhost and '%', us3php's ALL, and a desktop user with EXECUTE only. Step 9 is `migrations/4.3.0_instance_procedures.php`, run with `uslims_upgrade.php`'s own `report()`, `report_input()` and `time_zone_grants_remedy()`. Everything below runs twice: without the server's time zone tables, then with them loaded (`mysql_tzinfo_to_sql`). The tests check that:
 
-- loaded with the instance's account, as step 9 loaded them before, the procedures are defined by it, and `timestamp2UTC()` fails with error 1142 on mysql.time_zone_name, called by that account or by the desktop user;
-- step 9 then sees the procedures as this release's and reports an `[input]` naming the definer and `php uslims_permissions.php --time-zone-grants --time-zone-grants-fix`, so `--apply`'s check pass refuses;
+- with older SQL that reads `mysql.time_zone_name` directly, both the definer and the desktop user see error 1142 without the grant. Step 9 reports the definer and the command to repair the grant, and its check pass refuses to proceed.
+- with the access release's `CONVERT_TZ` implementation, both users get UTC after `config()` without that grant. Step 9 recognizes the working routine and requests no corrective action.
 - `uslims_permissions.php --time-zone-grants` names both instance accounts, leaves out us3php and the desktop user, doesn't stop at the PAM check, exits 1 and changes nothing;
 - `--time-zone-grants --time-zone-grants-fix` grants both SELECT on mysql.time_zone_name, keeping their grants and password; `timestamp2UTC()` then runs for the instance's account and the desktop user: before `config()` it gives NULL without the tables (its `@UTC_DIFF` fallback) and the converted time with them, and after `config()` UTC either way. Step 9 then finds it runs and has nothing to do; a second run finds the grants and grants nothing;
 - with the procedures defined by root and not this release's, and the grant revoked, step 9's check and apply report an `[input]` naming the account that would define them and the command, and load nothing: root still defines `timestamp2UTC()`, which still runs. Once granted, the check has the load to do, and the apply loads them with the instance's account and finds `timestamp2UTC()` runs;
@@ -258,8 +284,8 @@ Runs as root in the same images, with us3_sql mounted as for `charset_test.php`.
 
 Then both stages run on three latin1 instances built from the latin1 us3_sql (`/us3_sql_base`): one with 40 MB of raw data and 60,000 models, one nearly empty, one with UTF-8 stored in latin1.
 
-- to a log: both exit 0, with no carriage return; each long phase ends with a line at 100% with the time it took, the place (i/n) and, as fits the phase, the bytes and their rate, the rows per second, or all its tables: stage1's character set check and record counts (one line for the 3 databases), each export, fingerprints and compression, the package; stage2's extraction, the reading of the dumps, each import and content check, the record counts. An export's line comes between its `starting:` and `complete:` lines; each source table retains its record count, new tables are empty except for the version sequence's one row, and the content matches the export's fingerprints;
-- the same instances through the base's dbutils (`BASE_REF`, from /repo's git; by default the revision before the one that added `progress_db.php`, which has no progress lines whatever comes after it, and a failure when that revision isn't in the clone, as in a shallow one): the same exit statuses; the output, without the progress lines, line for line; the package's file list and contents (excluding dump dates and checking counters against the source server because the historical exporter omitted some counters); the imported databases including routines and triggers, adjusting only the expected procedure marker for the trigger definitions; the import's record counts; and, with each stage under PHP's default `memory_limit` of 128M, a peak memory within 2 MiB of the base's (PHP takes memory in 2 MiB pieces);
+- to a log: both exit 0, with no carriage return; each long phase ends with a line at 100% with the time it took, the place (i/n) and, as fits the phase, the bytes and their rate, the rows per second, or all its tables: stage1's character set check and record counts (one line for the 3 databases), each export, fingerprints and compression, the package; stage2's extraction, the reading of the dumps, each import and content check, the record counts. An export's line comes between its `starting:` and `complete:` lines; each source table retains its record count, new tables are empty except for one version sequence row, 12 policy records and one session issuer, and the content matches the export's fingerprints;
+- the same instances through the base's dbutils (`BASE_REF`, from /repo's git; by default `502cfdf`, the access upgrade with the same schema and no progress output, and a failure when that revision isn't in the clone, as in a shallow one): the same exit statuses; the output line for line after accounting for progress lines and the expected pre-replacement rehearsal and repair messages; the package's file list and contents (excluding dump dates and checking counters against the source server because the historical exporter omitted some counters); the imported databases including routines and triggers, adjusting the procedure marker only for older baselines without trigger checksums and verifying the foreign-key completion record and destination web and token grant checksums separately; the import's record counts; and, with each stage under PHP's default `memory_limit` of 128M, a peak memory within 2 MiB of the base's (PHP takes memory in 2 MiB pieces);
 - on a terminal: each phase's line is redrawn in place up to 100%, no wider than the terminal less one column, and the stages' own lines are those they write to a log;
 - stage2 with `--skip-db` (#1446): the place (i/n) and the totals count only the dbinstances it processes, and no progress line names the one it skips.
 

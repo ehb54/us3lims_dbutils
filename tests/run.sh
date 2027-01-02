@@ -26,7 +26,7 @@ rc=0
 # base is us3_sql's last latin1 commit: main just before ehb54/us3_sql#62 made it utf8mb4 (dfa9746, us3_sql
 # 96a3028^1). The stage2 --skip-db test (tests/stage2_skip_db_test.sh) needs the previous release's too
 # (US3_SQL_PREV_REF, default origin/release-2026-Q3). The dbupgrade progress test compares the stages with the
-# base's (BASE_REF in this repo's git, default the revision before the one that added progress_db.php).
+# base's (BASE_REF in this repo's git, default the access upgrade before progress was merged).
 US3_SQL_DIR=${US3_SQL_DIR:-$PWD/../../../../../docker/mariadb/sql}
 US3_SQL_LATIN1_REF=dfa97464722758fa279a17d5a0badf1daf3c4b1a
 SQL_MOUNTS=()

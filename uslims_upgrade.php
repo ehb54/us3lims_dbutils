@@ -84,8 +84,8 @@ gives the whole procedure, in this order:
        root from a login shell ("sudo -i"), "php uslims_git_info.php --update-pull all
        --update-pull-build".
     7. With SQL #49 and #55, skip this step on a compatible in-place upgrade.
-       Do not use stage1/stage2 or dbmigrate with that schema until dbutils #77
-       is installed. An incompatible rebuild can fail after dropping the instance.
+       Use this release’s stage1/stage2 or dbmigrate for rebuilds. Older loaders
+       lack the import preflight. An incompatible rebuild can fail after dropping the instance.
        For supported rebuilds run dbupgrade's stage1_export_dbinsts.php and stage2_import_dbinsts.php: stage2 puts
        every instance on the release's schema (us3.sql), which step 9 checks, and converts
        it to utf8mb4.
@@ -504,13 +504,9 @@ $us3bin    = "$us3_home/lims/bin";
 
 ## The web code runs as the PHP-FPM pool user when there is one (us3 on
 ## Ansible-built hosts), else as the web server account.
+$pool_group = '';
 if ( $web_user === '' ) {
-    foreach ( array_merge( glob( '/etc/php-fpm.d/*.conf' ) ?: [], glob( '/etc/php/*/fpm/pool.d/*.conf' ) ?: [] ) as $pool ) {
-        if ( preg_match( '/^\s*user\s*=\s*(\S+)/m', (string) @file_get_contents( $pool ), $m ) ) {
-            $web_user = $m[ 1 ];
-            break;
-        }
-    }
+    [ $web_user, $pool_group ] = php_fpm_pool_account( array_merge( glob( '/etc/php-fpm.d/*.conf' ) ?: [], glob( '/etc/php/*/fpm/pool.d/*.conf' ) ?: [] ) );
 }
 if ( $web_user === '' ) {
     $web_user = posix_getpwnam( 'apache' ) ? 'apache' : 'www-data';
@@ -519,7 +515,7 @@ $web_entry = posix_getpwnam( $web_user );
 if ( !$web_entry ) {
     error_exit( "web account '$web_user' not found; use --web-user" );
 }
-$web_group = posix_getgrgid( $web_entry[ 'gid' ] )[ 'name' ];
+$web_group = $pool_group !== '' ? $pool_group : posix_getgrgid( $web_entry[ 'gid' ] )[ 'name' ];
 
 $listen_config = "$us3bin/listen-config.php";
 $gridctl_dir   = is_file( "$us3bin/gridctl/listen-config.php.template" ) ? "$us3bin/gridctl" : $us3bin;
@@ -915,7 +911,13 @@ function record_created( $path ) {
 ## $label rather than backup_path(): two accounts each have a known_hosts, and
 ## keying on the basename alone would have one overwrite the other.
 function backup_append_target( $path, $label ) {
-    global $append_backups;
+    global $append_backups, $written_backups;
+
+    ## A previous write_file() in this run already saved the original.
+    if ( isset( $written_backups[ $path ] ) ) {
+        $original = backup_path( $path );
+        return is_file( $original ) ? $original : '';
+    }
 
     if ( !isset( $append_backups ) ) {
         $append_backups = [];
@@ -2589,7 +2591,14 @@ if ( $stale ) {
 }
 
 if ( $inventory[ 'databases' ] ) {
-    $sql_problems = rv_checkout_problems( $stack['us3_sql'] );
+    foreach ( $inventory['paths'] as $label => $path ) {
+        $dir = $inventory['dirs'][$label];
+        if ( $path !== "$dir/config.php" && !account_overlay_supported( $dir ) ) {
+            error_exit( "$label: update dbinst in $dir before adding web and token account settings."
+                      . " Its loader does not accept all six overlay keys. Nothing was changed." );
+        }
+    }
+    $sql_problems = access_checkout_problems( $stack['us3_sql'] );
     if ( $sql_problems ) {
         error_exit( "Incomplete us3_sql checkout in " . $stack['us3_sql'] . ": " . implode( ', ', $sql_problems )
                   . ". Update the checkout and rerun. Nothing was changed" );
@@ -5050,6 +5059,14 @@ run_host_migrations( null, $required_version, $apply,
                       [ 'wwwpath' => $wwwpath, 'us3_home' => $us3_home ],
                       [ 'dbinst_base_common_dir_backfill' ] );
 
+## The web credential file and the host operator list the 4.3.0 pages read.
+run_host_migrations( null, $required_version, $apply,
+                      [ 'wwwpath' => $wwwpath, 'us3_home' => $us3_home, 'web_group' => $web_group ],
+                      [ 'host_web_credentials' ] );
+run_host_migrations( null, $required_version, $apply,
+                      [ 'wwwpath' => $wwwpath, 'instance_configs' => $instance_configs ],
+                      [ 'host_operator_list' ] );
+
 ## us3_sql's checkout: the dispatch tables' definitions.
 $sql_dir = "$us3_home/lims/database/sql";
 ## uslims_daily_backup.php's dump directory, where row versions look for a backup of each instance.
@@ -5130,13 +5147,16 @@ if ( !$instance_configs ) {
                                   [ 'dispatch_instance_tables' ] );
         ## Procedures and triggers are loaded only onto the release's schema, row versions included.
         $schema_mark = $failures;
-        run_instance_migrations( $conn, $cfg[ 'dbname' ], $required_version, $apply, $context,
-                                  [ 'instance_row_versions' ] );
-        run_instance_migrations( $conn, $cfg[ 'dbname' ], $required_version, $apply, $context,
-                                  [ 'instance_schema' ] );
-        if ( $failures === $schema_mark && !in_array( 'us3.sql', $sql_missing, true ) ) {
-            run_instance_migrations( $conn, $cfg[ 'dbname' ], $required_version, $apply, $context,
-                                      [ 'instance_procedures' ] );
+        ## Check the common schema first. A skipped instance may still need a rebuild.
+        ## Stop at the first failed prerequisite for this instance only.
+        if ( !in_array( 'us3.sql', $sql_missing, true ) ) {
+            foreach ( [ 'instance_schema', 'instance_row_versions', 'instance_access_tables',
+                        'instance_procedures', 'instance_web_account', 'instance_token_accounts' ] as $migration_id ) {
+                run_instance_migrations( $conn, $cfg[ 'dbname' ], $required_version, $apply, $context, [ $migration_id ] );
+                if ( $failures > $schema_mark ) {
+                    break;
+                }
+            }
         }
 
         mysqli_close( $conn );

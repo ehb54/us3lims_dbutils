@@ -216,6 +216,22 @@ text() { $Q "SELECT CONCAT(HEX(comment), ' ', CHAR_LENGTH(comment)) FROM $1.rawD
 [ "$($Q "SHOW TABLES IN uslims3_a LIKE 'autoflowAnalysisVelMwl'")" = autoflowAnalysisVelMwl ] && [ -z "$($Q "SHOW TABLES IN uslims3_skip LIKE 'autoflowAnalysisVelMwl'")" ] \
     && ok "the rebuilt instances have the release's tables; the skipped one does not" || bad "the release's tables"
 
+## Simulate a release missing the issuer procedure. The import must report the
+## affected instance and exit unsuccessfully. The next run uses the full release.
+[ "$($Q "SELECT COUNT(DISTINCT User) FROM mysql.user WHERE User IN ('ua_web','ua_tokiss','ua_toksave')")" = 3 ] \
+    && ok "stage2 provisions all three runtime accounts" || bad "missing runtime accounts"
+cp -R /us3_sql "$work/incomplete-sql" || exit 1
+printf '\nDELIMITER ;\nDROP PROCEDURE create_session_for;\n' >> "$work/incomplete-sql/us3_procedures.sql"
+ln -sfn "$work/incomplete-sql" /home/us3/lims/database/sql
+rm -rf import-testhost-*
+sleep 1
+stage2 --db uslims3_b testhost
+rc=$?
+ln -sfn /us3_sql /home/us3/lims/database/sql
+[ "$rc" = 1 ] && grep -q "uslims3_b: session token accounts: .*create_session_for" "$out/stage2.out" \
+    && ok "token failure names the instance and returns exit 1" || { bad "token failure (exit $rc)"; tail -15 "$out/stage2.out"; }
+hasnt "$out/stage2.out" "ubpw" "the failed import keeps the owner password out of its output"
+
 ## stage2 --db: only the named instance
 rm -rf import-testhost-*
 sleep 1
@@ -291,7 +307,8 @@ for d in uslims3_a uslims3_b; do
 done
 check_skipped_schema --check "$C" "$rc"
 
-php upgrade_step9.php --apply --web-user us3 > "$out/apply.out" 2>&1
+# The rebuilt instances need the restricted web and session accounts.
+DBPW=rootpw php upgrade_step9.php --apply --web-user us3 > "$out/apply.out" 2>&1
 rc=$?
 A=$out/apply.out
 grep -q "Per-instance catch-up (the test" "$A" && ok "--apply is not refused by the FAIL and reaches step 9" || { bad "--apply reaches step 9 (exit $rc)"; tail -20 "$A"; }

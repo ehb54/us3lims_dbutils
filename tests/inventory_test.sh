@@ -131,6 +131,15 @@ repo $WWW/uslims3_P us3lims_dbinst
 plain $WWW/uslims3_P uslims3_P 127.0.0.1
 repo $WWW/uslims3_O us3lims_dbinst
 shim $WWW/uslims3_O uslims3_O
+# The overlay tenant must support the six account settings checked before SQL.
+mkdir -p "$WWW/uslims3_O/lib"
+cat > "$WWW/uslims3_O/lib/dbinst_config_loader.php" <<'PHP'
+<?php
+function us3_dbinst_config_overlay_optional_types() {
+    return array_fill_keys( [ 'web_dbusername', 'web_dbpasswd', 'lims_token_issuer_user',
+        'lims_token_issuer_password', 'token_save_user', 'token_save_password' ], 'string' );
+}
+PHP
 mkdir -p /home/us3/lims/etc/config/instances
 cat > /home/us3/lims/etc/config/dbinst-base.v1.php <<'PHP'
 <?php

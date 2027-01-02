@@ -374,7 +374,7 @@ function row_version_preflight( $conn, $db, array $manifest, array $context ) {
         $schema = release_instance_schema( $context[ 'sql_dir' ] );
         $missing = $schema === null ? null
                  : instance_schema_mismatches( $conn, $db, $schema, array_merge( dispatch_tables_newer_than_schema_revs(),
-                                               row_version_added_objects(),
+                                               row_version_added_objects(), web_account_added_objects(), session_token_tables( $context[ 'sql_dir' ] ),
                                                [ 'people_audit.created_at_utc' ] ) );
         if ( $missing === null ) {
             $problems[] = "could not compare $db with the release's us3.sql";
@@ -391,28 +391,7 @@ function row_version_preflight( $conn, $db, array $manifest, array $context ) {
         }
     }
 
-    $problems = array_merge( $problems, rv_orphan_problems( $conn, $db, true ) );
-
-    ## Data the migration cannot repair by itself
-    foreach ( row_version_link_keys() as $t => $key ) {
-        if ( !isset( $info[ $t ] ) || rv_has_primary_key( $conn, $db, $t ) ) {
-            continue;
-        }
-        $k   = implode( ', ', $key );
-        $all = implode( ', ', rv_columns( $conn, $db, $t ) );
-        $differ = rv_value( $conn, "SELECT COUNT(*) FROM ( SELECT $k FROM ( SELECT DISTINCT $all FROM `$db`.`$t` ) d"
-                                 . " GROUP BY $k HAVING COUNT(*) > 1 ) x" ); // NOSONAR names come from this file
-        if ( (int) $differ > 0 ) {
-            $problems[] = "$db.$t has $differ key(s) shared by rows that differ in other columns; decide which row to keep";
-        }
-    }
-    if ( isset( $info[ 'solution' ] ) ) {
-        $dups = rv_rows( $conn, "SELECT solutionGUID, GROUP_CONCAT( solutionID ORDER BY solutionID ) FROM `$db`.solution"
-                              . " WHERE solutionGUID IS NOT NULL AND solutionGUID <> '' GROUP BY solutionGUID HAVING COUNT(*) > 1 LIMIT 20" );
-        foreach ( (array) $dups as $d ) {
-            $problems[] = "$db.solution: solutions {$d[1]} share GUID {$d[0]}; merge them or give one a new GUID";
-        }
-    }
+    $problems = array_merge( $problems, rv_data_problems( $conn, $db ) );
 
     ## Nobody else connected to the instance. The instance account sees only its own sessions, so
     ## the caller's connection with PROCESS (process_conn) is used when there is one.
@@ -965,4 +944,37 @@ function row_version_problems( $conn, $db, array $manifest, $with_triggers, $sql
 
 function row_version_data_steps() {
     return [ 'report-links', 'run-reservations', 'history-stages', 'foreign-keys' ];
+}
+
+
+## Shared by the in-place preflight and the stage2 rehearsal of the exported data.
+function rv_data_problems( $conn, $db ) {
+    $problems = rv_orphan_problems( $conn, $db, true );
+
+    ## Data the migration cannot repair by itself
+    foreach ( row_version_link_keys() as $t => $key ) {
+        if ( rv_has_primary_key( $conn, $db, $t ) ) {
+            continue;
+        }
+        $k   = implode( ', ', $key );
+        $all = implode( ', ', rv_columns( $conn, $db, $t ) );
+        $differ = rv_value( $conn, "SELECT COUNT(*) FROM ( SELECT $k FROM ( SELECT DISTINCT $all FROM `$db`.`$t` ) d"
+                                 . " GROUP BY $k HAVING COUNT(*) > 1 ) x" ); // NOSONAR names come from this file
+        if ( $differ === null ) {
+            $problems[] = "could not check duplicate links in $db.$t";
+        } elseif ( (int) $differ > 0 ) {
+            $problems[] = "$db.$t has $differ key(s) shared by rows that differ in other columns; decide which row to keep";
+        }
+    }
+    if ( rv_columns( $conn, $db, 'solution' ) ) {
+        $dups = rv_rows( $conn, "SELECT solutionGUID, GROUP_CONCAT( solutionID ORDER BY solutionID ) FROM `$db`.solution"
+                              . " WHERE solutionGUID IS NOT NULL AND solutionGUID <> '' GROUP BY solutionGUID HAVING COUNT(*) > 1 LIMIT 20" );
+        if ( $dups === null ) {
+            $problems[] = "could not check duplicate solution GUIDs in $db";
+        }
+        foreach ( (array) $dups as $d ) {
+            $problems[] = "$db.solution: solutions {$d[1]} share GUID {$d[0]}; merge them or give one a new GUID";
+        }
+    }
+    return $problems;
 }
