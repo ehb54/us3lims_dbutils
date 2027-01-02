@@ -152,6 +152,14 @@ U=$work/dbutils
 B=$U
 install /repo "$B"
 fixture
+# The historical exporter omitted counters such as AUTO_INCREMENT=1.
+# Capture live values before export independently of either exporter.
+for db in uslims3_alpha uslims3_beta uslims3_gamma; do
+    sql "SELECT CONCAT('alter table ', TABLE_NAME, ' auto_increment=', AUTO_INCREMENT, ';')
+         FROM information_schema.TABLES WHERE TABLE_SCHEMA='$db' AND AUTO_INCREMENT IS NOT NULL
+         AND TABLE_TYPE='BASE TABLE' ORDER BY TABLE_NAME" > "$work/$db.sql" || exit 1
+    [ -s "$work/$db.sql" ] || exit 1
+done
 stage 1 "$B" "$work/s1.log"
 stage 2 "$B" "$work/s2.log"
 [ "$(cat "$work/s1.log.rc")" = 0 ] && ok "log: stage1 exits 0" || { bad "log: stage1 exited $(cat "$work/s1.log.rc")"; tail -30 "$work/s1.log"; }
@@ -180,8 +188,20 @@ has "$work/s2.log" "^repaired uslims3_gamma\.people\.fname: 1 rows$" "log: the U
 awk '/^starting: exporting uslims3_alpha to /{a=NR} /^  export 1\/3 uslims3_alpha 100\.0%/{b=NR} /^complete: exporting uslims3_alpha to /{c=NR}
      END { exit !( a && b > a && c > b ) }' "$work/s1.log" \
     && ok "log: an export's last line comes between its starting and complete lines" || bad "log: the export's line is out of place"
-diffs=$(grep -A2 '^diff export-testhost-uslims3_.*-record-counts.txt import-' "$work/s2.log" | grep -c '^[<>]')
-[ "$diffs" = 0 ] && ok "log: the record counts match" || bad "log: the record counts differ ($diffs lines)"
+# Check every source count and the one populated sequence on a versioned instance.
+versioned=0
+[ -f /us3_sql/us3_row_versions.sql ] && versioned=1
+for name in alpha beta gamma; do
+    counts=testhost-uslims3_$name-record-counts.txt
+    awk -v versioned="$versioned" '
+        NR == FNR { old[$1] = $2; next }
+        $1 in old { if (old[$1] != $2) bad=1; delete old[$1]; next }
+        $1 == "us3_row_version_seq" && $2 == 1 { seq++; next }
+        $2 != 0 { bad=1 }
+        END { exit (bad || length(old) || seq+0 != versioned) }
+    ' "$B"/dbupgrade/import-testhost-*/"export-$counts" "$B"/dbupgrade/import-testhost-*/"import-$counts" \
+        && ok "log: $name preserves source counts and expected seeds" || bad "log: $name record counts differ"
+done
 package "$B" "$work/branch-package"
 databases "$work/branch-databases.sql"
 mkdir -p "$work/branch-counts" && cp "$B"/dbupgrade/import-testhost-*/import-testhost-*-record-counts.txt "$work/branch-counts/"
@@ -222,10 +242,26 @@ if [ -n "$BASE_REF" ] && git -c safe.directory='*' -C /repo rev-parse -q --verif
     package "$A" "$work/base-package"
     cmp -s "$work/base-package.list" "$work/branch-package.list" && ok "the package lists the base's files, in its order" \
         || { bad "the package's files differ from the base's:"; diff "$work/base-package.list" "$work/branch-package.list"; }
+    for db in uslims3_alpha uslims3_beta uslims3_gamma; do
+        cp "$work/$db.sql" "$work/base-package/export-testhost-$db-autoincrements.sql" || exit 1
+    done
     diff -r "$work/base-package" "$work/branch-package" > "$work/package.diff" \
-        && ok "every file in the package is the base's: dumps, record counts, repair lists and fingerprints, autoincrements, time zones" \
+        && ok "the exported counters match the source and all other files match the base" \
         || { bad "the package's files differ from the base's:"; short < "$work/package.diff"; }
     databases "$work/base-databases.sql"
+    # Update only the release half of each expected marker. The base hashed
+    # procedures alone, while the release also hashes the trigger definitions.
+    if [ -f /us3_sql/us3_row_version_triggers.sql ]; then
+        read -r old new < <(php -r '
+            require "/repo/utility.php";
+            $sql = sql_file_expanded("/us3_sql", "us3_procedures.sql");
+            $triggers = file_get_contents("/us3_sql/us3_row_version_triggers.sql");
+            if (!$sql || !$triggers) exit(1);
+            echo hash("sha256", $sql), " ", hash("sha256", $sql . $triggers), PHP_EOL;
+        ') || exit 1
+        [ "$(grep -c "RETURN '$old:" "$work/base-databases.sql")" = 3 ] || bad "expected three legacy procedure markers"
+        sed -i "s/RETURN '$old:/RETURN '$new:/" "$work/base-databases.sql"
+    fi
     cmp -s "$work/base-databases.sql" "$work/branch-databases.sql" && ok "the imported databases are the base's, routines and triggers included" \
         || { bad "the imported databases differ from the base's:"; diff "$work/base-databases.sql" "$work/branch-databases.sql" | short; }
     mkdir -p "$work/base-counts" && cp "$A"/dbupgrade/import-testhost-*/import-testhost-*-record-counts.txt "$work/base-counts/"

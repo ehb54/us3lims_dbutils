@@ -261,6 +261,26 @@ awk '
 [ "$(grep -c fixture_step_nine upgrade_step9.php)" = 2 ] && [ "$(grep -c fixture_none upgrade_step9.php)" = 1 ] \
     && ok "the copy of uslims_upgrade.php jumps to step 9" || { bad "the copy of uslims_upgrade.php: its anchors moved"; exit 1; }
 
+# Check every failure belongs to the skipped instance's schema and
+# reconcile the summary with its diagnostics, including row-version checks.
+check_skipped_schema() {
+    local mode=$1 log=$2 rc=$3 count
+    count=$(grep -c '\[FAIL' "$log")
+    has "$log" "[FAIL ] uslims3_skip (uslims3_skip): not on this release's schema" "$mode: step 9 refuses the skipped instance"
+    local line prefix="[FAIL ] uslims3_skip (uslims3_skip):"
+    while IFS= read -r line; do
+        case "$line" in
+            *"$prefix not on this release's schema"*|\
+            *"$prefix row versions: uslims3_skip is not on the release's schema"*|\
+            *"$prefix row versions: uslims3_skip."*" is missing;"*|\
+            *"$prefix row versions not added; nothing was changed by this step") ;;
+            *) bad "$mode: unexpected failure: $line" ;;
+        esac
+    done < <(grep '\[FAIL' "$log")
+    [ "$rc" = 1 ] && grep -q "^SUMMARY failures=$count .*instance_failures=$count$" "$log" \
+        && ok "$mode exits 1 and counts all skipped-schema diagnostics" || bad "$mode exit $rc, $(grep ^SUMMARY "$log")"
+}
+
 php upgrade_step9.php --check --web-user us3 > "$out/check.out" 2>&1
 rc=$?
 C=$out/check.out
@@ -269,17 +289,13 @@ grep -q "Per-instance catch-up (the test" "$C" && ok "--check reaches step 9" ||
 for d in uslims3_a uslims3_b; do
     has "$C" "[ok   ] $d ($d): has this release's tables, columns and enum values (us3.sql)" "--check: $d is on the release's schema"
 done
-has "$C" "[FAIL ] uslims3_skip (uslims3_skip): not on this release's schema" "--check: step 9 fails the skipped instance"
-[ "$(grep -c '\[FAIL' "$C")" = 1 ] && ok "--check: that is its only FAIL" || { bad "--check FAILs: $(grep -c '\[FAIL' "$C")"; grep '\[FAIL' "$C"; }
-[ $rc = 1 ] && grep -q "^SUMMARY failures=1 .*instance_failures=1$" "$C" && ok "--check exits 1, SUMMARY failures=1 instance_failures=1" || { bad "--check exit $rc, $(grep ^SUMMARY "$C")"; }
+check_skipped_schema --check "$C" "$rc"
 
 php upgrade_step9.php --apply --web-user us3 > "$out/apply.out" 2>&1
 rc=$?
 A=$out/apply.out
 grep -q "Per-instance catch-up (the test" "$A" && ok "--apply is not refused by the FAIL and reaches step 9" || { bad "--apply reaches step 9 (exit $rc)"; tail -20 "$A"; }
-has "$A" "[FAIL ] uslims3_skip (uslims3_skip): not on this release's schema" "--apply: step 9 fails the skipped instance"
-[ "$(grep -c '\[FAIL' "$A")" = 1 ] && ok "--apply: that is its only FAIL" || { bad "--apply FAILs: $(grep -c '\[FAIL' "$A")"; grep '\[FAIL' "$A"; }
-[ $rc = 1 ] && grep -q "^SUMMARY failures=1 .*instance_failures=1$" "$A" && ok "--apply exits 1, SUMMARY failures=1 instance_failures=1" || bad "--apply exit $rc, $(grep ^SUMMARY "$A")"
+check_skipped_schema --apply "$A" "$rc"
 hasnt "$A" "Finish the upgrade in this order" "--apply prints no closing steps after the FAIL"
 [ "$($Q "SELECT created_at_utc FROM uslims3_skip.people_audit")" = 1 ] && ok "--apply converted the skipped instance's people_audit to UTC in place" \
     || { bad "the skipped instance's people_audit"; grep -i "uslims3_skip" "$A"; }

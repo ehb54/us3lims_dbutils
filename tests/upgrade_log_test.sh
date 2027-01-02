@@ -48,6 +48,7 @@ repo() { # $1 dir, $2 git|plain
 }
 repo /home/us3/lims/bin git
 repo /home/us3/lims/database/sql git
+source /repo/tests/upgrade_sql_fixture.sh
 repo /srv/www/htdocs/common git
 repo /srv/www/htdocs/uslims3 git
 repo /srv/www/htdocs/uslims3/uslims3_T git
@@ -85,7 +86,7 @@ grep -qE "webinfo is 4\.3\.0 \([0-9a-f]+\)" $out && ok "step 0 names a checkout 
 useradd -m usadmin 2>/dev/null
 SUDO_USER=usadmin USLIMS_UPGRADE_PREFLIGHT=batch php $UP --apply --web-user us3 > /var/tmp/apply.out 2>&1
 rc=$?
-[ $rc = 255 ] && ok "--apply stops at gridctl's contract (exit $rc)" || bad "--apply exit was $rc, not 255"
+[ $rc = 255 ] && ok "--apply stops at the checkout check (exit $rc)" || bad "--apply exit was $rc, not 255"
 dirs=$(ls -d $ETC/uslims_upgrade-backup-* 2>/dev/null)
 log=$dirs/report-${dirs##*/uslims_upgrade-backup-}.log
 if [ "$(echo "$dirs" | grep -c .)" != 1 ] || [ ! -f "$log" ]; then
@@ -101,7 +102,7 @@ else
     has "$log" "mariadb:  " "log records MariaDB"
     has "$log" "os:       " "log records the OS"
     has "$log" "us3_sql is 4.3.0 ($SQL_COMMIT)" "log has step 0 with commits"
-    has "$log" "gridctl is not the 4.3.0 contract" "log has error_exit's message"
+    has "$log" "$expected_error" "log has error_exit's message"
     has "$log" "Terminating due to errors." "log has the termination line"
     has "$log" "exit 255 (stopped before the end)" "log records how the run ended"
     # A second run keeps its own log next to the first.
@@ -140,7 +141,7 @@ uo() { php -r 'require "/var/tmp/uo.php"; echo us3_listen_unit_user_outcome( (in
     && bad "uslims_upgrade.php still prints the old services.php advice" || ok "the old services.php start and stop advice is gone"
 ! grep -nF 'php services.php restart' /repo/uslims_domain_info.php && grep -qxF 'systemctl restart us3-listen' /repo/uslims_domain_info.php \
     && ok "uslims_domain_info.php leaves the restart to root's systemctl restart us3-listen" || bad "uslims_domain_info.php still restarts through services.php"
-has /var/tmp/check-quiet.out "gridctl is not the 4.3.0 contract" "--check --quiet still prints the error that stops the run"
+has /var/tmp/check-quiet.out "$expected_error" "--check --quiet still prints the error that stops the run"
 echo 4.2.0 > /srv/www/htdocs/common/VERSION
 php $UP --check --quiet --web-user us3 > /var/tmp/check-quiet2.out 2>&1
 echo 4.3.0 > /srv/www/htdocs/common/VERSION
@@ -156,7 +157,7 @@ qlog=$(ls $ETC/uslims_upgrade-backup-*/report-*.log 2>/dev/null | head -1)
 if [ -f "$qlog" ]; then
     has "$qlog" "us3_sql is 4.3.0 ($SQL_COMMIT)" "--apply --quiet's report file keeps the [ok] lines"
     has "$qlog" "0. Stack code" "--apply --quiet's report file keeps the step headers"
-    has "$qlog" "gridctl is not the 4.3.0 contract" "--apply --quiet's report file has the error"
+    has "$qlog" "$expected_error" "--apply --quiet's report file has the error"
 else
     bad "--apply --quiet keeps a report file"
 fi
