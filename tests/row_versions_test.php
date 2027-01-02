@@ -537,7 +537,8 @@ check( value( $root, "SELECT COUNT(*) FROM rv_import2.protocolPerson" ) == 2, "i
 check( value( $root, "SELECT GROUP_CONCAT( reportID, ':', COALESCE( aprofileID, '-' ) ORDER BY reportID ) FROM rv_import2.autoflowReport" ) === '11:1,12:1,13:-,14:-',
        "import: reports linked" );
 check( value( $root, "SELECT COUNT(*) FROM rv_import2.autoflowStages WHERE reporting = 'COMPLETED'" ) == 2, "import: history runs got a stages row" );
-check( value( $root, "SELECT COUNT(*) FROM rv_import2.experimentRunReservation" ) == 2, "import: run IDs reserved" );
+check( value( $root, "SELECT GROUP_CONCAT( runID ORDER BY runID ) FROM rv_import2.experimentRunReservation WHERE personID = 2" ) === 'dup-run,one-run,other-run',
+       "import: one reservation per investigator and run ID, as for the in-place upgrade" );
 check( schema_shape( 'rv_import2' ) === $fresh, "import: the instance matches the fresh install" );
 check( count( row_version_steps_done( $root, 'rv_import2' ) ) === count( $steps ), "import: every step recorded" );
 
