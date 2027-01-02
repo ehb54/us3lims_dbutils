@@ -51,6 +51,8 @@ WWW=/srv/www/htdocs
 mkdir -p $WWW/uslims3/uslims3_demo
 cp -R /common $WWW/common
 GC=$WWW/common/global_config.php
+# A working checkout can link to the host config. Write only inside this fixture.
+if [ -L "$GC" ]; then unlink "$GC" || exit 1; fi
 cat > $GC <<'PHP'
 <?php
 $org_name = 'test host';

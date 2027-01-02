@@ -52,6 +52,8 @@ sql "GRANT ALL ON uslims3_tz.* TO 'us3php'@'localhost' IDENTIFIED BY 'us3php-pw'
      CREATE DATABASE uslims3_tz2;
      CREATE USER 'permadmin'@'127.0.0.1' IDENTIFIED BY 'permadmin-pw';
      GRANT ALL PRIVILEGES ON *.* TO 'permadmin'@'127.0.0.1' WITH GRANT OPTION" || exit 1
+# Triggers load with the routines, so both instances need tables.
+( cd /us3_sql && mysql --no-defaults --socket="$SOCK" -uroot uslims3_tz2 < us3.sql ) || exit 1
 # An account at a host name, made before a restart, so that the server ignores it, as on hosts that
 # older roles set up.
 sql "CREATE USER 'hn'@'db.example.org' IDENTIFIED BY 'hn-pw'" 2>&1 | grep -v -i warning
