@@ -20,7 +20,7 @@ return [
         ## Added in place by people_audit_utc, dispatch_instance_tables, instance_row_versions, instance_web_account and instance_token_accounts.
         $missing = instance_schema_mismatches( $conn, $db, $schema,
                                                array_merge( dispatch_tables_newer_than_schema_revs(), row_version_added_objects(),
-                                                            web_account_added_objects(), session_token_tables(), [ 'people_audit.created_at_utc' ] ) );
+                                                            web_account_added_objects(), session_token_tables( $context[ 'sql_dir' ] ), [ 'people_audit.created_at_utc' ] ) );
         if ( $missing === null ) {
             report( 'FAIL', "$label ($db): could not read its columns: " . reason( mysqli_error( $conn ) ) );
             return;

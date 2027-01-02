@@ -234,7 +234,10 @@ echoline();
 $extra_files = [];
 foreach ( $dbnames_used as $db => $val ) {
     $dumpfile = "$db-dump-$date.sql";
-    $cmd = "mysqldump --defaults-file=$myconf --single-transaction --quick --routines --triggers --events -u root $db > $dumpfile 2>> $logf";
+    ## The upgrade needs the snapshot's lower time bound, even after compression or a copy.
+    $started = time();
+    $cmd = "echo '-- dbutils dump started $started' > $dumpfile && "
+         . "mysqldump --defaults-file=$myconf --single-transaction --quick --routines --triggers --events -u root $db >> $dumpfile 2>> $logf";
     echo "starting: exporting $db to $dumpfile\n";
     backup_rsync_run_cmd( $cmd );
     if ( !file_exists( $dumpfile ) ) {
@@ -268,7 +271,7 @@ while ( $res && ( $row = mysqli_fetch_row( $res ) ) ) {
 }
 if ( $dispatch_tables ) {
     $dumpfile = "gfac_dispatch-dump-$date.sql";
-    echo "starting: exporting gfac dispatch tables to $dumpfile\n";
+    echo "starting: exporting job-tracking database dispatch tables to $dumpfile\n";
     backup_rsync_run_cmd( dispatch_backup_command( $myconf, $dispatch_tables, $dumpfile, $logf ) );
     if ( !file_exists( $dumpfile ) ) {
         backup_rsync_failure( "Error exporting '$dumpfile' terminating" );

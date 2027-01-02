@@ -110,7 +110,7 @@ PHP
 
 # The stack uslims_upgrade.php checks; gridctl has no bootstrap, so the upgrade stops after step 0.
 repo /home/us3/lims/bin us3lims_gridctl
-echo '<?php' > /home/us3/lims/bin/listen-config.php
+echo '<?php $class_dir = "/srv/www/htdocs/common/class/";' > /home/us3/lims/bin/listen-config.php
 repo /home/us3/lims/database/sql us3_sql
 repo /srv/www/htdocs/common us3lims_common
 mkdir -p /srv/www/htdocs/common/class
@@ -194,8 +194,27 @@ yes n | timeout 120 php uslims_domain_info.php > /var/tmp/dom.out 2>&1
 has /var/tmp/dom.out "OK: All completed metadata dbs match existing mysql dbs" "uslims_domain_info.php gets past the instance check"
 has /var/tmp/dom.out "$WWW/uslims3_O/config.php" "... and reads the overlay tenant's config"
 names_none /var/tmp/dom.out "uslims_domain_info.php"
-php uslims_clusters.php --list > /var/tmp/clu.out 2>&1
+# A pool has no legacy gateway key. Only the overlay tenant disables it.
+cat >> /srv/www/htdocs/common/global_config.php <<'PHP'
+$cluster_details['pool'] = [ 'active' => true, 'name' => 'pool', 'clusters' => [ 'node0' ] ];
+PHP
+for tenant in uslims3_P uslims3_O; do
+    cat > "$WWW/$tenant/cluster_config.php" <<'PHP'
+<?php
+$cluster_configuration = $cluster_details;
+PHP
+done
+echo '$cluster_configuration["pool"]["active"] = false;' >> "$WWW/uslims3_O/cluster_config.php"
+echo '$cluster_configuration["node0"] = false;' >> "$WWW/uslims3_O/cluster_config.php"
+php uslims_clusters.php --list > /var/tmp/clu.out 2>&1 || bad "cluster listing did not finish"
+has /var/tmp/clu.out 'for this entry is corrupt' "a malformed override is reported without stopping the listing"
 has /var/tmp/clu.out "dbinst: uslims3_O" "uslims_clusters.php checks the tenants"
+# The global and plain listings keep the pool enabled. The instance override must not leak.
+[ "$(grep -Ec '^ pool +\| True +\| Meta\[1\]' /var/tmp/clu.out)" = 2 ] \
+    && ok "global and plain tenant report one active pool member" || bad "active pool listings"
+[ "$(grep -Ec '^ pool +\| False +\| Meta\[1\]' /var/tmp/clu.out)" = 1 ] \
+    && ok "overlay tenant disables only its own pool" || bad "disabled pool listing"
+if grep -qi airavata /var/tmp/clu.out; then bad "obsolete cluster column or required key"; fi
 names_none /var/tmp/clu.out "uslims_clusters.php"
 # dbmigrate stage2 stops at its own check of an export file left in place, after the instance check.
 cd "$U/dbmigrate"

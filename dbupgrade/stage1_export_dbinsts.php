@@ -119,10 +119,10 @@ file_perms_must_be( $myconf );
 open_db();
 $analysis = analysis_row_counts( $db_handle );
 if ( $analysis === null ) {
-    error_exit( "could not read gfac.analysis: " . mysqli_error( $db_handle ) );
+    error_exit( "could not read the job-tracking database: " . mysqli_error( $db_handle ) );
 }
 if ( $analysis[ 'unfinished' ] ) {
-    error_exit( "{$analysis['unfinished']} job(s) in gfac.analysis are not closed out; the export needs an idle host. "
+    error_exit( "{$analysis['unfinished']} job(s) in the job-tracking database are not closed out; the export needs an idle host. "
                 . analysis_stranded_remedy() . ". Nothing was exported" );
 }
 
@@ -247,7 +247,7 @@ foreach ( $dbnames_used as $db => $val ) {
     foreach ( $ignore_tables as $ignore_table ) {
         $cmd .= " --ignore-table=$db.$ignore_table";
     }
-    $cmd .= " $db > $dumpfile";
+    $cmd .= instance_export_exclusions( $db ) . " $db > $dumpfile";
     echo "starting: exporting $db to $dumpfile\n";
     $place = progress_db_place( $db, array_keys( $dbnames_used ) );
     progress_db_run_dump( "export $place", $cmd, $db, $ignore_tables );

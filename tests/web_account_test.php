@@ -174,6 +174,10 @@ $error = $restore( $mysql );
 check( $error === '', 'import provisions and signs in all three destination accounts', $error );
 check( (int) mysqli_fetch_row( must( $root, "SELECT COUNT(*) FROM $db.authSessionIssuer WHERE dbUser='import''owner_tokiss'" ) )[0] === 1,
        'import registers the destination issuer' );
+foreach ( [ '_dbutils_web_account', '_dbutils_token_accounts' ] as $table ) {
+    check( mysqli_num_rows( must( $root, "SELECT checksum FROM $db.$table WHERE LENGTH(checksum) = 64" ) ) === 1,
+           "import records verified grants in $table" );
+}
 $other = $db . '_other';
 $collision = restore_instance_accounts( $root, $other, $sql_dir, $mysql, '127.0.0.1', "import'owner", TEST_OWNER_PASSWORD );
 check( strpos( $collision, 'ownership' ) !== false && runtime_accounts_match( $root, $db, "import'owner", TEST_OWNER_PASSWORD ),

@@ -94,10 +94,7 @@ return [
                 report( 'FAIL', "$label ($db): could not make the web account $web_user" );
                 return;
             }
-            mysqli_query( $conn, 'CREATE TABLE IF NOT EXISTS _dbutils_web_account ( checksum CHAR(64) NOT NULL )' );
-            mysqli_query( $conn, 'DELETE FROM _dbutils_web_account' );
-            $stmt = mysqli_prepare( $conn, 'INSERT INTO _dbutils_web_account ( checksum ) VALUES ( ? )' );
-            if ( !$stmt || !mysqli_stmt_bind_param( $stmt, 's', $want ) || !mysqli_stmt_execute( $stmt ) ) {
+            if ( !record_account_grants( $conn, $db, 'web', $want ) ) {
                 report( 'FAIL', "$label ($db): could not record the account migration checksum" );
                 return;
             }

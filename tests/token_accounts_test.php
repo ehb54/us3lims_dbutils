@@ -98,7 +98,7 @@ function make_instance( $name, $drop_tokens ) {
     if ( $drop_tokens ) {
         must( $root, "DROP TRIGGER IF EXISTS `$db`.people_ends_sessions_on_update" );
         must( $root, "DROP TRIGGER IF EXISTS `$db`.people_ends_sessions_on_delete" );
-        foreach ( session_token_tables() as $table ) {
+        foreach ( session_token_tables( $sql_dir ) as $table ) {
             must( $root, "DROP TABLE `$db`.$table" );
         }
     }
@@ -172,11 +172,11 @@ foreach ( discover_migrations() as $m ) {
 }
 check( $migration !== null, 'the migration is discovered' );
 $declared = array_keys( release_instance_schema( $sql_dir, 'us3_sessions.sql' ) );
-check( !array_diff( $declared, session_token_tables() ) && !array_diff( session_token_tables(), $declared ),
-       'the in-place additions match all tables created by us3_sessions.sql' );
+check( !array_diff( [ 'authSession', 'authSessionIssuer' ], $declared ),
+       'the release includes the session and issuer tables' );
 
 ## The schema check leaves the missing session tables to this migration
-$mismatch = instance_schema_mismatches( $conn, $up, release_instance_schema( $sql_dir ), session_token_tables() );
+$mismatch = instance_schema_mismatches( $conn, $up, release_instance_schema( $sql_dir ), session_token_tables( $sql_dir ) );
 check( is_array( $mismatch ) && !array_intersect( $declared, $mismatch ), 'the schema check ignores the session tables', var_export( $mismatch, true ) );
 
 $reports = [];
@@ -194,6 +194,14 @@ check_accounts( $up, "{$tag}u_own", 'upgrade' );
 $reports = [];
 $migration[ 'run' ]( $conn, $up, true, $context );
 check( !reports_with( 'todo' ) && !reports_with( 'FAIL' ) && !reports_with( 'done' ), 'a rerun finds nothing to do', report_text() );
+
+## Reloading procedures with the same names removes routine grants in MariaDB.
+list( $ok, $why ) = load_instance_procedures( $cfg, $sql_dir, 'test', "--port=$port" );
+check( $ok, 'second procedure load succeeds', $why );
+$reports = [];
+$migration[ 'run' ]( $conn, $up, true, $context );
+check( reports_with( 'done' ) && !reports_with( 'FAIL' ), 'restore grants after procedure reload', report_text() );
+check_accounts( $up, "{$tag}u_own", 'reloaded' );
 
 ## A stale marker makes the accounts again, harmlessly
 must( $conn, "UPDATE _dbutils_token_accounts SET checksum = 'stale'" );

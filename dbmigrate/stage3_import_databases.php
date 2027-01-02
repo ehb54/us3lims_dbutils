@@ -68,13 +68,17 @@ and edit with appropriate values
             
 require "../utility.php";
 require_once "../instance_grants.php";
-require_once "../row_versions.php";
+require_once "../instance_import.php";
 require_once "../charset.php";
 $import_failures = [];
 $charset_failures     = [];
 $charset_checked      = [];
 file_perms_must_be( $use_config_file );
 require $use_config_file;
+$missing_sql = access_checkout_problems( $limsdbpath );
+if ( $missing_sql ) {
+    error_exit( "Incomplete SQL checkout in $limsdbpath: " . implode( ', ', $missing_sql ) . ". Nothing was imported." );
+}
 
 # main
 

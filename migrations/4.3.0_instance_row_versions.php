@@ -21,6 +21,11 @@ return [
                 return;
             }
         }
+        $invalid = rv_checkout_problems( $sql_dir );
+        if ( $invalid ) {
+            report( 'FAIL', "$label: incomplete SQL checkout in $sql_dir: " . implode( ', ', $invalid ) );
+            return;
+        }
         $manifest = row_version_manifest( $sql_dir );
         if ( $manifest === null ) {
             report( 'FAIL', "$label: $sql_dir/us3_row_version_tables.tsv cannot be read; update the us3_sql checkout first" );
@@ -32,12 +37,12 @@ return [
         $pending = array_diff_key( row_version_steps(), $done );
         ## A completed installation predating the new keys needs a fresh backup.
         ## A missing key on an otherwise current installation also needs repair.
-        if ( isset( $done[ 'counters' ] ) && rv_missing_foreign_keys( $conn, $db ) ) {
+        if ( isset( $done[ 'counters' ] ) && rv_missing_foreign_keys( $conn, $db, $sql_dir ) ) {
             $pending[ 'foreign-keys' ] = row_version_steps()[ 'foreign-keys' ];
             $later_tables = true;
         }
         ## An instance built from this release's us3.sql (newinst, dbupgrade, dbmigrate) needs none of the steps
-        if ( !$done && row_version_schema_complete( $conn, $db, $manifest ) ) {
+        if ( !$done && row_version_schema_complete( $conn, $db, $manifest, $sql_dir ) ) {
             if ( $apply ) {
                 ## Its rows may still need the backfills, which only add links and rows
                 foreach ( row_version_data_steps() as $step ) {
@@ -55,7 +60,7 @@ return [
             return;
         }
         if ( !$pending ) {
-            if ( !row_version_problems( $conn, $db, $manifest, false ) ) {
+            if ( !row_version_problems( $conn, $db, $manifest, false, $sql_dir ) ) {
                 report( 'ok', "$label ($db): has the row-version schema" );
                 return;
             }
@@ -104,7 +109,7 @@ return [
         foreach ( row_version_notes( $conn, $db ) as $note ) {
             report( 'note', "$label: $note" );
         }
-        $problems = row_version_problems( $conn, $db, $manifest, false );
+        $problems = row_version_problems( $conn, $db, $manifest, false, $sql_dir );
         if ( $problems ) {
             report( 'FAIL', "$label ($db): row-version schema incomplete after the migration: " . implode( '; ', $problems ) );
         }

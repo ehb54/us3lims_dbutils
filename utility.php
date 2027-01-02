@@ -1149,7 +1149,21 @@ function squash($array, $prefix = '') {
 ## --only-extras export filter -- without this, each of those saw a
 ## migrated dbinstance as carrying an unexpected extra table.
 function dbutils_owned_tables() {
-    return [ '_dbutils_people_audit_utc_migrated', '_dbutils_people_audit_utc_boundary', '_dbutils_row_versions', '_dbutils_token_accounts' ];
+    return [ '_dbutils_people_audit_utc_migrated', '_dbutils_people_audit_utc_boundary', ...instance_local_markers() ];
+}
+
+## These describe the destination schema and accounts. Only the UTC markers travel with the data.
+function instance_local_markers() {
+    return [ '_dbutils_row_versions', '_dbutils_token_accounts', '_dbutils_web_account' ];
+}
+
+function instance_export_exclusions( $db ) {
+    sql_identifier_or_die( $db );
+    $options = '';
+    foreach ( instance_local_markers() as $marker ) {
+        $options .= " --ignore-table=$db.$marker";
+    }
+    return $options;
 }
 
 ## Per-instance dispatch tables (us3_sql us3_dispatch.sql); a schema_rev#.sql
@@ -1158,13 +1172,14 @@ function dispatch_tables_newer_than_schema_revs() {
     return [ 'dispatch_request', 'dispatch_attempt', 'dispatch_event' ];
 }
 
-## dbmigrate's data-only export of $db. Every table goes: one an older schema_rev#.sql lacks
+## dbmigrate exports the instance data except local markers. A table an older schema_rev#.sql lacks
 ## may be one the new host's us3.sql defines, and stage3 refuses, before anything is
 ## created, a dump with a table its us3.sql does not define.
 function dbmigrate_export_command( $db, $dumpfile ) {
     sql_identifier_or_die( $db );
     ## No triggers: the importer loads them after the data and the counter reset.
-    return "mysqldump --defaults-file=my.cnf -u root --default-character-set=utf8mb4 --no-create-info --complete-insert --skip-triggers " . escapeshellarg( $db ) . " > "
+    return "mysqldump --defaults-file=my.cnf -u root --default-character-set=utf8mb4 --no-create-info --complete-insert --skip-triggers"
+         . instance_export_exclusions( $db ) . " " . escapeshellarg( $db ) . " > "
          . escapeshellarg( $dumpfile );
 }
 
@@ -1512,6 +1527,25 @@ function apply_web_account_statements( $root, $statements ) {
     return !empty( $statements );
 }
 
+## Only record verified grants on the destination. Both loaders use the same checksum format.
+function record_account_grants( $conn, $db, $role, $checksum ) {
+    sql_identifier_or_die( $db );
+    $table = $role === 'web' ? '_dbutils_web_account' : '_dbutils_token_accounts';
+    $name = "`$db`.`$table`";
+    if ( !mysqli_query( $conn, "CREATE TABLE IF NOT EXISTS $name ( checksum CHAR(64) NOT NULL )" )
+         || !mysqli_query( $conn, "DELETE FROM $name" ) ) {
+        return false;
+    }
+    $stmt = mysqli_prepare( $conn, "INSERT INTO $name (checksum) VALUES (?)" );
+    return $stmt && mysqli_stmt_bind_param( $stmt, 's', $checksum ) && mysqli_stmt_execute( $stmt );
+}
+
+function token_grant_checksum( $conn, $db, $user, $password ) {
+    $statements = token_account_statements( $db, $user, $password, instance_routine_names( $conn, $db, 'PROCEDURE' ),
+                                            instance_routine_names( $conn, $db, 'FUNCTION' ) );
+    return hash( 'sha256', implode( ";\n", $statements ) );
+}
+
 ## An import can target a new host or database name. Verify the credentials
 ## derived for that destination even when MariaDB accepted all the grants.
 function restore_instance_accounts( $root, $db, $sql_dir, $mysql, $host, $user, $password ) {
@@ -1541,12 +1575,16 @@ function restore_instance_accounts( $root, $db, $sql_dir, $mysql, $host, $user, 
         }
         mysqli_close( $probe );
     }
+    if ( !record_account_grants( $root, $db, 'web', hash( 'sha256', implode( "\n", $statements ) ) )
+         || !record_account_grants( $root, $db, 'token', token_grant_checksum( $root, $db, $user, $password ) ) ) {
+        return "cannot record verified account grants for $db";
+    }
     return '';
 }
 
 ## The sign-in session tables (us3_sql us3_sessions.sql), added in place by instance_token_accounts.
-function session_token_tables() {
-    return [ 'authSession', 'authSessionIssuer', 'authPasswordFailure', 'authSigningGrant', 'authSetting' ];
+function session_token_tables( $sql_dir ) {
+    return array_keys( release_instance_schema( $sql_dir, 'us3_sessions.sql' ) ?? [] );
 }
 
 ## The two database accounts of sign-in session tokens, named from the instance account's name.
@@ -1567,6 +1605,25 @@ function token_overlay_values( $db, $dbuser, $instance_password ) {
              'lims_token_issuer_password' => token_account_password( 'issuer', $db, $instance_password ),
              'token_save_user'            => $names[ 'consumer' ],
              'token_save_password'        => token_account_password( 'consumer', $db, $instance_password ) ];
+}
+
+## Query each installed loader in a fresh process. Loaders share function names,
+## and a host can serve more than one version. No account values leave the process.
+function account_overlay_supported( $dir ) {
+    $loader = "$dir/lib/dbinst_config_loader.php";
+    if ( !is_readable( $loader ) ) {
+        return false;
+    }
+    $code = 'require $argv[1]; echo json_encode( us3_dbinst_config_overlay_optional_types() );';
+    list( $out, , $rc ) = capture( escapeshellarg( PHP_BINARY ) . ' -r ' . escapeshellarg( $code ) . ' -- ' . escapeshellarg( $loader ) );
+    $types = $rc === 0 ? json_decode( $out, true ) : null;
+    foreach ( [ 'web_dbusername', 'web_dbpasswd', 'lims_token_issuer_user', 'lims_token_issuer_password',
+                'token_save_user', 'token_save_password' ] as $key ) {
+        if ( ( $types[$key] ?? null ) !== 'string' ) {
+            return false;
+        }
+    }
+    return true;
 }
 
 ## Each migration needs the latest file, including writes made by earlier steps.
@@ -1734,6 +1791,25 @@ function instance_shared_tables( $sql_dir ) {
          ? array_merge( access_tables(), desktop_import_tables() ) : access_tables();
 }
 
+## Check the additional prerequisites of the access release before any host or import changes.
+function access_checkout_problems( $dir ) {
+    $errors = rv_checkout_problems( $dir );
+    foreach ( [ 'tools/web_runtime_grants.sh', 'us3_sessions.sql' ] as $file ) {
+        if ( !is_readable( "$dir/$file" ) || !filesize( "$dir/$file" ) ) {
+            $errors[] = "$file is missing, empty or unreadable";
+        }
+    }
+    foreach ( array_diff( [ 'authSession', 'authSessionIssuer' ], session_token_tables( $dir ) ) as $table ) {
+        $errors[] = "us3_sessions.sql lacks $table";
+    }
+    foreach ( instance_shared_tables( $dir ) as $table ) {
+        if ( !rv_create_statement( $dir, 'us3.sql', 'TABLE', $table ) ) {
+            $errors[] = "us3.sql lacks $table";
+        }
+    }
+    return $errors;
+}
+
 ## The shared access tables (us3_sql us3.sql), created in place by instance_access_tables, in dependency order.
 function access_tables() {
     return [ 'access_entitlement', 'access_group', 'access_group_member', 'access_policy_baseline', 'access_policy_revision',
@@ -1779,9 +1855,13 @@ function load_instance_procedures( array $cfg, $sql_dir, $checksum, $client_opti
                             . "\npassword=\"" . addcslashes( (string) $cfg[ 'dbpasswd' ], '"\\' ) . "\"\n" );
     $mysql = 'mysql --defaults-extra-file=' . escapeshellarg( $opts ) . ( $client_options !== '' ? " $client_options" : '' )
            . ' ' . escapeshellarg( $db );
+    ## DROP PROCEDURE removes routine-level grants. Invalidate their marker first so
+    ## even an interrupted reload requires the account migration to restore them.
+    $invalidate = "DROP TABLE IF EXISTS _dbutils_token_accounts";
     ## Routines, then the row-version triggers, as every loader orders them
     $triggers = release_triggers_file( $sql_dir ) !== null ? " && $mysql < us3_row_version_triggers.sql" : '';
-    list( $out, $err, $rc ) = capture( 'cd ' . escapeshellarg( $sql_dir ) . " && $mysql < us3_procedures.sql$triggers" );
+    list( $out, $err, $rc ) = capture( 'cd ' . escapeshellarg( $sql_dir ) . " && $mysql -e " . escapeshellarg( $invalidate )
+                                     . " && $mysql < us3_procedures.sql$triggers" );
     if ( $rc === 0 && is_callable( $checksum ) ) {
         $checksum = $checksum();
     }
@@ -1940,6 +2020,22 @@ function lims_cron_line_program( $line, $system, &$account = null, $commented = 
 ## Tables in $db_tables that $schema_tables lacks and an export may leave out.
 function schema_extra_tables( array $db_tables, array $schema_tables ) {
     return array_values( array_diff( $db_tables, $schema_tables, dbutils_owned_tables(), dispatch_tables_newer_than_schema_revs() ) );
+}
+
+## Read counters directly. Sequence DDL in a schema dump can include ENGINE
+## without a corresponding CREATE TABLE, so pairing dump lines loses counters.
+function instance_auto_increments( $conn, $db ) {
+    $result = schema_query( $conn, "SELECT TABLE_NAME, AUTO_INCREMENT FROM information_schema.TABLES"
+                           . " WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = 'BASE TABLE' AND AUTO_INCREMENT IS NOT NULL"
+                           . " ORDER BY TABLE_NAME", $db );
+    if ( !$result ) {
+        return null;
+    }
+    $values = [];
+    while ( $row = mysqli_fetch_row( $result ) ) {
+        $values[$row[0]] = $row[1];
+    }
+    return $values;
 }
 
 ## Runs $sql with $schema bound to its one ? placeholder; the result set, or false.

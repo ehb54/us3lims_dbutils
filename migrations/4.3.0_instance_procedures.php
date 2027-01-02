@@ -98,7 +98,7 @@ return [
         ## Every manifest table has its columns and both triggers, live and history tables match
         $manifest = function_exists( 'row_version_manifest' ) ? row_version_manifest( $context[ 'sql_dir' ] ) : null;
         if ( $manifest !== null ) {
-            $problems = row_version_problems( $conn, $db, $manifest, true );
+            $problems = row_version_problems( $conn, $db, $manifest, true, $context[ 'sql_dir' ] );
             if ( $problems ) {
                 report( 'FAIL', "$label ($db): row versions incomplete after loading the triggers: " . implode( '; ', $problems ) );
             }

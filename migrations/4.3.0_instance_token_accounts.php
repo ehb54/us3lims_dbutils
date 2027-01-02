@@ -27,7 +27,7 @@ return [
 
         ## 1. The tables and triggers, from the release's own file (safe to load again)
         $missing = [];
-        foreach ( session_token_tables() as $table ) {
+        foreach ( session_token_tables( $sql_dir ) as $table ) {
             $res = schema_query( $conn, 'SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?', $table );
             if ( !$res || mysqli_num_rows( $res ) === 0 ) {
                 $missing[] = $table;
@@ -50,9 +50,7 @@ return [
 
         ## 2. The accounts, current when the marker matches the statements and both accounts connect
         $names   = token_account_names( $cfg[ 'dbusername' ] );
-        $routines  = instance_routine_names( $conn, $db, 'PROCEDURE' );
-        $functions = instance_routine_names( $conn, $db, 'FUNCTION' );
-        $want   = hash( 'sha256', implode( ";\n", token_account_statements( $db, $cfg[ 'dbusername' ], $cfg[ 'dbpasswd' ], $routines, $functions ) ) );
+        $want = token_grant_checksum( $conn, $db, $cfg[ 'dbusername' ], $cfg[ 'dbpasswd' ] );
         $marker = '';
         $res    = @mysqli_query( $conn, 'SELECT checksum FROM _dbutils_token_accounts LIMIT 1' );
         if ( $res && ( $row = mysqli_fetch_row( $res ) ) ) {
@@ -93,10 +91,7 @@ return [
             report( 'FAIL', "$label ($db): could not make the token accounts: $err" );
             return;
         }
-        mysqli_query( $conn, 'CREATE TABLE IF NOT EXISTS _dbutils_token_accounts ( checksum CHAR(64) NOT NULL )' );
-        mysqli_query( $conn, 'DELETE FROM _dbutils_token_accounts' );
-        $stmt = mysqli_prepare( $conn, 'INSERT INTO _dbutils_token_accounts ( checksum ) VALUES ( ? )' );
-        if ( !$stmt || !mysqli_stmt_bind_param( $stmt, 's', $want ) || !mysqli_stmt_execute( $stmt ) ) {
+        if ( !record_account_grants( $conn, $db, 'token', $want ) ) {
             report( 'FAIL', "$label ($db): could not record the account migration checksum" );
             return;
         }

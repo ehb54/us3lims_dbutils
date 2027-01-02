@@ -1,5 +1,5 @@
 <?php
-## Row versions in an existing instance (ultrascan-tickets#1354): the read-only preflight and the
+## Row versions in an existing instance (ultrascan-tickets#1567): the read-only preflight and the
 ## schema migration that put an instance on us3_sql's row-version schema in place. The migration
 ## runs in steps, each recorded in the instance's _dbutils_row_versions table when done, so a rerun
 ## resumes after the last finished step. Every step is also safe to repeat.
@@ -7,6 +7,34 @@
 ## Inputs come from the us3_sql checkout: us3_row_version_tables.tsv (the manifest), us3.sql (new
 ## tables), us3_row_versions.sql (the operation record table and the sequence) and
 ## us3_counter_reset.sql. The triggers are loaded with the routines (migrations/4.3.0_instance_procedures.php).
+
+## Check the SQL checkout before step 9 can leave a partially migrated instance.
+function rv_checkout_problems( $dir ) {
+    $pending = [ 'us3.sql', 'us3_dispatch.sql', 'us3_procedures.sql', 'us3_claim_procs.sql', 'us3_exp_procs.sql',
+                 'us3_row_versions.sql', 'us3_row_version_tables.tsv', 'us3_counter_reset.sql', 'us3_row_version_triggers.sql' ];
+    $seen = $errors = [];
+    while ( $pending ) {
+        $file = array_pop( $pending );
+        if ( isset( $seen[$file] ) ) {
+            continue;
+        }
+        $seen[$file] = true;
+        $text = @file_get_contents( "$dir/$file" );
+        if ( $text === false || trim( $text ) === '' ) {
+            $errors[] = "$file is missing, empty or unreadable";
+            continue;
+        }
+        if ( $file === 'us3_claim_procs.sql' && !preg_match( '/^\s*CREATE\s+FUNCTION\s+`?claim_clock_utc`?\s*\(/mi', $text ) ) {
+            $errors[] = "$file lacks the server clock function claim_clock_utc";
+        }
+        preg_match_all( '/^\s*SOURCE\s+([^;\s]+)\s*;?\s*$/mi', $text, $matches );
+        $pending = array_merge( $pending, $matches[1] );
+    }
+    if ( !$errors && !row_version_manifest( $dir ) ) {
+        $errors[] = "check us3_row_version_tables.tsv and the experimentRunReservation definition in us3.sql";
+    }
+    return $errors;
+}
 
 ## The migration's steps, in the order they run.
 function row_version_steps() {
@@ -19,7 +47,7 @@ function row_version_steps() {
         'new-tables'          => 'autoflowReportRunState, experimentRunReservation, operationRecord and the version sequence',
         'run-reservations'    => 'a run ID reservation for each investigator\'s existing run IDs',
         'history-stages'      => 'a stages row, reporting COMPLETED, for each run in history',
-        'foreign-keys'        => 'restrict report, run state and reservation references to existing parents',
+        'foreign-keys'        => 'check report, run state and reservation references to existing parents',
         'enum-defaults'       => 'each NOT NULL enum without a default on a manifest table defaults to its first value',
         'columns'             => 'rowVersion, rowUpdatedAt, rowUpdatedBy and rowUpdatedVia on every manifest table',
         'counters'            => 'the version sequence and live AUTO_INCREMENT counters above existing values',
@@ -31,28 +59,35 @@ function row_version_added_objects() {
     return [ 'autoflowReportRunState', 'experimentRunReservation', 'operationRecord', 'autoflowReport.aprofileID' ];
 }
 
-## Both ends use the same column name. Keep the names and restrictive rules in sync with us3.sql.
-function row_version_foreign_keys() {
+## Follow the SQL checkout for the reservation's delete rule, including the earlier restrictive schema.
+function rv_reservation_rule( $sql_dir ) {
+    $ddl = rv_create_statement( $sql_dir, 'us3.sql', 'TABLE', 'experimentRunReservation' );
+    return preg_match( '/REFERENCES\s+people\s*\(personID\)\s+ON DELETE (CASCADE|RESTRICT)\b/i', (string) $ddl, $match )
+        ? strtoupper( $match[1] ) : null;
+}
+
+## Both ends use the same column name. Keep the names and deletion rules in sync with us3.sql.
+function row_version_foreign_keys( $delete_rule ) {
     return [
-        [ 'autoflowReport', 'aprofileID', 'analysisprofile' ],
-        [ 'autoflowReportRunState', 'reportID', 'autoflowReport' ],
-        [ 'autoflowReportRunState', 'autoflowID', 'autoflowStages' ],
-        [ 'experimentRunReservation', 'personID', 'people' ],
+        [ 'autoflowReport', 'aprofileID', 'analysisprofile', 'RESTRICT' ],
+        [ 'autoflowReportRunState', 'reportID', 'autoflowReport', 'RESTRICT' ],
+        [ 'autoflowReportRunState', 'autoflowID', 'autoflowStages', 'RESTRICT' ],
+        [ 'experimentRunReservation', 'personID', 'people', $delete_rule ],
     ];
 }
 
-function rv_missing_foreign_keys( $conn, $db ) {
-    $rows = rv_rows( $conn, "SELECT k.TABLE_NAME, k.COLUMN_NAME, k.REFERENCED_TABLE_NAME
+function rv_missing_foreign_keys( $conn, $db, $sql_dir ) {
+    $rows = rv_rows( $conn, "SELECT k.TABLE_NAME, k.COLUMN_NAME, k.REFERENCED_TABLE_NAME, r.DELETE_RULE
         FROM information_schema.KEY_COLUMN_USAGE k
         JOIN information_schema.REFERENTIAL_CONSTRAINTS r
           ON r.CONSTRAINT_SCHEMA = k.CONSTRAINT_SCHEMA AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME AND r.TABLE_NAME = k.TABLE_NAME
         WHERE k.TABLE_SCHEMA = " . rv_quote( $conn, $db ) . "
           AND k.REFERENCED_TABLE_SCHEMA = k.TABLE_SCHEMA AND k.REFERENCED_COLUMN_NAME = k.COLUMN_NAME
-          AND k.ORDINAL_POSITION = 1 AND r.DELETE_RULE = 'RESTRICT' AND r.UPDATE_RULE = 'RESTRICT'
+          AND k.ORDINAL_POSITION = 1 AND r.UPDATE_RULE = 'RESTRICT'
           AND NOT EXISTS ( SELECT 1 FROM information_schema.KEY_COLUMN_USAGE more
               WHERE more.CONSTRAINT_SCHEMA = k.CONSTRAINT_SCHEMA AND more.TABLE_NAME = k.TABLE_NAME
                 AND more.CONSTRAINT_NAME = k.CONSTRAINT_NAME AND more.ORDINAL_POSITION > 1 )" );
-    return array_filter( row_version_foreign_keys(), function ( $key ) use ( $rows ) {
+    return array_filter( row_version_foreign_keys( rv_reservation_rule( $sql_dir ) ), function ( $key ) use ( $rows ) {
         return !in_array( $key, (array) $rows, true );
     } );
 }
@@ -60,7 +95,7 @@ function rv_missing_foreign_keys( $conn, $db ) {
 ## Dumps can load with foreign_key_checks off. Re-enabling checks does not validate imported data.
 function rv_orphan_problems( $conn, $db, $before_backfill ) {
     $problems = [];
-    foreach ( row_version_foreign_keys() as [ $table, $column, $parent ] ) {
+    foreach ( row_version_foreign_keys( 'RESTRICT' ) as [ $table, $column, $parent ] ) {
         if ( $before_backfill && !in_array( $column, rv_columns( $conn, $db, $table ), true ) ) {
             continue;  // This table or column is added during the migration.
         }
@@ -166,12 +201,20 @@ function row_version_manifest( $sql_dir ) {
         }
         $cols = explode( "\t", $line );
         if ( $header === null ) {
+            if ( $cols !== [ 'table', 'aggregate', 'role', 'key', 'predicate', 'options' ] ) {
+                return null;
+            }
             $header = $cols;
         } elseif ( count( $cols ) === count( $header ) ) {
+            if ( !is_sql_identifier( $cols[0] ) ) {
+                return null;
+            }
             $rows[] = array_combine( $header, $cols );
+        } else {
+            return null;
         }
     }
-    return $rows;
+    return $rows && rv_reservation_rule( $sql_dir ) !== null ? $rows : null;
 }
 
 ## The manifest's tables, each once, in manifest order.
@@ -324,7 +367,7 @@ function row_version_preflight( $conn, $db, array $manifest, array $context ) {
         $schema = release_instance_schema( $context[ 'sql_dir' ] );
         $missing = $schema === null ? null
                  : instance_schema_mismatches( $conn, $db, $schema, array_merge( dispatch_tables_newer_than_schema_revs(),
-                                               row_version_added_objects(), web_account_added_objects(), session_token_tables(),
+                                               row_version_added_objects(), web_account_added_objects(), session_token_tables( $context[ 'sql_dir' ] ),
                                                [ 'people_audit.created_at_utc' ] ) );
         if ( $missing === null ) {
             $problems[] = "could not compare $db with the release's us3.sql";
@@ -341,28 +384,7 @@ function row_version_preflight( $conn, $db, array $manifest, array $context ) {
         }
     }
 
-    $problems = array_merge( $problems, rv_orphan_problems( $conn, $db, true ) );
-
-    ## Data the migration cannot repair by itself
-    foreach ( row_version_link_keys() as $t => $key ) {
-        if ( !isset( $info[ $t ] ) || rv_has_primary_key( $conn, $db, $t ) ) {
-            continue;
-        }
-        $k   = implode( ', ', $key );
-        $all = implode( ', ', rv_columns( $conn, $db, $t ) );
-        $differ = rv_value( $conn, "SELECT COUNT(*) FROM ( SELECT $k FROM ( SELECT DISTINCT $all FROM `$db`.`$t` ) d"
-                                 . " GROUP BY $k HAVING COUNT(*) > 1 ) x" ); // NOSONAR names come from this file
-        if ( (int) $differ > 0 ) {
-            $problems[] = "$db.$t has $differ key(s) shared by rows that differ in other columns; decide which row to keep";
-        }
-    }
-    if ( isset( $info[ 'solution' ] ) ) {
-        $dups = rv_rows( $conn, "SELECT solutionGUID, GROUP_CONCAT( solutionID ORDER BY solutionID ) FROM `$db`.solution"
-                              . " WHERE solutionGUID IS NOT NULL AND solutionGUID <> '' GROUP BY solutionGUID HAVING COUNT(*) > 1 LIMIT 20" );
-        foreach ( (array) $dups as $d ) {
-            $problems[] = "$db.solution: solutions {$d[1]} share GUID {$d[0]}; merge them or give one a new GUID";
-        }
-    }
+    $problems = array_merge( $problems, rv_data_problems( $conn, $db ) );
 
     ## Nobody else connected to the instance. The instance account sees only its own sessions, so
     ## the caller's connection with PROCESS (process_conn) is used when there is one.
@@ -386,7 +408,7 @@ function row_version_preflight( $conn, $db, array $manifest, array $context ) {
 
 ## Require a complete dump of this instance. Read in bounded chunks, including the
 ## compressor's end-of-stream check. A failed dump can leave a recent partial file.
-function rv_complete_dump( $path, $db ) {
+function rv_complete_dump( $path, $db, &$started = null ) {
     if ( !is_file( $path ) || !is_readable( $path ) || !filesize( $path ) ) {
         return false;
     }
@@ -412,6 +434,7 @@ function rv_complete_dump( $path, $db ) {
         $last = substr( $last . $chunk, -1024 );
     }
     fclose( $pipes[1] );
+    $started = preg_match( '/^-- dbutils dump started ([0-9]+)\r?$/m', $first, $match ) ? (int) $match[1] : 0;
     return proc_close( $proc ) === 0
         && preg_match( '/^-- (?:Host: .*Database: |Current Database: `?)' . preg_quote( $db, '/' ) . '`?\s*$/m', $first )
         && strpos( $first, 'CREATE TABLE ' ) !== false
@@ -494,12 +517,11 @@ function row_version_backup_problems( $conn, $db, $backup_dir ) {
     arsort( $candidates );
     foreach ( $candidates as $path => $time ) {
         $found = true;
-        if ( $time <= $binary ) {
+        if ( $time <= max( $binary, $dumps ) ) {
             break;
         }
-        if ( rv_complete_dump( $path, $db ) ) {
-            $dumps = $time;
-            break;
+        if ( rv_complete_dump( $path, $db, $started ) && $started <= time() ) {
+            $dumps = max( $dumps, min( $time, $started ) );
         }
     }
     $state = rv_rows( $conn, "SELECT UNIX_TIMESTAMP( MAX( UPDATE_TIME ) ),"
@@ -514,7 +536,7 @@ function row_version_backup_problems( $conn, $db, $backup_dir ) {
 
     if ( !$dumps && !$binary ) {
         if ( $found ) {
-            return [ "no complete backup of $db found; check the dump or the binary backup manifests and files, then $remedy" ];
+            return [ "no complete backup of $db found; check the dump start marker or the binary backup manifests and files, then $remedy" ];
         }
         return [ "no backup of $db found (dumps in " . ( $backup_dir !== '' ? $backup_dir : "db_config.php's \$backup_dir, which is not set" )
                . ", binary backups there or in " . __DIR__ . "); $remedy" ];
@@ -680,9 +702,19 @@ function row_version_run_step( $conn, $db, $step, array $manifest, $sql_dir, cal
             if ( $problems ) {
                 return [ false, implode( '; ', $problems ) ];
             }
-            foreach ( rv_missing_foreign_keys( $conn, $db ) as [ $table, $column, $parent ] ) {
+            foreach ( rv_missing_foreign_keys( $conn, $db, $sql_dir ) as [ $table, $column, $parent, $on_delete ] ) {
+                // Replace only the earlier reservation rule, leaving all report references restrictive.
+                if ( $table === 'experimentRunReservation' && $on_delete === 'CASCADE' && rv_value( $conn,
+                    "SELECT COUNT(*) FROM information_schema.REFERENTIAL_CONSTRAINTS
+                     WHERE CONSTRAINT_SCHEMA = " . rv_quote( $conn, $db ) . "
+                     AND TABLE_NAME = 'experimentRunReservation' AND CONSTRAINT_NAME = 'fk_experimentRunReservation_personID'
+                     AND REFERENCED_TABLE_NAME = 'people' AND DELETE_RULE = 'RESTRICT'" ) ) {
+                    // MariaDB rejects dropping and recreating the same constraint name in one ALTER.
+                    // The migration resumes with the missing key if interrupted between these statements.
+                    $run( "ALTER TABLE `$db`.experimentRunReservation DROP FOREIGN KEY fk_experimentRunReservation_personID" );
+                }
                 $run( "ALTER TABLE `$db`.$table ADD CONSTRAINT fk_{$table}_$column FOREIGN KEY ($column)"
-                    . " REFERENCES `$db`.$parent ($column) ON DELETE RESTRICT ON UPDATE RESTRICT" );
+                    . " REFERENCES `$db`.$parent ($column) ON DELETE $on_delete ON UPDATE RESTRICT" );
             }
             return [ true, '' ];
 
@@ -730,14 +762,9 @@ function row_version_run_step( $conn, $db, $step, array $manifest, $sql_dir, cal
 }
 
 ## Whether $db already has everything the steps add, as an instance built from this release's us3.sql does.
-function row_version_schema_complete( $conn, $db, array $manifest ) {
-    if ( row_version_problems( $conn, $db, $manifest, false ) ) {
+function row_version_schema_complete( $conn, $db, array $manifest, $sql_dir ) {
+    if ( row_version_problems( $conn, $db, $manifest, false, $sql_dir ) ) {
         return false;
-    }
-    foreach ( array_keys( row_version_link_keys() ) as $t ) {
-        if ( !rv_has_primary_key( $conn, $db, $t ) ) {
-            return false;
-        }
     }
     $q = rv_quote( $conn, $db );
     foreach ( row_version_indexes() as $t => $indexes ) {
@@ -758,10 +785,21 @@ function row_version_schema_complete( $conn, $db, array $manifest ) {
 
 ## What $db lacks of the row-version schema once migrated and loaded, as messages; [] when complete.
 ## $with_triggers also checks both version triggers on every manifest table.
-function row_version_problems( $conn, $db, array $manifest, $with_triggers ) {
+function row_version_problems( $conn, $db, array $manifest, $with_triggers, $sql_dir ) {
     $problems = [];
-    foreach ( rv_missing_foreign_keys( $conn, $db ) as [ $table, $column, $parent ] ) {
-        $problems[] = "$db.$table.$column lacks its restrictive foreign key to $parent";
+    foreach ( rv_missing_foreign_keys( $conn, $db, $sql_dir ) as [ $table, $column, $parent, $on_delete ] ) {
+        $problems[] = "$db.$table.$column lacks its foreign key to $parent with ON DELETE $on_delete";
+    }
+    ## A restored step log alone does not prove the keys survived the restore.
+    foreach ( array_keys( row_version_link_keys() ) as $table ) {
+        if ( !rv_has_primary_key( $conn, $db, $table ) ) {
+            $problems[] = "$db.$table lacks its primary key";
+        }
+    }
+    $schema = rv_quote( $conn, $db );
+    if ( !rv_value( $conn, "SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = $schema"
+                  . " AND TABLE_NAME = 'solution' AND COLUMN_NAME = 'solutionGUID' AND NON_UNIQUE = 0" ) ) {
+        $problems[] = "$db.solution lacks a unique solutionGUID";
     }
     $want = array_keys( row_version_columns() );
     foreach ( row_version_tables( $manifest ) as $t ) {
@@ -821,118 +859,39 @@ function row_version_problems( $conn, $db, array $manifest, $with_triggers ) {
     return $problems;
 }
 
-## Import (dbupgrade stage2, dbmigrate stage3) into an instance built from this release's us3.sql.
-## Before the data: drop the keys an older dump's data may break (identical duplicate link rows,
-## empty or null solution GUIDs). After it: the same repairs and backfills an in-place upgrade makes,
-## which put the keys back, then every step recorded as done. [ ok, error ].
-function row_version_import_relax( $conn, $db ) {
-    foreach ( array_keys( row_version_link_keys() ) as $t ) {
-        if ( rv_has_primary_key( $conn, $db, $t ) && !mysqli_query( $conn, "ALTER TABLE `$db`.`$t` DROP PRIMARY KEY" ) ) { // NOSONAR $db is a validated instance name, $t one of this file's table names
-            return [ false, mysqli_error( $conn ) ];
-        }
-    }
-    if ( !mysqli_query( $conn, "ALTER TABLE `$db`.solution MODIFY solutionGUID CHAR(36) NULL, DROP INDEX IF EXISTS solutionGUID" ) ) { // NOSONAR $db is a validated instance name, $t one of this file's table names
-        return [ false, mysqli_error( $conn ) ];
-    }
-    return [ true, '' ];
-}
-
-function row_version_import_finish( $conn, $db, $sql_dir ) {
-    $manifest = row_version_manifest( $sql_dir );
-    if ( $manifest === null ) {
-        return [ false, "$sql_dir/us3_row_version_tables.tsv cannot be read" ];
-    }
-    foreach ( [ 'link-keys', 'solution-guid', 'report-links', 'run-reservations', 'history-stages', 'foreign-keys' ] as $step ) {
-        list( $ok, $why ) = row_version_run_step( $conn, $db, $step, $manifest, $sql_dir, function () { return [ true, '' ]; } );
-        if ( !$ok ) {
-            return [ false, "$step: $why" ];
-        }
-    }
-    ## Every step but the counter reset, which the import runs next and records itself
-    foreach ( array_diff( array_keys( row_version_steps() ), [ 'counters' ] ) as $step ) {
-        if ( !row_version_mark_done( $conn, $db, $step ) ) {
-            return [ false, mysqli_error( $conn ) ];
-        }
-    }
-    return [ true, '' ];
-}
-
-## The data steps, which an instance built from this release's us3.sql may still need for rows it
-## was given (an import made before row_version_import_finish() existed). Safe to repeat.
 function row_version_data_steps() {
     return [ 'report-links', 'run-reservations', 'history-stages', 'foreign-keys' ];
 }
 
-## The rest of an import after its data, as dbupgrade's stage2 and dbmigrate's stage3 run it:
-## the repairs and backfills, the counter reset and the triggers ($mysql: the mysql command line
-## for $db, run in $sql_dir), then a check of every versioned table before the routines and
-## triggers are recorded as loaded, as $instance_link (the instance account). '' or the error.
-function row_version_import_complete( $conn, $db, $sql_dir, $mysql, $instance_link ) {
-    list( $finished, $why ) = row_version_import_finish( $conn, $db, $sql_dir );
-    if ( !$finished ) {
-        return "the imported data needs repair before its keys can be restored ($why). Fix those rows in $db,"
-             . " then run uslims_upgrade.php, whose step 9 finishes its row versions";
-    }
-    foreach ( [ 'us3_counter_reset.sql', 'us3_row_version_triggers.sql' ] as $file ) {
-        list( , $err, $rc ) = capture( 'cd ' . escapeshellarg( $sql_dir ) . " && $mysql < $file" );
-        if ( $rc !== 0 ) {
-            return "loading $file failed: " . trim( $err ) . "; uslims_upgrade.php's step 9 finishes it";
-        }
-        if ( $file === 'us3_counter_reset.sql' && !row_version_mark_done( $conn, $db, 'counters' ) ) {
-            return "could not record the counter reset: " . mysqli_error( $conn );
-        }
-    }
-    $problems = row_version_problems( $conn, $db, row_version_manifest( $sql_dir ), true );
-    if ( $problems ) {
-        return "row versions incomplete after the import: " . implode( '; ', $problems );
-    }
-    if ( !$instance_link || !record_instance_procedures_marker( $instance_link, $db, $sql_dir ) ) {
-        echo "note: could not record $db's stored procedures and triggers as this release's; the next uslims_upgrade.php --apply reloads them\n";
-    }
-    return '';
-}
 
-## Both importers seed a new instance before loading its data. Old dumps can
-## contain duplicate links and solution GUIDs. Restore those keys after import.
-function prepare_instance_data_load( $conn, $db, $record_file ) {
-    sql_identifier_or_die( $db );
-    $tables = [ 'abstractCenterpiece', 'abstractRotor', 'bufferComponent', 'editedData', 'lab', 'rotor', 'rotorCalibration' ];
-    if ( imported_policy_has_rows( $record_file ) ) {
-        $tables[] = 'access_policy_baseline';
-    }
-    foreach ( $tables as $table ) {
-        if ( rv_rows( $conn, "DELETE FROM `$db`.`$table`" ) === null ) {
-            return [ false, "clearing $table: " . mysqli_error( $conn ) ];
-        }
-    }
-    if ( !prepare_imported_instance_schema( $conn, $db ) ) {
-        return [ false, mysqli_error( $conn ) ];
-    }
-    return row_version_import_relax( $conn, $db );
-}
+## Shared by the in-place preflight and the stage2 rehearsal of the exported data.
+function rv_data_problems( $conn, $db ) {
+    $problems = rv_orphan_problems( $conn, $db, true );
 
-## Load the procedures only after text repairs. The GMP evidence triggers
-## refuse updates once installed. Record the result with the instance account.
-function finish_instance_data_load( $db, $sql_dir, $mysql, $dbhost, $dbuser, $dbpasswd ) {
-    global $db_handle;
-    $cmd = "cd " . shell_word( $sql_dir ) . " && $mysql < us3_procedures.sql";
-    echo "running: $cmd\n";
-    $res = run_cmd( $cmd );
-    if ( trim( $res ) !== '' ) {
-        echo "command returns: $res\n";
-    }
-    check_db();
-    $link = @mysqli_connect( $dbhost, $dbuser, $dbpasswd, $db );
-    try {
-        $error = row_version_import_complete( $db_handle, $db, $sql_dir, $mysql, $link );
-    } finally {
-        if ( $link ) {
-            mysqli_close( $link );
+    ## Data the migration cannot repair by itself
+    foreach ( row_version_link_keys() as $t => $key ) {
+        if ( rv_has_primary_key( $conn, $db, $t ) ) {
+            continue;
+        }
+        $k   = implode( ', ', $key );
+        $all = implode( ', ', rv_columns( $conn, $db, $t ) );
+        $differ = rv_value( $conn, "SELECT COUNT(*) FROM ( SELECT $k FROM ( SELECT DISTINCT $all FROM `$db`.`$t` ) d"
+                                 . " GROUP BY $k HAVING COUNT(*) > 1 ) x" ); // NOSONAR names come from this file
+        if ( $differ === null ) {
+            $problems[] = "could not check duplicate links in $db.$t";
+        } elseif ( (int) $differ > 0 ) {
+            $problems[] = "$db.$t has $differ key(s) shared by rows that differ in other columns; decide which row to keep";
         }
     }
-    if ( $error !== '' ) {
-        return $error;
+    if ( rv_columns( $conn, $db, 'solution' ) ) {
+        $dups = rv_rows( $conn, "SELECT solutionGUID, GROUP_CONCAT( solutionID ORDER BY solutionID ) FROM `$db`.solution"
+                              . " WHERE solutionGUID IS NOT NULL AND solutionGUID <> '' GROUP BY solutionGUID HAVING COUNT(*) > 1 LIMIT 20" );
+        if ( $dups === null ) {
+            $problems[] = "could not check duplicate solution GUIDs in $db";
+        }
+        foreach ( (array) $dups as $d ) {
+            $problems[] = "$db.solution: solutions {$d[1]} share GUID {$d[0]}; merge them or give one a new GUID";
+        }
     }
-    echo "granting the web account on $db\n";
-    return restore_instance_accounts( $db_handle, $db, $sql_dir, $mysql, $dbhost, $dbuser, $dbpasswd );
+    return $problems;
 }

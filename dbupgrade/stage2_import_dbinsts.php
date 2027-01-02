@@ -134,7 +134,7 @@ and edit with appropriate values
             
 require "../utility.php";
 require_once "../instance_grants.php";
-require_once "../row_versions.php";
+require_once "../instance_import.php";
 require_once "../charset.php";
 require_once "../progress_db.php";
 $charset_failures = [];
@@ -142,6 +142,10 @@ $charset_checked  = [];
 $import_failures = [];
 file_perms_must_be( $use_config_file );
 require $use_config_file;
+$missing_sql = access_checkout_problems( $limsdbpath );
+if ( $missing_sql ) {
+    error_exit( "Incomplete SQL checkout in $limsdbpath: " . implode( ', ', $missing_sql ) . ". Nothing was imported." );
+}
 
 # migrate_people_audit_created_at_to_utc() now lives in ../utility.php: both
 # this import pipeline and uslims_upgrade.php's in-place path call the same
@@ -293,6 +297,13 @@ $errors = preflight_instance_imports( $db_handle, "mysql --defaults-file=$cwd/my
 progress_db_reader_end();
 if ( strlen( $errors ) ) {
     error_exit( "ERRORS (nothing was dropped):\n" . $errors . "Terminating" );
+}
+foreach ( $dumps as $db => $files ) {
+    echo "Checking imported rows for $db before replacement\n";
+    $issues = rehearse_instance_data( $db_handle, "mysql --defaults-file=$cwd/my.cnf -u root", $limsdbpath, $files[0], $charset_files[$db] );
+    if ( $issues ) {
+        error_exit( "$db: " . implode( "\n", $issues ) . "\nNo instance was dropped." );
+    }
 }
 echo "All dumps fit\n";
 echoline( '=' );

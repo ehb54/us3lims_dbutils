@@ -33,6 +33,16 @@ $cfg  = [ 'dbusername' => 'ov_owner', 'dbpasswd' => 'owner-pw' ];
 $want = token_overlay_values( $db, $cfg[ 'dbusername' ], $cfg[ 'dbpasswd' ] );
 $dir  = sys_get_temp_dir() . '/token-overlay-' . bin2hex( random_bytes( 4 ) );
 mkdir( $dir );
+mkdir( "$dir/lib" );
+$loader = "$dir/lib/dbinst_config_loader.php";
+$export_types = function ( $keys ) use ( $loader ) {
+    $map = var_export( array_fill_keys( $keys, 'string' ), true );
+    file_put_contents( $loader, "<?php function us3_dbinst_config_overlay_optional_types() { return $map; }" );
+};
+$export_types( array_keys( $want ) );
+check( !account_overlay_supported( $dir ), 'refuse an older loader before writing account settings' );
+$export_types( array_merge( array_keys( $want ), [ 'web_dbusername', 'web_dbpasswd' ] ) );
+check( account_overlay_supported( $dir ), 'accept an updated loader on the same host' );
 $path = "$dir/$db.php";
 $base = [ 'org_site' => 'x', 'dbusername' => 'ov_owner' ];
 $write = function ( $values ) use ( $path ) {

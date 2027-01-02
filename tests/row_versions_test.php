@@ -1,6 +1,6 @@
 <?php
 
-## Row versions in place (ultrascan-tickets#1354): the instance_row_versions and instance_procedures
+## Row versions in place (ultrascan-tickets#1567): the instance_row_versions and instance_procedures
 ## migrations on an instance built from the SQL before row versions, against a fresh install of the
 ## SQL after. tests/in-container.sh runs it in a throwaway container. Never point it at a real server.
 ##
@@ -10,7 +10,7 @@
 $repo = dirname( __DIR__ );
 require_once "$repo/utility.php";
 require_once "$repo/migrations.php";
-require_once "$repo/row_versions.php";
+require_once "$repo/instance_import.php";
 
 $sock     = getenv( 'SRC_SOCK' );
 $sql_dir  = getenv( 'US3_SQL_DIR' );
@@ -35,8 +35,8 @@ function load( $dir, $db, $file ) {
 }
 
 if ( !$sql_dir || !$base_dir || !is_file( "$sql_dir/us3_row_version_tables.tsv" ) || !is_file( "$base_dir/us3.sql" ) ) {
-    echo "skipped: US3_SQL_DIR and US3_SQL_BASE_DIR must name us3_sql with and before row versions\n";
-    exit( 0 );
+    echo "FAIL: US3_SQL_DIR and US3_SQL_BASE_DIR must name us3_sql with and before row versions\n";
+    exit( 1 );
 }
 
 $root = mysqli_connect( 'localhost', 'root', '', '', 0, $sock ); // NOSONAR a throwaway test server's root, as in-container.sh makes it
@@ -74,8 +74,8 @@ function old_instance( $db ) {
                 ( 41, 'p', 'r', 'E-SIGNATURES', 'NO', 'NO', 'YES', 'NO', 'VELOCITY' )",
         "INSERT INTO $d.experiment ( experimentID, instrumentID, experimentGUID, runID, type, runType, runTemp, label, comment, centrifugeProtocol )
          VALUES ( 7, 1, UUID(), 'dup-run', 'velocity', 'RA', 20, 'l', '', '' ), ( 8, 1, UUID(), 'dup-run', 'velocity', 'RA', 20, 'l', '', '' ),
-                ( 9, 1, UUID(), 'one-run', 'velocity', 'RA', 20, 'l', '', '' )",
-        "INSERT INTO $d.experimentPerson VALUES ( 7, 2 ), ( 7, 2 ), ( 8, 2 ), ( 9, 2 )",
+                ( 1, 1, UUID(), 'one-run', 'velocity', 'RA', 20, 'l', '', '' )",
+        "INSERT INTO $d.experimentPerson VALUES ( 7, 2 ), ( 7, 2 ), ( 8, 2 ), ( 1, 2 )",
         "SET FOREIGN_KEY_CHECKS = 1",
         "SET SESSION sql_mode = DEFAULT",
     ] as $sql ) {
@@ -108,7 +108,8 @@ function take_backup( $db ) {
     global $backup_dir, $sock;
     sleep( 1 );
     $file = "$backup_dir/$db-dump-" . date( 'Ymd-His' ) . ".sql";
-    sh( "mysqldump --no-defaults -S $sock -u root --single-transaction --routines --triggers --events $db > $file" );
+    file_put_contents( $file, "-- dbutils dump started " . time() . "\n" );
+    sh( "mysqldump --no-defaults -S $sock -u root --single-transaction --routines --triggers --events $db >> $file" );
     sh( "gzip -f $file" );
     return "$file.gz";
 }
@@ -151,6 +152,16 @@ function schema_shape( $db ) {
     return $shape;
 }
 
+check( rv_checkout_problems( $sql_dir ) === [], "complete row-version checkout" );
+$partial_dir = '/var/tmp/rv-' . bin2hex( random_bytes( 8 ) );
+mkdir( $partial_dir );
+file_put_contents( "$partial_dir/us3_procedures.sql", "SOURCE nested_missing.sql\n" );
+file_put_contents( "$partial_dir/us3_claim_procs.sql", "SELECT 1;" );
+check( in_array( 'us3_claim_procs.sql lacks the server clock function claim_clock_utc', rv_checkout_problems( $partial_dir ), true ),
+       'refuse a checkout predating the server clock fix' );
+check( in_array( 'nested_missing.sql is missing, empty or unreadable', rv_checkout_problems( $partial_dir ), true ),
+       'name a missing included file before changing the database' );
+
 ## ------------------------------------------------------------------ fresh install, for comparison
 must( $root, "DROP DATABASE IF EXISTS rv_fresh" );
 must( $root, "CREATE DATABASE rv_fresh" );
@@ -158,7 +169,7 @@ foreach ( [ 'us3.sql', 'us3_procedures.sql', 'us3_counter_reset.sql', 'us3_row_v
     load( $sql_dir, 'rv_fresh', $f );
 }
 
-check( !rv_missing_foreign_keys( $root, 'rv_fresh' ), "fresh install has all four restrictive foreign keys" );
+check( !rv_missing_foreign_keys( $root, 'rv_fresh', $sql_dir ), "fresh install has all four required foreign keys" );
 
 ## ------------------------------------------------------------------ preflight refusals
 old_instance( 'rv_pre' );
@@ -169,6 +180,8 @@ check( count( preg_grep( '/no backup of rv_pre found/', $problems ) ) === 1, "pr
 $dump = take_backup( 'rv_pre' );
 check( rv_complete_dump( $dump, 'rv_pre' ) && !rv_complete_dump( $dump, 'rv_other' ), 'compressed dump must identify the expected instance' );
 must( $root, "INSERT INTO rv_pre.lab ( labGUID, name ) VALUES ( UUID(), 'after the backup' )" );
+touch( $dump, time() + 60 );
+clearstatcache();
 $problems = row_version_preflight( $conn, 'rv_pre', $manifest, [ 'backup_dir' => $backup_dir ] );
 check( count( preg_grep( '/is not later than its last change/', $problems ) ) === 1, "preflight: a backup older than the last write refuses", implode( "\n", $problems ) );
 ## A binary backup newer than the last write counts too
@@ -255,7 +268,7 @@ $up    = schema_shape( 'rv_up' );
 check( $up === $fresh, "the upgraded instance has the fresh install's columns, indexes, triggers and sequence",
        "only upgraded:\n  " . implode( "\n  ", array_diff( $up, $fresh ) ) . "\nonly fresh:\n  " . implode( "\n  ", array_diff( $fresh, $up ) ) );
 
-check( !rv_missing_foreign_keys( $root, 'rv_up' ), "rv_up: all four restrictive references installed" );
+check( !rv_missing_foreign_keys( $root, 'rv_up', $sql_dir ), "rv_up: all four required references installed" );
 check( value( $root, "SELECT COUNT(*) FROM rv_up.experimentPerson WHERE experimentID = 7 AND personID = 2" ) == 1,
        "rv_up: one copy of the experiment link" );
 check( value( $root, "SELECT COUNT(*) FROM rv_up.projectPerson WHERE projectID = 5 AND personID = 2" ) == 1,
@@ -298,35 +311,34 @@ check( $tool[ 'rowUpdatedBy' ] === null && strpos( $tool[ 'rowUpdatedVia' ], 'db
 mysqli_close( $conn );
 $row = mysqli_fetch_assoc( must( $root, "SELECT rowVersion, rowUpdatedBy, rowUpdatedVia FROM rv_up.lab WHERE labID = 1" ) );
 
+check( value( $root, "SELECT COUNT(*) FROM rv_up.experiment JOIN rv_up.experimentPerson USING (experimentID)
+                      WHERE experimentID = 1 AND personID = 2 AND runID = 'one-run'" ) == 1, 'experiment 1 and owner preserved' );
+check( value( $root, "SELECT COUNT(*) FROM rv_up.experiment WHERE runID = 'dup-run'" ) == 2, 'legacy duplicates preserved' );
+check( value( $root, "SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = 'rv_up'
+                       AND ROUTINE_NAME IN ('claim_take','claim_renew','claim_verify','verify_experiment_permission')" ) == 4,
+       'claim and experiment checks installed' );
+
+$counters = instance_auto_increments( $root, 'rv_up' );
+check( isset( $counters['lab'], $counters['experiment'] ) && !isset( $counters['us3_row_version_seq'] )
+       && $counters['experiment'] > value( $root, 'SELECT MAX(experimentID) FROM rv_up.experiment' ),
+       'export retains live AUTO_INCREMENT counters alongside the sequence' );
+
+$conn = instance_link( 'rv_up' );
+must( $conn, "SET timestamp = 946684800" );
+check( value( $conn, 'SELECT YEAR(claim_clock_utc())' ) > 2000, 'claim clock ignores a shifted session timestamp' );
+must( $conn, 'SET timestamp = DEFAULT' );
+$owner = value( $conn, "SELECT personGUID FROM people WHERE personID = 2" );
+check( value( $conn, "SELECT verify_experiment_permission('$owner', 'pw', 1)" ) == 0, 'owner retains experiment 1' );
+must( $conn, "INSERT INTO people (personGUID, email, password, activated, userlevel, gmpReviewerRole, userNamePAM)
+              VALUES (UUID(), 'other@example.org', MD5('pw'), 1, 1, 'NONE', 'other')" );
+$other = value( $conn, "SELECT personGUID FROM people WHERE email = 'other@example.org'" );
+check( value( $conn, "SELECT verify_experiment_permission('$other', 'pw', 1)" ) != 0, 'unrelated user refused experiment 1' );
+mysqli_close( $conn );
+
 ## A rerun changes nothing
 $changes = 0;
 upgrade( 'rv_up', true );
 check( !reports_with( 'FAIL' ) && !reports_with( 'todo' ) && $changes === 0, "rerun: ok, nothing to change", report_text() );
-
-## ------------------------------------------------------------------ a later release versions another table
-## Its manifest names abstractChannel too; the upgraded instance gets the columns and the triggers
-## without a migration of its own.
-sh( "rm -rf /var/tmp/us3_sql_later && cp -r " . escapeshellarg( $sql_dir ) . " /var/tmp/us3_sql_later" );
-file_put_contents( '/var/tmp/us3_sql_later/us3_row_version_tables.tsv',
-                   "abstractChannel\tabstractChannel\treference\tabstractChannelID\tabstractChannelID = ?\t-\n", FILE_APPEND );
-$excluded = preg_replace( '/^abstractChannel\t.*\n/m', '', file_get_contents( '/var/tmp/us3_sql_later/us3_row_version_excluded.tsv' ) );
-file_put_contents( '/var/tmp/us3_sql_later/us3_row_version_excluded.tsv', $excluded );
-sh( "php /var/tmp/us3_sql_later/tools/generate_row_versions.php" );
-$earlier = $sql_dir;
-$sql_dir = '/var/tmp/us3_sql_later';
-$changes = 0;
-upgrade( 'rv_up', true );
-check( count( preg_grep( '/backup/', array_column( reports_with( 'FAIL' ), 1 ) ) ) > 0 && $changes === 0,
-       "a later manifest's table: refused without a backup newer than the last change", report_text() );
-take_backup( 'rv_up' );
-upgrade( 'rv_up', true );
-check( !reports_with( 'FAIL' ) && $changes > 0, "a later manifest's table: columns added and triggers loaded", report_text() );
-check( value( $root, "SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = 'rv_up' AND EVENT_OBJECT_TABLE = 'abstractChannel'" ) == 2,
-       "the later table has both triggers" );
-$changes = 0;
-upgrade( 'rv_up', true );
-check( !reports_with( 'FAIL' ) && $changes === 0, "and a rerun changes nothing", report_text() );
-$sql_dir = $earlier;
 
 ## ------------------------------------------------------------------ resume after a failed step
 old_instance( 'rv_resume' );
@@ -346,20 +358,38 @@ check( !preg_grep( '/primary keys on the link tables/', $resumed ) && preg_grep(
        "only the steps not yet recorded ran", implode( "\n", $resumed ) );
 check( schema_shape( 'rv_resume' ) === $fresh, "the resumed instance matches the fresh install" );
 
+if ( rv_reservation_rule( $sql_dir ) === 'CASCADE' ) {
+    ## Upgrade the first 4.3 reservation rule even if the foreign-key step was recorded.
+    must( $root, "ALTER TABLE rv_resume.experimentRunReservation DROP FOREIGN KEY fk_experimentRunReservation_personID" );
+    must( $root, "ALTER TABLE rv_resume.experimentRunReservation ADD CONSTRAINT fk_experimentRunReservation_personID
+                   FOREIGN KEY (personID) REFERENCES rv_resume.people(personID) ON DELETE RESTRICT ON UPDATE RESTRICT" );
+    check( count( rv_missing_foreign_keys( $root, 'rv_resume', $sql_dir ) ) === 1, "old reservation constraint needs replacement" );
+    take_backup( 'rv_resume' );
+    upgrade( 'rv_resume', true );
+    check( !reports_with( 'FAIL' ) && !rv_missing_foreign_keys( $root, 'rv_resume', $sql_dir ), "update only the reservation rule", report_text() );
+    check( value( $root, "SELECT COUNT(*) FROM rv_resume.experimentRunReservation" ) == 2, "keep reservations during upgrade" );
+}
+
+## Recorded steps cannot stand in for keys lost during a restore.
+must( $root, "ALTER TABLE rv_resume.projectPerson DROP PRIMARY KEY" );
+upgrade( 'rv_resume', false );
+check( reports_with( 'todo' ) || reports_with( 'FAIL' ), "missing key cannot report complete", report_text() );
+must( $root, "ALTER TABLE rv_resume.projectPerson ADD PRIMARY KEY (projectID, personID)" );
+
 ## A previously completed migration lacks the new keys. Orphans must stop it before any DDL.
-foreach ( row_version_foreign_keys() as [ $table, $column, $parent ] ) {
+foreach ( row_version_foreign_keys( rv_reservation_rule( $sql_dir ) ) as [ $table, $column, $parent ] ) {
     must( $root, "ALTER TABLE rv_resume.$table DROP FOREIGN KEY fk_{$table}_$column" );
 }
 must( $root, "DELETE FROM rv_resume._dbutils_row_versions WHERE step = 'foreign-keys'" );
 must( $root, "INSERT INTO rv_resume.autoflowReportRunState (autoflowID, reportID) VALUES (40, 11), (999, 11)" );
 take_backup( 'rv_resume' );
 upgrade( 'rv_resume', true );
-check( strpos( report_text(), 'autoflowID=999' ) !== false && count( rv_missing_foreign_keys( $root, 'rv_resume' ) ) === 4,
+check( strpos( report_text(), 'autoflowID=999' ) !== false && count( rv_missing_foreign_keys( $root, 'rv_resume', $sql_dir ) ) === 4,
        "old migration: report an orphan before adding any keys", report_text() );
 must( $root, "DELETE FROM rv_resume.autoflowReportRunState WHERE autoflowID = 999" );
 take_backup( 'rv_resume' );
 upgrade( 'rv_resume', true );
-check( !reports_with( 'FAIL' ) && !rv_missing_foreign_keys( $root, 'rv_resume' ), "old migration: all four keys added", report_text() );
+check( !reports_with( 'FAIL' ) && !rv_missing_foreign_keys( $root, 'rv_resume', $sql_dir ), "old migration: all four keys added", report_text() );
 check( value( $root, "SELECT COUNT(*) FROM rv_resume.autoflowReportRunState WHERE autoflowID = 40" ) == 1,
        "archived state survives the upgrade" );
 upgrade( 'rv_resume', true );
@@ -382,7 +412,17 @@ mysqli_close( $conn );
 ## from us3.sql as stage2 builds one. Versions and attribution are kept; the sequence ends above them.
 must( $root, "DROP DATABASE IF EXISTS rv_import" );
 must( $root, "CREATE DATABASE rv_import" );
-sh( "mysqldump --no-defaults -S $sock -u root --no-create-info --complete-insert --skip-triggers rv_up > /var/tmp/rv_up.sql" );
+foreach ( [ '_dbutils_web_account', '_dbutils_token_accounts' ] as $table ) {
+    must( $root, "CREATE TABLE rv_up.$table ( checksum CHAR(64) NOT NULL )" );
+    must( $root, "INSERT INTO rv_up.$table VALUES ('old')" );
+}
+check( access_checkout_problems( $sql_dir ) === [], 'complete access checkout' );
+check( in_array( 'us3.sql lacks access_entitlement', access_checkout_problems( $partial_dir ), true ), 'fail before loading an incomplete access checkout' );
+$dump_cmd = dbmigrate_export_command( 'rv_up', '/var/tmp/rv_up.sql' );
+sh( str_replace( '--defaults-file=my.cnf', "--no-defaults -S $sock", $dump_cmd ) );
+foreach ( instance_local_markers() as $table ) {
+    check( strpos( file_get_contents( '/var/tmp/rv_up.sql' ), $table ) === false, "export excludes $table" );
+}
 check( strpos( file_get_contents( '/var/tmp/rv_up.sql' ), 'CREATE TRIGGER' ) === false, "the export carries no triggers" );
 load( $sql_dir, 'rv_import', 'us3.sql' );
 load( $sql_dir, 'rv_import', 'us3_procedures.sql' );
@@ -406,11 +446,27 @@ check( $imported == $row, "imported versions and attribution kept", json_encode(
 must( $root, "INSERT INTO rv_import.lab ( labGUID, name ) VALUES ( UUID(), 'after import' )" );
 check( value( $root, "SELECT rowVersion FROM rv_import.lab WHERE name = 'after import'" ) > $row[ 'rowVersion' ], "new versions above the imported ones" );
 
+## Stage2 must discover invalid data before touching the source instance.
+$client = "mysql --no-defaults -S $sock -u root";
+$trial = '/var/tmp/rv_trial.sql.gz';
+$trial_record = '/var/tmp/rv_trial.json';
+foreach ( [ 'rv_up', 'rv_pre' ] as $source ) {
+    sh( "mysqldump --no-defaults -S $sock -u root --no-create-info --complete-insert --skip-triggers"
+        . instance_export_exclusions( $source ) . " $source | gzip > $trial" );
+    charset_write_record( $root, $source, [], [], $trial_record );
+    $issues = rehearse_instance_data( $root, $client, $sql_dir, $trial, $trial_record );
+    check( $source === 'rv_up' ? !$issues : (bool) preg_grep( '/share GUID/', $issues ),
+           "stage2 rehearses $source before replacement", implode( "\n", $issues ) );
+}
+check( value( $root, "SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME LIKE '_dbutils_rehearsal_%'" ) == 0,
+       'rehearsal removes its scratch database after success and refusal' );
+
 ## An import whose counter reset fails leaves that step for uslims_upgrade.php
 must( $root, "DROP DATABASE IF EXISTS rv_import_fail" );
 must( $root, "CREATE DATABASE rv_import_fail" );
 load( $sql_dir, 'rv_import_fail', 'us3.sql' );
 load( $sql_dir, 'rv_import_fail', 'us3_procedures.sql' );
+row_version_mark_done( $root, 'rv_import_fail', 'counters' );
 $error = row_version_import_complete( $root, 'rv_import_fail', $sql_dir, "false", $root );
 check( strpos( $error, 'us3_counter_reset.sql' ) !== false, "a failed counter reset is reported", $error );
 check( !isset( row_version_steps_done( $root, 'rv_import_fail' )[ 'counters' ] ), "and its step is not recorded as done" );
@@ -431,7 +487,7 @@ foreach ( [ 'abstractCenterpiece', 'abstractRotor', 'bufferComponent', 'editedDa
 sh( "mysql --no-defaults -S $sock -u root rv_import2 < /var/tmp/rv_old.sql" );
 $error = row_version_import_complete( $root, 'rv_import2', $sql_dir, "mysql --no-defaults -S $sock -u root rv_import2", $root );
 check( $error === '', "row_version_import_complete, as stage2 and stage3 run it", $error );
-check( !rv_missing_foreign_keys( $root, 'rv_import2' ), "rv_import2: all four restrictive references installed" );
+check( !rv_missing_foreign_keys( $root, 'rv_import2', $sql_dir ), "rv_import2: all four restrictive references installed" );
 check( value( $root, "SELECT COUNT(*) FROM rv_import2.experimentPerson WHERE experimentID = 7 AND personID = 2" ) == 1,
        "rv_import2: one copy of the experiment link" );
 check( value( $root, "SELECT COUNT(*) FROM rv_import2.projectPerson WHERE projectID = 5 AND personID = 2" ) == 1,
@@ -455,6 +511,31 @@ check( value( $root, "SELECT COUNT(*) FROM rv_import2.autoflowReportRunState WHE
 must( $root, "DELETE FROM rv_import2.autoflowReportRunState WHERE reportID = 999" );
 list( $ok, $why ) = row_version_import_finish( $root, 'rv_import2', $sql_dir );
 check( $ok && schema_shape( 'rv_import2' ) === $fresh, "import: retry after repair preserves the schema", $why );
+
+## ------------------------------------------------------------------ a later release versions another table
+## Its manifest names abstractChannel too; the upgraded instance gets the columns and the triggers
+## without a migration of its own.
+$earlier = $sql_dir;
+$sql_dir = "$partial_dir/later";
+sh( "cp -r " . escapeshellarg( $earlier ) . " " . escapeshellarg( $sql_dir ) );
+file_put_contents( "$sql_dir/us3_row_version_tables.tsv",
+                   "abstractChannel\tabstractChannel\treference\tabstractChannelID\tabstractChannelID = ?\t-\n", FILE_APPEND );
+$excluded = preg_replace( '/^abstractChannel\t.*\n/m', '', file_get_contents( "$sql_dir/us3_row_version_excluded.tsv" ) );
+file_put_contents( "$sql_dir/us3_row_version_excluded.tsv", $excluded );
+sh( "php $sql_dir/tools/generate_row_versions.php" );
+$changes = 0;
+upgrade( 'rv_up', true );
+check( count( preg_grep( '/backup/', array_column( reports_with( 'FAIL' ), 1 ) ) ) > 0 && $changes === 0,
+       "a later manifest's table: refused without a backup newer than the last change", report_text() );
+take_backup( 'rv_up' );
+upgrade( 'rv_up', true );
+check( !reports_with( 'FAIL' ) && $changes > 0, "a later manifest's table: columns added and triggers loaded", report_text() );
+check( value( $root, "SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = 'rv_up' AND EVENT_OBJECT_TABLE = 'abstractChannel'" ) == 2,
+       "the later table has both triggers" );
+$changes = 0;
+upgrade( 'rv_up', true );
+check( !reports_with( 'FAIL' ) && $changes === 0, "and a rerun changes nothing", report_text() );
+$sql_dir = $earlier;
 
 foreach ( [ 'rv_fresh', 'rv_pre', 'rv_up', 'rv_resume', 'rv_import', 'rv_import2', 'rv_old', 'rv_off', 'rv_audit', 'rv_import_fail' ] as $db ) {
     must( $root, "DROP DATABASE IF EXISTS $db" );

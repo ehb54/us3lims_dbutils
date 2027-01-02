@@ -1,5 +1,32 @@
 # us3lims_dbutils
 
+## In-place run reservation upgrade (#1567)
+
+For an existing instance already on the pre-row-version schema (including the
+co-sedimenting buffer changes) with the required character set, use the matching
+us3_sql checkout containing #49 and #55. For this access release, also include the
+access tables and grant tools from #59 on top of that schema. Check that each dbinst
+loader supports the web and token settings before upgrading (dbinst #98). This path skips the stage1/stage2 rebuild
+in step 7 below. Keep the host idle throughout the upgrade and follow the other
+host prerequisites below. Keep the full rollback backup from step 5.
+
+Before step 9, stop all writers and verify a recent backup. For a logical backup,
+use the updated `uslims_daily_backup.php` after the last write. Preserve any earlier
+backup with the same filename first. The upgrade checks the dump start marker,
+since a dump can finish after a change it missed. A verified backup from
+`uslims_db_binary_backup.php` also qualifies.
+
+Run `php uslims_upgrade.php --check` as root. Resolve any reported problems before
+running `php uslims_upgrade.php --apply`. Step 9 upgrades the schema and counters,
+then loads routines and triggers. Let it perform that loading in order. It preserves
+experiment 1 and existing investigator links. Multiple experiments with the same
+investigator and run ID share one reservation and are reported for review.
+
+After an interruption, keep writers stopped, correct the reported problem and
+rerun the check and apply commands. Completed steps are recorded per instance.
+To roll back, restore the full pre-upgrade backup and matching code together.
+Cross-host moves and rebuilds are separate from this in-place procedure.
+
 ## Upgrading a host
 
 `uslims_upgrade.php` runs inside the usual upgrade sequence: check each checkout for local
@@ -80,6 +107,17 @@ the tools ask (the backup tool and stage2 ask y/n). The blocks call `command cp`
    owner, `git fetch`, then `git checkout <its release branch>`; then, as root from
    a login shell (`sudo -i`, which the builds' `module` needs), `php uslims_git_info.php
    --update-pull all --update-pull-build` pulls each to its branch's head and builds. The code has to be in place before the next steps.
+   Before stage2 or an in-place upgrade installs triggers, review the output of
+   `mysql "$instance_db" < ~us3/lims/database/sql/tools/gmp_integrity_report.sql`
+   with `instance_db` set to each production database name where the report is available. Keep writers stopped.
+
+   For a rebuild, allow temporary space for one extra copy of the largest
+   instance plus its indexes. Stage2 loads each stage1 dump into a temporary
+   database, checks its content and references, then removes the temporary copy.
+   Resolve any errors and repeat the export before replacing the live instances.
+   Stage1 and dbmigrate omit the source host's account and migration completion
+   records. The destination records successful steps and verified grants itself.
+
 7. Run dbupgrade's stage1 and stage2 (see dbupgrade below), from `dbupgrade/` as root with its
    `my.cnf`. Stage1 reads its `[mysqldump]` section and stage2 its `[client]` section; if
    `dbupgrade/my.cnf` doesn't exist yet, this creates it, mode 600, asking for MariaDB root's
@@ -167,12 +205,12 @@ the tools ask (the backup tool and stage2 ask y/n). The blocks call `command cp`
    timestamp2UTC() already fails that way is reported too. Root runs that here as well, then
    `--check` again.
 
-   `--apply` also needs MariaDB root's password in `DBPW`, to create each instance's restricted web account, and fails that
+   When creating or refreshing web or token accounts, `--apply` needs MariaDB root's password in `DBPW` and fails that
    step without it. Set it without echoing it first, with `read -rsp 'MariaDB root password: ' DBPW; export DBPW`, and `unset DBPW` after `--apply`.
 
    On a host whose instances already have the web account, `--apply` also rewrites its grants as MariaDB root when this release changes them, so `DBPW` is needed there too.
 
-   Before the first `--apply` on a production host, with the web server stopped, run `mysql <instance database> < ~us3/lims/database/sql/tools/gmp_integrity_report.sql` on each instance. It changes nothing; look at any rows first, since this release's triggers refuse changes to signed GMP evidence.
+
 10. Finish as `--apply` prints at its end: turn the LIMS cron lines back on with
     `php uslims_upgrade.php --cron-on --apply`. It turns on each line marked `#lims-upgrade#`, the
     dispatch heartbeat check `--apply` added among them, and lists them. A leftover `gridctl.php`,
@@ -540,7 +578,6 @@ the new release. Run it the way "Upgrading a host" says, from the same root logi
     - a row actually written during the repeated local hour when clocks fall back (e.g. 1:30am occurring twice) is ambiguous by nature; accepted, since the original data carries no way to tell the two occurrences apart. Which occurrence a conversion resolves it to depends on the path, and is not uniform across zones: confirmed directly (MariaDB, named zone 'America/Chicago', west of UTC) CONVERT_TZ() resolves it to daylight time (the first occurrence), not standard, so a row genuinely written during the standard-time occurrence converts up to 60 minutes off. The default zone, 'SYSTEM', resolves the same ambiguous hour the other way on that same host (confirmed directly: a server with its OS zone set to 'America/Chicago' reads @@system_time_zone as 'CDT' but CONVERT_TZ(..., 'SYSTEM', '+00:00') against the repeated 01:30 applies the -6h CST offset, not -5h CDT) -- so for SYSTEM there, it is the daylight-time occurrence that converts up to 60 minutes off instead. A named zone east of UTC does not necessarily follow 'America/Chicago''s pattern either: PHP's own DateTime (the path a named zone actually takes -- see above) resolves 'Europe/Berlin''s repeated hour (its clocks fall back in October) to standard time (the second occurrence), confirmed directly, the opposite of 'America/Chicago''s CONVERT_TZ result. It is a real, accepted gap either way, just not a single, predictable direction
   - uslims_upgrade.php's step 9 runs this same people_audit UTC migration in place, against every LIMS instance on the host (found as "Instance discovery during upgrades" describes), using each instance's own config.php for the migration
   - step 9 also loads the release's stored procedures (us3_procedures.sql), then its row-version triggers (us3_row_version_triggers.sql), into each instance whose procedures or triggers are not this release's, with the instance's own account, which is then the triggers' definer; _dbutils_procedures_checksum() in the instance records the release's checksum and a fingerprint of the routines and triggers as loaded, so a later change to them (a rollback) is reloaded
-  - before that, step 9 puts each instance on the row-version schema in place (row_versions.php, migrations/4.3.0_instance_row_versions.php). A read-only preflight stops it before any change: a server older than MariaDB 10.3.2, the instance account without TRIGGER, CREATE or ALTER, binary logging without log_bin_trust_function_creators, a versioned table that isn't InnoDB or already has its own BEFORE INSERT or UPDATE trigger, too little disk space for a table that can't take an instant column add, link rows that share a key but differ, solutions that share a GUID, another session on the instance, or no backup of it newer than its last change. The steps then add the link tables' primary keys (removing identical duplicate rows), fill empty solution GUIDs and make them unique, add the locking indexes, make bufferComponentID AUTO_INCREMENT, link each report to the one profile whose XML names it, create the new tables and the version sequence, reserve each investigator's run IDs, give every history run a stages row with reporting COMPLETED, give each NOT NULL enum without a default its first value as the default (MariaDB 10.5 and later otherwise refuse, in strict mode, an insert that leaves one out once the version triggers exist), add the four row-version columns to every table in us3_sql's manifest, and raise the counters (us3_counter_reset.sql). Each step is recorded in the instance's _dbutils_row_versions table, so a rerun resumes after the last one finished; restoring the backup is the other way back. Reports no profile names, or several do, and run IDs an investigator already used twice are listed as notes and kept
   - stage2 (and dbmigrate's stage3) follow us3_sql's loading order: us3.sql, the data, text repair and content checks, the procedures, then us3_counter_reset.sql and us3_row_version_triggers.sql, so imported versions and attribution are kept and new ones start above them. stage1 exports data without triggers. Before the data, they drop the link tables' primary keys and the unique solution GUID, which an older dump's duplicates would break; after it, they make the same repairs and backfills as the in-place migration, which put those keys back, and they stop before recording the triggers as loaded when any versioned table lacks its columns or triggers
   - that account then defines the routines, and timestamp2UTC() reads mysql.time_zone_name with its definer's privileges, so instance_grants.php (stage2 here, and dbmigrate's stage3) grants the instance's account SELECT on it; on a host set up before, `php uslims_permissions.php --time-zone-grants --time-zone-grants-fix` grants it to every account that defines, or can create, routines in an instance's database, through a global, database or database-pattern grant or a role, and reports routines whose definer has no account or is at a host name, which fail whatever is granted (ultrascan-tickets#1447)
   - migrate_people_audit_utc.php runs the migration by itself, with none of uslims_upgrade.php's or stage2's other machinery: for a host already upgraded in-place before step 9 existed, or to fix one dbinstance by hand

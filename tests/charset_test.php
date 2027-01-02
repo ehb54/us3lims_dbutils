@@ -9,7 +9,7 @@
 
 $repo = dirname( __DIR__ );
 require_once "$repo/charset.php";
-require_once "$repo/row_versions.php";
+require_once "$repo/instance_import.php";
 mysqli_report( MYSQLI_REPORT_OFF );
 
 $sock     = getenv( 'SRC_SOCK' );
@@ -248,7 +248,7 @@ $src = function ( $f ) use ( $repo ) { return file_get_contents( "$repo/$f" ); }
 $before = function ( $text, $a, $b ) { $i = strpos( $text, $a ); $j = strpos( $text, $b ); return $i !== false && $j !== false && $i < $j; };
 foreach ( [ 'dbupgrade/stage2_import_dbinsts.php', 'dbmigrate/stage3_import_databases.php' ] as $f ) {
     $t = $src( $f );
-    $finish = $src( 'row_versions.php' );
+    $finish = $src( 'instance_import.php' );
     check( $before( $t, 'charset_records_missing', 'preflight_instance_imports' )
            && $before( $t, '-u root --default-character-set=utf8mb4 $db"', 'charset_import_finish' )
            && $before( $t, 'charset_import_finish', 'finish_instance_data_load(' )
